@@ -52,8 +52,8 @@ function keepInView(view, row) {
   view.menuScroll.scroll_to_item(row);
 }
 
-/** The / menu: commands, then skills; each row a name, its argument hint, what it does, where
- *  it comes from, and "Opens in terminal" for those that draw a screen there. */
+/** The / menu: exact matches first, then commands and skills. Each row shows the name, hint,
+ *  description, source and "Opens in terminal" for those that draw a screen there. */
 export function slashMenu(view, t) {
   const m = view.menu;
   const rows = [];
@@ -71,7 +71,7 @@ export function slashMenu(view, t) {
     const term = c.terminal || view.p.commands.opensInTerminal(c.name, "");
     rows.push(h_flex().id(`mi-${i}`).h(S.row).flex_none().px(SP.menuX).gap(SP.row).items_center().rounded(R.menuRow).cursor_pointer()
       .when(on, (h) => h.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
-      .on_click((_e, cx) => view.pickMenu(i, cx))
+      .on_click((_e, cx) => { if (view.menu === m) view.pickMenu(i, cx); })
       .child(icon(c.skill ? "sparkles" : "terminal", 14, on ? t.muted : t.dim))
       .child(h_flex().flex_none().max_w(260).overflow_hidden().text_size(TS.ui()).font_weight(500).text_color(t.foreground).children(name))
       .when(Boolean(c.hint), (h) => h.child(div().flex_none().max_w(160).truncate().font_family(MONO()).text_size(TS.tiny()).text_color(t.dim).child(c.hint)))
@@ -81,7 +81,7 @@ export function slashMenu(view, t) {
       .when(!term && c.source !== "Built-in", (h) => h.child(div().flex_none().h(20).px(7).rounded(R.full).bg(t.hover).text_size(TS.tiny()).text_color(t.muted)
         .flex().items_center().child(c.source))));
   });
-  if (!m.items.length) rows.push(div().px(20).pt(14).pb(28).text_size(TS.meta()).text_color(t.dim).child(view.catalogLoading ? "Loading commands…" : m.inline ? "No matching skill (commands work only at the start)." : "No matching command."));
+  if (!m.items.length) rows.push(div().px(20).pt(14).pb(28).text_size(TS.meta()).text_color(t.dim).child(m.loading ? "Loading commands…" : m.inline ? "No matching skill (commands work only at the start)." : "No matching command."));
   // Reserve the count before laying out the hints. Very narrow panes use a second line.
   const width = view.mw / fs(14) * 14;
   const small = width < 610, compact = width < 425;
@@ -303,9 +303,13 @@ function usageCard(view, t, w, u) {
   const action = (id, label, onClick, settings = false) => h_flex().id(id).flex_none().gap(5)
     .text_color(t.accent).cursor_pointer().hover(s => s.underline()).on_click((_e, cx) => onClick(cx))
     .when(settings, h => h.child(icon("settings", 13, t.accent))).child(label);
-  const error = view.usageError ?? view.p.usage.result?.()?.error;
+  const error = view.machine ? null : view.usageError ?? view.p.usage.result?.()?.error;
   const busy = Boolean(view.changingUsage);
-  if (error && !busy) {
+  if (view.machine && (!u.on || !u.saved)) {
+    body.child(section(heading).child(div().child(!u.on
+      ? "Enable usage limits in both layouts to see the remote session’s limits."
+      : "Waiting for a status line from " + view.machine + ". Enable usage limits on the agent computer.")));
+  } else if (error && !busy) {
     body.child(section(heading).child(div().child(error))
       .child(action("usage-retry", "Retry", cx => view.syncUsage(cx, { retry: true }))));
   } else if (!u.on) {
@@ -328,7 +332,7 @@ function usageCard(view, t, w, u) {
         `Resets ${clock(limit.resetsAt, weekly)} · ${until}`))));
     }
   }
-  if (u.on && !u.inLayout && !busy) {
+  if (u.on && !u.inLayout && !busy && !view.machine) {
     body.child(action("usage-turn-off", "Turn off usage limits", cx => view.syncUsage(cx, { enable: false })));
   }
   return popCard(t, "usage", Boolean(view.usageOn), Math.min(w, PW.pop), [body], cx => view.closeUsage(cx, true));
@@ -370,7 +374,7 @@ function statusLine(view, t, w, ready) {
     .when(!!chip, h => h.child(div().text_color(usageColor(t, chip.pct, t.muted)).child(`${chip.label} ${chip.pct}%`)))
     .when(!ctx && !chip, h => h.child("Usage"));
   const controls = h_flex().gap(2).items_center().flex_none()
-    .child(button("attach", "Attach files or pictures", (cx) => view.attach(cx)).child(icon("paperclip", 14)))
+    .child(button("attach", view.machine ? "Upload files or pictures to " + view.machine : "Attach files or pictures", (cx) => view.attach(cx), ready && !view.uploading).child(icon("paperclip", 14)))
     .child(withCard("model", button("model", `Model and effort · ${modelLabel}`, (cx) => view.openPick("model", cx), ready)
       .when(compact, (h) => h.child(icon("bot", 14)))
       .when(!compact, (h) => h.child(div().max_w(fs(140)).truncate().child(modelLabel)).child(icon("chevron-down", 11))),

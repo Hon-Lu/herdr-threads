@@ -539,6 +539,8 @@ check("fallback catalog", fallbackCatalog([{ name: "tidy", description: "Tidy up
   check("a deleted token renumbers the rest", contentToMessage({ text: c.text, tokens: [c.tokens[0]] }), { text: "see C:\\a.png then [Image 1] end", images: ["D:\\b.png"] });
   const lead = messageToContent("hi", ["C:\\a.png"]);
   check("a picture without a mark goes first", [lead.text, lead.tokens[0].range], ["C:\\a.png hi", { start: 0, end: 8 }]);
+  check("image paths echoed through SSH confirm the exact original paste", matchesReceipt(m, {kind:"user", text:messageText(m.text,m.images)}), true);
+  check("an echo with different image paths cannot confirm the paste", matchesReceipt(m, {kind:"user", text:messageText(m.text,["D:/other.png"])}), false);
   check("sent: pictures first, marks stay", messageText(m.text, m.images), "C:\\a.png\nD:\\b.png\nsee [Image 1] then [Image 2] end");
   check("parts for the timeline", imageParts("a [Image 2] b [Image 1]", 2), [{ text: "a " }, { image: 1 }, { text: " b " }, { image: 0 }]);
   check("marks past the pictures stay text", imageParts("x [Image 3]", 2), [{ text: "x [Image 3]" }]);

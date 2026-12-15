@@ -77,11 +77,14 @@ function editor() {
 async function fixture(store = new Map()) {
   const tasks = [];
   const f = {
+    store, requests: [], actions: [], lookups: [], scanHosts: [],
     id: "one", status: "idle", screen: prompt(), writes: [], reads: [], notifications: [], scans: [], exposed: 0,
     log: { one: [user("a", "first message")], two: [user("b", "second message")] },
     term: { address: "t1", cwd, state: "live", foreground: { name: "claude.exe", cwd, pid: 19 }, program: { key: "claude" } },
   };
-  const details = () => ({ ...f.term, status: { app: "claude-code", state: f.status }, ...f.override });
+  const activeTab = () => f.tab ?? "local";
+  const terminals = () => f.missing ? [] : [f.term, f.remote].filter(Boolean).map(k => ({ ...k, status: f.status }));
+  const details = addr => ({ ...terminals().find(k => k.address === addr), status: { app: "claude-code", state: f.status }, ...f.override });
   const cx = {
     stop_propagation() {}, notify() {}, timer: { after() {} }, sleep: async () => {},
     spawn(fn) { tasks.push(fn(cx)); },
@@ -90,20 +93,26 @@ async function fixture(store = new Map()) {
     name: "Claude", send, screen, buildTimeline, modelLabel,
     commands: {
       fallback: fallbackCatalog, withFound, opensInTerminal,
-      scan: async (dir) => { f.scans.push(dir); return [{ name: "local", skill: true, source: "Project" }]; },
+      scan: async (dir, machine) => {
+        f.scans.push(dir); f.scanHosts.push(machine ?? null);
+        return [{ name: machine ?? "local", skill: true, source: "Project" }];
+      },
       ask: () => assert.fail("must never launch a separate Claude"),
     },
-    findSession: async (pid) => {
-      f.reads.push("session");
+    findSession: async (pid, _known, dir, machine) => {
+      f.reads.push("session"); f.lookups.push({ pid, dir, machine });
       if (f.preflight) await f.preflight;
       if (pid !== 19 || !f.id) return null;
-      return { id: f.id, pid, cwd, dir: "logs", path: f.log[f.id] ? f.id : null };
+      const source = machine ? f.remoteLog : f.log;
+      const remote = machine ? { machine, root: "C:/Remote/.claude", home: "C:/Remote", platform: "windows" } : {};
+      return { id: f.id, pid, cwd, dir: "logs", path: source?.[f.id] ? f.id : null, ...remote, ...f.sessionOverride };
     },
     Log: class {
-      constructor(path) { this.path = path; this.records = []; }
+      constructor(path, machine) { this.path = path; this.machine = machine; this.records = []; }
       async more() {
         if (f.readError) throw new Error("log unavailable");
-        const rows = f.log[this.path];
+        if (this.machine && f.remoteRead) await f.remoteRead;
+        const rows = (this.machine ? f.remoteLog : f.log)[this.path];
         const changed = this.records.length !== rows.length;
         this.records = [...rows]; this.end = this.size = rows.length;
         return changed;
@@ -113,20 +122,24 @@ async function fixture(store = new Map()) {
   const host = {
     ...sent, ...menus, ...content, quoted, wantedKeys, home, appHome: home, window: () => ({ platform: "windows" }),
     View: class {}, TextareaState: { new: editor }, Diagrams: class {}, exec: () => assert.fail("unexpected helper"), notify: (n) => f.notifications.push(n),
-    terminals: () => f.missing ? [] : [{ ...f.term, status: f.status }], agents: () => [], panes: () => [],
+    terminals, activeTab, agents: () => f.agents ?? [], panes: () => f.panes ?? [],
+    machines: () => f.machines ?? [],
+    spaces: () => f.spaces ?? [{ id: "space", machine: null, active: true, tabs: [{ id: activeTab(), active: true }] }],
+    run: (...args) => f.actions.push(args), props: () => ({}), closeOverlay() {},
     watchFolder: dir => f.watchFolder(dir),
     shared: (key) => store.get(key), setShared: (key, value) => store.set(key, value),
     providerOf: (...candidates) => candidates.some(isClaude) ? provider : null,
     hc: async (args) => {
+      f.requests.push(args);
       if (args[0] === "get") {
         f.reads.push("get");
         if (f.beforeGet) f.beforeGet();
-        return { code: 0, stdout: JSON.stringify(details()) };
+        return { code: 0, stdout: JSON.stringify(details(args.at(-1))) };
       }
       if (args[0] === "read") { f.reads.push("read"); return { code: 0, stdout: f.screen }; }
       f.writes.push(args);
       if (args[0] === "send" && f.paste) await f.paste;
-      return { code: f.failSend && args[0] === "send" ? 1 : 0 };
+      return f.failSend && args[0] === "send" ? { code: 1, stderr: f.sendError } : { code: 0 };
     },
   };
   const Console = load("main.js", host, "AgentConsole");
@@ -144,6 +157,340 @@ async function fixture(store = new Map()) {
   assert.equal(view.sourceReady(), true);
   return Object.assign(f, { view, cx });
 }
+
+// The same terminal, pane, PID, project and session IDs exist on both machines.
+// Only Herdr's qualified addresses and the origin of a session distinguish them.
+async function remoteFixture() {
+  const f = await fixture(), v = f.view;
+  f.remote = { ...structuredClone(f.term), address: "loop/t1", machine: "loop" };
+  f.remoteLog = { one: [user("a", "remote message")], two: [user("b", "other remote message")] };
+  f.machines = [{ name: "loop", layout: "ready" }];
+  f.spaces = [];
+  f.panes = [];
+  f.agents = [];
+  for (const machine of [null, "loop"]) {
+    const prefix = machine ? machine + "/" : "";
+    const tab = prefix + "local", space = prefix + "space", pane = prefix + "pane", address = prefix + "t1";
+    f.spaces.push({ id: space, machine, tabs: [{ id: tab, active: true }] });
+    f.panes.push({ tab, pane, terminal: address, app: "claude-code" });
+    f.agents.push({ address, space, tab, pane, app: "claude-code", focused: true });
+  }
+  f.select = tab => {
+    f.tab = tab;
+    for (const space of f.spaces) space.active = space.tabs[0].id === tab;
+  };
+  f.select("loop/local");
+  f.store.set("threads.chat", { local: "t1", "loop/local": "loop/t1" });
+  v.where = { follow: "threads.chat", stack: "view", child: "console", back: "main" };
+  f.requests.length = 0;
+  await f.step(); await f.finish();
+  assert.equal(v.sourceReady(), true);
+  assert.equal(v.addr, "loop/t1");
+  return f;
+}
+
+const approvalScreen = command => ["─".repeat(40), "Bash command", command, "Do you want to proceed?",
+  "❯ 1. Yes", "  2. No", "Enter to confirm · Esc to cancel"].join("\n");
+
+async function remoteAction(f, action) {
+  const v = f.view;
+  if (action === "stop") f.status = "working";
+  if (action === "approve") { f.status = "blocked"; f.screen = approvalScreen("node --test"); }
+  await f.step(); await f.finish();
+  if (action === "approve") v.dialogAt = 0;
+  return () => {
+    if (action === "stop") v.stopTurn(f.cx);
+    if (action === "approve") v.answerOption(1, f.cx);
+    if (action === "mode") v.cycleMode(f.cx);
+    if (action === "send") f.submit("only for loop");
+  };
+}
+
+test("SSH history, skill scans, usage and idle polling stay on the selected host without a local watch", async () => {
+  const f = await remoteFixture(), v = f.view, usage = [];
+  assert.deepEqual(v.tl.history, ["remote message"]);
+  assert.equal(v.log.machine, "loop");
+  assert.deepEqual(f.lookups.at(-1), { pid: 19, dir: cwd, machine: "loop" });
+  assert.deepEqual(f.scanHosts, [null, "loop"], "a local skill cache cannot satisfy the same remote cwd");
+  f.watchFolder = () => assert.fail("watchFolder must never receive a remote directory");
+  v.loop = {}; v.watch(f.cx); await f.finish(); v.loop = null;
+  assert.equal(v.watching, null);
+  v.p.usage = { option: () => true, read: async (...args) => { usage.push(args); return {}; } };
+  f.remoteLog.one.push(user("new", "received remotely"));
+  v.readAt = 0;
+  await f.step(); await f.finish();
+  assert.deepEqual(v.tl.history, ["remote message", "received remotely"]);
+  assert.deepEqual(usage, [["one", true, "loop"]]);
+  v.log.start = 100;
+  Object.assign(v, { searchInput: editor(), searchList: {}, list: {} });
+  v.openSearch(f.cx);
+  assert.notEqual(v.search.history, v.log);
+  assert.equal(v.search.history.machine, "loop");
+  assert.equal(v.search.history.path, v.log.path);
+});
+
+test("SSH drafts and queues stay separate from the same PID and session on this computer", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.status = "working"; await f.step();
+  f.submit("remote queue"); v.setText("remote draft", f.cx);
+  f.select("local"); await f.step(); await f.finish();
+  assert.equal(v.addr, "t1"); assert.deepEqual(v.tl.history, ["first message"]);
+  assert.equal(v.text(), ""); assert.deepEqual(v.queue(), []);
+  f.submit("local queue"); v.setText("local draft", f.cx);
+  f.select("loop/local"); await f.step(); await f.finish();
+  assert.equal(v.text(), "remote draft");
+  assert.deepEqual(v.queue().map(m => m.text), ["remote queue"]);
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "loop/t1", "remote queue"]]);
+  f.select("local"); await f.step(); await f.finish();
+  assert.deepEqual(f.writes.at(-1), ["send", "t1", "local queue"]);
+  assert.equal(v.text(), "local draft");
+  assert.deepEqual(v.pending_sends.map(m => m.text), ["local queue"]);
+});
+
+test("a late SSH log read cannot overwrite the local transcript or release its queue", async () => {
+  const f = await remoteFixture(), v = f.view;
+  let resume;
+  f.remoteRead = new Promise(r => { resume = r; });
+  f.remoteLog.one.push(user("late", "late remote record"));
+  v.dirty = true;
+  const pending = f.step(); await turn();
+  f.select("local"); await f.step(); await f.finish();
+  v.setText("local draft", f.cx);
+  v.setQueue(["local queue"]);
+  resume(); await pending; await f.finish();
+  assert.deepEqual(v.tl.history, ["first message"]);
+  assert.equal(v.text(), "local draft");
+  assert.deepEqual(v.queue().map(m => m.text), ["local queue"]);
+  assert.deepEqual(f.writes, []);
+});
+
+test("SSH pane props resolve on this client and Terminal focuses only the selected remote pane", async () => {
+  const f = await remoteFixture(), v = f.view;
+  delete v.toTerminal;
+  v.openPane(f.agents[1]);
+  assert.deepEqual(f.actions.pop(), ["pane.split", {
+    direction: "right", pane: "loop/pane", mod: "agent-console", props: { terminal: "t1", relative: true },
+  }]);
+  f.select("local"); v.toTerminal();
+  assert.deepEqual(f.actions, []);
+  assert.deepEqual(f.store.get("threads.chat"), { local: "t1", "loop/local": "loop/t1" });
+  f.select("loop/local"); v.toTerminal();
+  assert.deepEqual(f.actions, [["layout.select", { stack: "view", child: "main" }], ["pane.focus", { pane: "loop/pane" }]]);
+  assert.deepEqual(f.store.get("threads.chat"), { local: "t1" });
+  v.where = { terminal: "t1", relative: true, pane: "loop/console" };
+  f.panes.push({ tab: "loop/local", pane: "loop/console", mod: "agent-console" });
+  await f.step();
+  f.submit("pane message"); await f.finish();
+  assert.deepEqual(f.writes, [["send", "loop/t1", "pane message"]]);
+});
+
+test("an unqualified standalone pane cannot silently bind the local t1 inside an SSH tab", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.panes = [{ tab: f.tab, pane: "loop/console", mod: "agent-console" }];
+  v.where = { terminal: "t1", pane: "loop/console" };
+  await v.tick(f.cx);
+  f.submit("private to loop"); await f.finish();
+  assert.deepEqual(f.writes, []);
+  assert.equal(v.sourceReady(), false);
+});
+
+test("a pane-less SSH Claude needs explicit ownership in the active space and tab", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.panes.pop();
+  f.agents[1].pane = null;
+  assert.equal(v.sourceReady(), true);
+  f.submit("belongs to loop"); await f.finish();
+  assert.deepEqual(f.writes, [["send", "loop/t1", "belongs to loop"]]);
+  f.agents[1].space = "space";
+  v.cycleMode(f.cx); await f.finish();
+  assert.equal(v.sourceReady(), false);
+  assert.equal(f.writes.length, 1);
+});
+
+const remoteWrites = {
+  send: ["send", "loop/t1", "only for loop"],
+  stop: ["interrupt", "--json", "--timeout", "2", "loop/t1"],
+  approve: ["keys", "loop/t1", "1"],
+  mode: ["keys", "loop/t1", "shift+tab"],
+};
+for (const [action, expected] of Object.entries(remoteWrites)) {
+  test("SSH " + action + " verifies and acts on the qualified address only", async () => {
+    const f = await remoteFixture(), act = await remoteAction(f, action);
+    f.lookups.length = 0;
+    f.override = { machine: undefined }; // hc get can omit this separate field.
+    act(); await f.finish();
+    assert.deepEqual(f.writes, [expected]);
+    assert.ok(f.lookups.length > 0 && f.lookups.every(s => s.machine === "loop"));
+    assert.ok(f.requests.every(args => args.includes("loop/t1") && !args.includes("t1")));
+  });
+
+  test("SSH " + action + " cannot cross a tab switch during the final session lookup", async () => {
+    const f = await remoteFixture(), act = await remoteAction(f, action);
+    let resume;
+    f.preflight = new Promise(r => { resume = r; });
+    f.lookups.length = 0;
+    act(); await turn();
+    assert.equal(f.lookups.at(-1)?.machine, "loop");
+    f.preflight = null; f.select("local"); f.status = "idle"; f.screen = prompt();
+    await f.step(); f.view.setText("local draft", f.cx);
+    resume(); await f.finish();
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.view.text(), "local draft");
+    assert.deepEqual(f.view.tl.history, ["first message"]);
+  });
+}
+
+test("a late SSH registration cannot replace a newer session after switching away and back", async () => {
+  const f = await remoteFixture(), v = f.view;
+  const first = v.sess, findSession = v.p.findSession;
+  let resume;
+  v.p.findSession = () => new Promise(resolve => { resume = resolve; });
+  v.remoteVerifiedAt = 0;
+  const oldPoll = f.step(); await turn();
+  v.p.findSession = findSession;
+  f.select("local"); await f.step();
+  f.select("loop/local"); f.id = "two"; await f.step();
+  assert.equal(v.sess.id, "two");
+  v.setText("new draft", f.cx);
+  resume(first); await oldPoll; await f.finish();
+  assert.equal(v.sess.id, "two");
+  assert.deepEqual(v.tl.history, ["other remote message"]);
+  assert.equal(v.text(), "new draft");
+});
+
+for (const action of ["approve", "mode", "stop"]) {
+  test("SSH " + action + " cannot act on a replacement question during the final lookup", async () => {
+    const f = await remoteFixture(), act = await remoteAction(f, action);
+    let resume;
+    f.preflight = new Promise(r => { resume = r; });
+    f.lookups.length = 0;
+    act(); await turn();
+    assert.equal(f.lookups.at(-1)?.machine, "loop");
+    f.status = "blocked";
+    f.screen = approvalScreen("node --test another-suite");
+    resume(); await f.finish();
+    assert.deepEqual(f.writes, []);
+  });
+}
+
+test("a delayed SSH interrupt never stops a subsequent prompt in the same session", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.submit("first"); await f.finish();
+  f.remoteLog.one.push(user("first", "first"));
+  f.status = "working"; await f.step();
+  let resume;
+  f.preflight = new Promise(r => { resume = r; });
+  f.lookups.length = 0;
+  v.stopTurn(f.cx); await turn();
+  assert.equal(f.lookups.at(-1)?.machine, "loop");
+  f.preflight = null;
+  f.remoteLog.one.push(
+    { type: "assistant", uuid: "answer", message: { content: [{ type: "text", text: "finished" }] } },
+    user("second", "new prompt"),
+  );
+  v.dirty = true;
+  await f.step();
+  resume(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "loop/t1", "first"]]);
+  assert.equal(v.interrupting, false);
+});
+
+test("SSH terminal IO rejects local or differently qualified targets before any host call", async () => {
+  const f = await remoteFixture(), io = f.view.sourceIO(f.cx);
+  f.requests.length = 0;
+  for (const target of ["t1", "other/t1", "loop/t2"]) {
+    for (const args of [
+      ["get", "--json", target], ["read", target, "--lines", "0"], ["send", target, "private"],
+      ["send", "--force", target, "private"], ["keys", target, "1"], ["interrupt", "--json", "--timeout", "2", target],
+      ["put", "--json", target, "image.png"],
+    ]) assert.notEqual((await io.hc(args)).code, 0);
+  }
+  assert.deepEqual(f.requests, []);
+});
+
+for (const problem of ["new draft", "approval"]) {
+  test("SSH send stops when the final lookup overlaps a terminal change (" + problem + ")", async () => {
+    const f = await remoteFixture(), act = await remoteAction(f, "send");
+    let resume;
+    f.preflight = new Promise(resolve => { resume = resolve; });
+    f.lookups.length = 0;
+    act(); await turn();
+    assert.equal(f.lookups.at(-1)?.machine, "loop");
+    // The terminal can redraw before the status changes from idle to blocked.
+    f.screen = problem === "approval" ? approvalScreen("node --test") : prompt("work in progress");
+    resume(); await f.finish();
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.view.text(), "only for loop");
+  });
+}
+
+for (const stderr of ["connection lost", "blocked"]) {
+  test("an SSH paste reporting " + stderr + " waits for a late receipt without automatic replay", async () => {
+    const f = await remoteFixture(), v = f.view;
+    f.failSend = true; f.sendError = stderr;
+    f.submit("slow receipt"); await f.finish();
+    assert.deepEqual(f.writes, [["send", "loop/t1", "slow receipt"]]);
+    assert.equal(v.text(), "");
+    assert.deepEqual(v.queue().map(m => m.text), ["slow receipt"]);
+    assert.equal(v.queueUncertain(v.queue()[0]), true);
+    f.failSend = false;
+    v.setText("next draft", f.cx);
+    await f.step(); await f.finish();
+    assert.equal(f.writes.length, 1);
+    f.remoteLog.one.push(user("receipt", "slow receipt"));
+    v.readAt = 0;
+    await f.step(); await f.finish();
+    assert.equal(f.writes.length, 1);
+    assert.equal(v.text(), "next draft");
+    assert.deepEqual(v.queue(), []);
+    assert.equal(v.note, null);
+    assert.equal(v.tl.history.filter(text => text === "slow receipt").length, 1);
+  });
+}
+
+test("SSH writes reject mismatched machine, address, process, registration and session root", async () => {
+  for (const change of [
+    f => { f.override = { machine: "elsewhere" }; },
+    f => { f.override = { address: "t1" }; },
+    f => { f.override = { foreground: { name: "claude.exe", pid: 20 } }; },
+    f => { f.sessionOverride = { machine: null }; },
+    f => { f.sessionOverride = { machine: "another" }; },
+    f => { f.sessionOverride = { root: "C:/Different/.claude" }; },
+    f => { f.id = "two"; },
+    f => { f.id = null; },
+  ]) {
+    const f = await remoteFixture();
+    change(f);
+    f.submit("private"); await f.finish();
+    f.status = f.view.status = "working";
+    f.view.stopTurn(f.cx); await f.finish();
+    assert.deepEqual(f.writes, [], String(change));
+    assert.equal(f.view.text(), "private");
+  }
+});
+
+test("a disconnected or mismatched SSH owner cannot reuse a cached session for writes", async () => {
+  for (const change of [
+    f => { f.machines[0].layout = "unavailable"; },
+    f => { f.machines.length = 0; },
+    f => { f.spaces[1].machine = "other"; },
+    f => { f.spaces[1].id = "space"; },
+    f => { f.panes[1].pane = "pane"; },
+    f => { f.panes[1].tab = "local"; },
+    f => { f.remote.machine = "other"; },
+    f => { f.remote = null; },
+    f => { f.store.set("threads.chat", { "loop/local": "t1" }); },
+  ]) {
+    const f = await remoteFixture();
+    change(f);
+    f.submit("must stay here"); f.view.cycleMode(f.cx);
+    await f.finish();
+    assert.deepEqual(f.writes, [], String(change));
+    assert.equal(f.view.sourceReady(), false, String(change));
+    assert.equal(f.view.text(), "must stay here");
+  }
+});
 
 test("Folding from the last reply and reopening beside its prompt retain follow mode", async () => {
   const { view: v, cx, writes } = await fixture();
@@ -739,6 +1086,89 @@ for (const inFlight of [true, false]) test("A round trip between sessions keeps 
   assert.equal(f.writes.length, 1);
   f.status = "idle"; await f.step(); await f.finish();
   assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+});
+
+test("two open Consoles share the in-flight head and the remaining view can finish delivery", async () => {
+  const store = new Map(), a = await fixture(store), b = await fixture(store);
+  a.view.setQueue(["head", "next"]);
+  let resume;
+  a.paste = new Promise(resolve => { resume = resolve; });
+  await a.step(); await turn();
+  assert.deepEqual(a.writes, [["send", "t1", "head"]]);
+  assert.equal(b.view.awaitingReceipt(), true);
+  assert.equal(b.view.queueIdle(), false);
+  await b.step(); await b.finish();
+  assert.deepEqual(b.writes, []);
+  resume(); await a.finish(); a.view.stop();
+  b.log.one.push(user("head", "head"));
+  b.status = "working"; await b.step(); await b.finish();
+  assert.deepEqual(b.writes, []);
+  b.status = "idle"; await b.step(); await b.finish();
+  assert.deepEqual(b.writes, [["send", "t1", "next"]]);
+  assert.deepEqual(b.view.queue(), []);
+});
+
+test("a shared hold arriving during preflight stops automatic delivery but leaves explicit Steer available", async () => {
+  const store = new Map(), a = await fixture(store), b = await fixture(store);
+  b.view.setQueue(["next"]);
+  let resume;
+  const delayed = new Promise(resolve => { resume = resolve; });
+  b.beforeGet = () => { b.preflight = delayed; };
+  b.lookups.length = 0;
+  await b.step(); await turn();
+  assert.equal(b.lookups.length, 2, "initial poll and final dispatch check");
+  a.status = "working"; await a.step();
+  a.view.setText("priority", a.cx); a.view.submit(a.cx, { steer: true }); await a.finish();
+  assert.deepEqual(a.writes, [["send", "t1", "priority"]]);
+  resume(); await b.finish();
+  assert.deepEqual(b.writes, [], "a still-matching queue row is held by another view");
+  assert.equal(b.view.queueFailed(b.view.queue()[0]), false);
+  b.status = "working"; await b.step();
+  b.view.steerQueued(0, b.cx, b.view.queue()[0]); await b.finish();
+  assert.deepEqual(b.writes, [["send", "t1", "next"]]);
+  const c = await fixture(store);
+  assert.equal(c.view.pending_sends.length, 2, "a steer must preserve the other in-flight marker");
+  assert.equal(new Set(c.view.pending_sends.map(p => p.hold)).size, 2);
+});
+
+test("two explicit steers from independent Console counters keep separate delivery markers", async t => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const store = new Map(), a = await fixture(store), b = await fixture(store);
+  a.status = b.status = "working";
+  await a.step(); await b.step();
+  for (const [f, text] of [[a, "alpha"], [b, "beta"]]) {
+    f.view.setText(text, f.cx);
+    f.view.submit(f.cx, { steer: true });
+    await f.finish();
+    assert.deepEqual(f.writes, [["send", "t1", text]]);
+  }
+  const first = a.view.pending_sends[0], second = b.view.pending_sends[0];
+  assert.notEqual(first.hold, second.hold);
+  await a.step(); await a.finish();
+  assert.equal(a.view.pending_sends.length, 2);
+  b.status = "idle"; await b.step(); await b.finish();
+  b.view.dismissPending(second, b.cx);
+  await a.step(); await a.finish();
+  assert.deepEqual(a.view.pending_sends.map(p => p.hold), [first.hold]);
+});
+
+test("dismissing a shared pending message releases the other open Console exactly once", async () => {
+  const store = new Map(), a = await fixture(store), b = await fixture(store);
+  a.submit("first"); await a.finish();
+  b.submit("next"); await b.finish();
+  assert.deepEqual(b.writes, []);
+  await b.step(); await b.finish();
+  const pending = b.view.pending_sends[0];
+  assert.equal(pending.state, "unconfirmed");
+  b.view.dismissPending(pending, b.cx);
+  await a.step(); await a.finish();
+  assert.deepEqual(a.writes, [["send", "t1", "first"], ["send", "t1", "next"]]);
+  await b.step(); await b.finish();
+  assert.deepEqual(b.writes, []);
+  assert.equal(a.view.pending_sends.length, 1);
+  assert.equal(b.view.pending_sends.length, 1);
+  assert.equal(a.view.pending_sends[0].hold, b.view.pending_sends[0].hold);
 });
 
 for (const inFlight of [true, false]) test("A new Console instance waits for the shared queue head " +
@@ -1683,4 +2113,25 @@ test("Windows extended paths wake only the matching transcript or the watched fo
   v.watch(f.cx);
   await f.finish();
   assert.deepEqual(observed, [1, 0]);
+});
+
+test("SSH slash lists include entries after sixty and reselect the exact skill after filtering", async () => {
+  const f = await remoteFixture(), v = f.view;
+  v.sess.cwd = "C:/many-skills";
+  v.p.commands.scan = async () => Array.from({ length: 95 }, (_, i) => ({
+    name: i === 94 ? "chrome-browser" : "skill" + i, source: "Project", skill: true,
+  }));
+  v.scanDisk(f.cx);
+  await f.finish();
+  v.setText("/", f.cx); v.updateMenu();
+  assert.ok(v.menu.items.length > 95);
+  assert.ok(v.menu.items.some(c => c.name === "skill93"));
+  v.menu.at = 12;
+  v.setText("/chrome", f.cx); v.updateMenu();
+  assert.equal(v.menu.items[v.menu.at].name, "chrome");
+  v.setText("請使用 /chro", f.cx); v.updateMenu();
+  assert.equal(v.menu.items[v.menu.at].name, "chrome-browser");
+  v.pickMenu(v.menu.at, f.cx);
+  assert.equal(v.text(), "請使用 /chrome-browser ");
+  assert.deepEqual(f.writes, []);
 });

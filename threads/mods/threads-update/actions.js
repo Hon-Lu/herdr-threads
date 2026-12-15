@@ -2,7 +2,7 @@
 // file in the Files tab, put text in an agent's prompt. Only "herdr" imports (and strays.js, which
 // has none), so a link handler (link.js, which runs without a view) can use it too. Synced into
 // each mod by install.ps1.
-import { spaces, panes, terminals, agents, layout, run, shared, setShared, exec, window, notify, openOverlay } from "herdr";
+import { spaces, panes, terminals, agents, machines, layout, run, shared, setShared, exec, window, notify, openOverlay } from "herdr";
 import { STRAYS } from "./strays.js";
 
 export function find(node, id) {
@@ -302,8 +302,45 @@ const CHAT = "threads.chat";
 let viewAsked = { child: null, at: 0 };
 
 export const chatOf = (tab) => (tab ? (shared(CHAT) ?? {})[tab] ?? null : null);
-export const isChatAgent = (a) => Boolean(a?.address && !a.address.includes("/") &&
-  (a.app ? a.app === "claude-code" : a.program?.key === "claude"));
+
+// Herdr already qualifies remote space, tab and pane IDs. Keep the entire IDs
+// in shared state and when focusing a pane, even if a local ID has the same suffix.
+function chatRoute(tab) {
+  const space = spaces().find(s => s.active && s.tabs.some(t => t.active && t.id === tab));
+  if (!space || !tab) return null;
+  const machine = space.machine ?? null;
+  if (machine !== null && (typeof machine !== "string" || !/^\w[\w.-]*$/.test(machine))) return null;
+  const prefix = machine ? machine + "/" : "";
+  const owns = id => typeof id === "string" && id.startsWith(prefix) && id.length > prefix.length && !id.slice(prefix.length).includes("/");
+  const addressOnMachine = id => owns(id) && /^t[\w-]+$/.test(id.slice(prefix.length));
+  if (!owns(space.id) || !owns(tab)) return null;
+  if (machine && !machines().some(m => m.name === machine && m.layout === "ready")) {
+    return { choices: [], waiting: addressOnMachine };
+  }
+
+  const terms = new Map(terminals().filter(k => addressOnMachine(k.address)).map(k => [k.address, k]));
+  const claude = app => !app || app === "claude-code";
+  const live = k => k?.state === "live" && (k.machine == null || k.machine === machine) &&
+    claude(k.report?.app) && claude(k.status?.app) && claude(k.app) &&
+    (!k.foreground?.name || /(^|[\\/])(claude|node)(\.exe)?$/i.test(k.foreground.name));
+  const all = agents(), ps = panes();
+  const choices = [];
+  for (const a of all) {
+    if (a.tab !== tab || a.space !== space.id || !live(terms.get(a.address))) continue;
+    if (a.app ? a.app !== "claude-code" : a.program?.key !== "claude") continue;
+    const p = ps.find(x => x.terminal === a.address);
+    // With no pane yet, the agent's explicit space and tab still establish ownership.
+    if (p && (p.tab !== tab || !owns(p.pane) || !claude(p.app))) continue;
+    if (a.pane && a.pane !== p?.pane) continue;
+    choices.push({ ...a, pane: p?.pane, focused: a.focused || p?.focused });
+  }
+  // On startup, another machine may already have terminals while this one is loading.
+  const waiting = address => addressOnMachine(address) && (!terms.size ||
+    (live(terms.get(address)) && !all.some(a => a.address === address)));
+  return { choices, waiting };
+}
+
+export const chatAgents = tab => chatRoute(tab)?.choices ?? [];
 
 function selectView(child, v = find(layout(), "view")) {
   if (!v) return;
@@ -314,59 +351,52 @@ function selectView(child, v = find(layout(), "view")) {
   run("layout.select", { stack: "view", child });
 }
 
-/** A picker can outlive a tab or agent. Recheck its target before publishing the address. */
+/** A picker can outlive a tab or agent. Recheck before publishing the address. */
 export function showChat(address, tab = activeTab()) {
-  if (!tab || !address || !agents().some((a) => a.tab === tab && a.address === address && isChatAgent(a))) return;
+  const choices = chatAgents(tab);
+  const pick = address == null ? choices.find(a => a.focused) ?? choices[0] : choices.find(a => a.address === address);
+  if (!pick) return;
   if (filesExpanded()) collapseFiles();
-  if (chatOf(tab) !== address) setShared(CHAT, { ...(shared(CHAT) ?? {}), [tab]: address });
+  if (chatOf(tab) !== pick.address) setShared(CHAT, { ...(shared(CHAT) ?? {}), [tab]: pick.address });
   selectView("console");
 }
 
 /** Back to the tab's terminals, focusing its agent unless jumpTo already focused another pane. */
 export function showTerminal(tab = activeTab(), restoreFocus = true) {
+  if (!tab || tab !== activeTab()) return;
   const map = { ...(shared(CHAT) ?? {}) };
   const was = map[tab];
   if (was) { delete map[tab]; setShared(CHAT, map); }
   selectView("main");
-  const pane = restoreFocus && was && panes().find((p) => p.terminal === was && p.tab === tab);
-  if (pane) run("pane.focus", { pane: pane.pane });
+  const pane = restoreFocus && was && chatAgents(tab).find(a => a.address === was)?.pane;
+  if (pane) run("pane.focus", { pane });
 }
 
 /** The header switch and Ctrl+Shift+K prefer the focused Claude agent. */
 export function toggleChat() {
   const tab = activeTab();
-  if (chatOf(tab)) { showTerminal(tab); return; }
-  const list = agents().filter((a) => a.tab === tab && isChatAgent(a));
-  const a = list.find((x) => x.focused) ?? list[0];
-  if (a) showChat(a.address, tab);
+  if (chatOf(tab)) showTerminal(tab);
+  else showChat(null, tab);
 }
 
 /** A jump follows the chosen Claude agent, or reveals the pane jumpTo just focused. */
 export function followChat(tab, address) {
   if (!chatOf(tab)) return;
-  if (isChatAgent(agents().find((a) => a.tab === tab && a.address === address))) showChat(address, tab);
+  if (chatAgents(tab).some(a => a.address === address)) showChat(address, tab);
   else showTerminal(tab, false);
 }
 
-/** From threads-header every 300 ms. Restore the tab's Agent Console target.
- *  During startup wait for discovery before reading from a saved address. */
+/** From threads-header every 300 ms. Restore only this tab's verified target. */
 export function guardChat() {
   const v = find(layout(), "view");
   if (!v) return;
-  const tab = activeTab();
-  let want = chatOf(tab);
-  if (want) {
-    const ts = terminals();
-    const k = ts.find((x) => x.address === want);
-    const a = agents().find((x) => x.address === want);
-    // A --keep terminal can stay live and retain its old program after the agent exits.
-    const shell = !a && /(^|[\\/])(powershell|pwsh|cmd|bash|sh|zsh|fish|nu)(\.exe)?$/i.test(k?.foreground?.name ?? "");
-    if (shell || (ts.length && k?.state !== "live") || (a && (a.tab !== tab || !isChatAgent(a)))) {
-      const map = { ...(shared(CHAT) ?? {}) };
-      delete map[tab];
-      setShared(CHAT, map);
-      want = null;
-    } else if (!k || !a) want = null;
+  const tab = activeTab(), want = chatOf(tab);
+  const route = want ? chatRoute(tab) : null;
+  const show = route?.choices.some(a => a.address === want);
+  if (want && !show && !route?.waiting(want)) {
+    const map = { ...(shared(CHAT) ?? {}) };
+    delete map[tab];
+    setShared(CHAT, map);
   }
-  selectView(want ? "console" : "main", v);
+  selectView(show ? "console" : "main", v);
 }

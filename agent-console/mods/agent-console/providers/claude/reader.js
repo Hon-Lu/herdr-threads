@@ -7,6 +7,7 @@
 import { exec, readTextFile, appHome, home, window } from "herdr";
 import { readdir } from "fs/promises";
 import { projectSlug, parseLines } from "./parse.js";
+import { remoteRange, remoteSession } from "./remote.js";
 
 const CHUNK = 1 << 20;          // 1 MiB a read
 const MOST = 6 << 20;           // a single line longer than this is skipped (exec output stops at 8 MiB)
@@ -39,17 +40,21 @@ async function helper() {
 }
 
 /** One range read: { size, from, to, records } (from/to: the bytes of the whole lines read). */
-async function readRange(path, mode, a, b) {
-  const h = await helper();
-  for (let max = CHUNK; max <= MOST; max *= 2) {
+async function readRange(path, mode, a, b, machine) {
+  const h = machine == null ? await helper() : { run: args => remoteRange(machine, args) };
+  // A remote line can contain several large images. Remove the bytes before
+  // transfer and fail on an oversized record rather than advancing past it.
+  const limit = machine == null ? MOST : 32 * CHUNK;
+  for (let max = CHUNK; max <= limit; max *= 2) {
     const r = await h.run([path, mode, String(a), String(b), String(max)]).catch(() => null);
     if (r?.code !== 0) return null;
     const nl = r.stdout.indexOf("\n");
     const [size, from, to] = r.stdout.slice(0, nl).trim().split(" ").map(Number);
-    if (!Number.isFinite(size)) return null;
+    if (nl < 0 || ![size, from, to].every(Number.isSafeInteger) || from < 0 || from > to || to > size) return null;
+    if (machine != null && mode === "before" && to !== b) return null; // file changed while reading history
     // A part with no whole line (one long line): read more, unless there is nothing more.
     const atEdge = mode === "after" ? to > from || a + max >= size : to > from || (mode === "tail" ? size <= max : b <= max);
-    if (atEdge || max * 2 > MOST) return { size, from, to, records: parseLines(r.stdout.slice(nl + 1)) };
+    if (atEdge || (machine == null && max * 2 > limit)) return { size, from, to, records: parseLines(r.stdout.slice(nl + 1)) };
   }
   return null;
 }
@@ -57,41 +62,55 @@ async function readRange(path, mode, a, b) {
 // A terminal address and a cwd can both be reused. Only the foreground process's own
 // registration identifies a running session. Never infer one from other files in that folder.
 const observed = new Map();
-export async function findSession(pid, known = null, cwd = null) {
+export async function findSession(pid, known = null, cwd = null, machine = null) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  const root = home() + "/.claude";
-  let s;
-  try { s = JSON.parse(await readTextFile(root + "/sessions/" + pid + ".json")); } catch { return null; }
+  const remote = machine == null ? null : await remoteSession(machine, pid).catch(error => {
+    if (error?.code === "NO_RUNTIME") throw error;
+    return null;
+  });
+  if (machine != null && !remote) return null;
+  const root = remote ? remote.root : home() + "/.claude";
+  let s = remote?.session;
+  if (!remote) {
+    try { s = JSON.parse(await readTextFile(root + "/sessions/" + pid + ".json")); } catch { return null; }
+  } else if (s?.pid !== pid) return null;
   if (!s || (s.pid != null && s.pid !== pid) || (s.kind && s.kind !== "interactive")) return null;
   if (typeof s.sessionId !== "string" || !/^[\w-]{1,128}$/.test(s.sessionId)) return null;
   if (typeof s.cwd !== "string" || !/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(s.cwd)) return null;
+  if (remote && ((remote.platform === "windows") !== /^[A-Za-z]:/.test(s.cwd) || /[\x00-\x1f]/.test(s.cwd))) return null;
   const normalize = (x) => {
+    if (remote && remote.platform !== "windows") return String(x).replace(/\/+$/, "");
     const path = String(x).replace(/\\/g, "/").replace(/\/+$/, "");
     return /^[A-Za-z]:/.test(path) ? path.toLowerCase() : path;
   };
   if (cwd && normalize(cwd) !== normalize(s.cwd)) return null;
-  const id = s.sessionId, dir = root + "/projects/" + projectSlug(s.cwd);
+  const id = s.sessionId, dir = root.replace(/\/$/, "") + "/projects/" + projectSlug(s.cwd);
   // The first prompt may predate the project folder. Native Herdr can return
   // just the OS error (including a localized message), without Node's code.
-  const names = await readdir(dir).catch((error) => {
+  const names = remote ? null : await readdir(dir).catch((error) => {
     const missing = error?.code === "ENOENT" || (!error?.code && /\(os error (?:2|3)\)$/.test(error?.message ?? ""));
     return missing ? [] : null;
   });
-  if (!Array.isArray(names)) return null;
-  const path = names.includes(id + ".jsonl") ? dir + "/" + id + ".jsonl" : null;
+  if (!remote && !Array.isArray(names)) return null;
+  const found = remote ? remote.found : names.includes(id + ".jsonl");
+  const path = found ? dir + "/" + id + ".jsonl" : null;
   // A new Claude prompt can precede its first log. A known transcript disappearing
   // or changing folders is different: keep it unavailable until the file is back.
-  const key = pid + ":" + id;
-  const previous = known?.pid === pid && known.id === id && known.path ? known.path : observed.get(key);
+  const key = JSON.stringify([machine, pid, id]);
+  const same = (known?.machine ?? null) === machine && known?.pid === pid && known.id === id;
+  const previous = same && known.path ? known.path : observed.get(key);
   if (previous && previous !== path) return null;
   if (path) observed.set(key, path);
-  return { id, pid, cwd: s.cwd, name: s.name ?? null, dir, path };
+  const session = { id, pid, cwd: s.cwd, name: s.name ?? null, dir, path };
+  if (remote) Object.assign(session, { machine, root, home: remote.home, platform: remote.platform });
+  return session;
 }
 
 /** One session's log as loaded so far. */
 export class Log {
-  constructor(path) {
+  constructor(path, machine = null) {
     this.path = path;
+    this.machine = machine;
     this.records = [];
     this.start = null;    // byte where the loaded part starts (0: the whole log is in)
     this.end = null;      // byte after its last whole line
@@ -101,7 +120,7 @@ export class Log {
 
   /** The last part of the log, the first time. */
   async open() {
-    const r = await readRange(this.path, "tail", 0, 0);
+    const r = await readRange(this.path, "tail", 0, 0, this.machine);
     if (!r) throw new Error("Couldn't open the conversation log");
     Object.assign(this, { prepended: 0, records: r.records, start: r.from, end: r.to, size: r.size });
     return true;
@@ -110,7 +129,7 @@ export class Log {
   /** What was added since the last read; true when something was. */
   async more() {
     if (this.end == null) return this.open();
-    const r = await readRange(this.path, "after", this.end, 0);
+    const r = await readRange(this.path, "after", this.end, 0, this.machine);
     if (!r) throw new Error("Couldn't read the conversation log");
     // A smaller file is a new one (rewritten): start over.
     if (r.size < this.end) return this.open();
@@ -124,7 +143,7 @@ export class Log {
   /** The part before what is loaded; the number of records added at the front. */
   async older() {
     if (!this.start) return 0;
-    const r = await readRange(this.path, "before", 0, this.start);
+    const r = await readRange(this.path, "before", 0, this.start, this.machine);
     if (!r) return 0;
     this.records.unshift(...r.records);
     this.prepended += r.records.length;

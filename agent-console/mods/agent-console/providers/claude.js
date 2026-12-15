@@ -1,30 +1,51 @@
-// Local Claude Code sessions only. Scan commands on disk without starting a second CLI.
-import { readTextFile, home } from "herdr";
+// Scan commands on the terminal's machine without starting another CLI.
+import { appHome, exec, readTextFile, home } from "herdr";
 import { readdir } from "fs/promises";
 import { isClaude, buildTimeline, askQuestions, askAnswers, modelLabel } from "./claude/parse.js";
 import { parseDialog, dialogOn, background, spinner, statusLine, dialogKind, promptBody, optionLabel } from "./claude/live.js";
 import * as send from "./claude/send.js";
-import { fallbackCatalog, withFound, frontmatter, opensInTerminal } from "./claude/catalog.js";
+import { fallbackCatalog, withFound, frontmatter, opensInTerminal, bundleNames, scannedCommands } from "./claude/catalog.js";
 import { Log, findSession } from "./claude/reader.js";
+import { remoteExec } from "../remote-exec.js";
 import { contextWindow, contextInfo } from "./claude/usage.js";
 import { usageOption, readUsage, syncRelay, relayResult, setOwnSwitch, loadOwnSwitch } from "./claude/relay.js";
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 
-async function scanCommands(cwd) {
+async function scanCommands(cwd, machine = null) {
+  const dir = `${slash(appHome())}/mods/agent-console/providers/claude`;
+  const scripts = [`${dir}/commands.cjs`, `${dir}/commands.py`];
+  const args = [cwd, bundleNames];
+  if (machine != null) {
+    // Only trusted helper code travels to the agent host. All variable data is
+    // passed as arguments. A failed remote scan must never fall back to this PC.
+    const [node, python] = await Promise.all(scripts.map(file => readTextFile(file)));
+    const r = await remoteExec(machine, node, python, args);
+    return r.code === 0 ? scannedCommands(JSON.parse(r.stdout)) : [];
+  }
+  for (const tool of ["node", "python3", "python"]) {
+    const script = tool === "node" ? [scripts[0]] : ["-I", scripts[1]];
+    const r = await exec(tool, [...script, ...args], { timeout: 8000 }).catch(() => null);
+    if (r?.code === 0) return scannedCommands(JSON.parse(r.stdout));
+  }
+
+  // A Windows host with only the PowerShell log reader still gets its local files.
   const found = [];
   for (const [root, source] of [[`${slash(home())}/.claude`, "Personal"], [`${slash(cwd)}/.claude`, "Project"]]) {
     for (const name of (await readdir(`${root}/skills`).catch(() => null)) ?? []) {
+      if (name.startsWith(".") || name.toLowerCase() === "synced") continue;
       const fm = frontmatter(await readTextFile(`${root}/skills/${name}/SKILL.md`).catch(() => null));
-      if (fm.name || fm.description) found.push({ name: fm.name || name, description: fm.description ?? "", hint: fm["argument-hint"] ?? "", source, skill: true });
+      if (fm["user-invocable"] === "false") continue;
+      if (fm.name || fm.description) found.push(["skill", source, name, fm.name || name, fm.description ?? "", fm["argument-hint"] ?? ""]);
     }
     for (const name of (await readdir(`${root}/commands`).catch(() => null)) ?? []) {
-      if (!/\.md$/i.test(name)) continue;
+      if (name.startsWith(".") || !/\.md$/i.test(name)) continue;
       const fm = frontmatter(await readTextFile(`${root}/commands/${name}`).catch(() => null));
-      found.push({ name: name.replace(/\.md$/i, ""), description: fm.description ?? "", hint: fm["argument-hint"] ?? "", source });
+      if (fm["user-invocable"] === "false") continue;
+      found.push(["command", source, name, name.slice(0, -3), fm.description ?? "", fm["argument-hint"] ?? ""]);
     }
   }
-  return found;
+  return scannedCommands(found);
 }
 
 export const claude = {

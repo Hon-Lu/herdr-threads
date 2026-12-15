@@ -11,7 +11,7 @@ import { fontFrom, scaled, mathCode, plainMd } from "./rich.js";
 import { isMermaid, mmdColors, fitDiagram } from "./mermaid.js";
 import { failureLine, outputOf } from "./ledger.js";
 import { activeMark, otherMark, highlightMatches, matchRanges, toolFields } from "./search.js";
-import { inlineInk } from "./inline.js";
+import { inlineInk, skillInk } from "./inline.js";
 import { messageFont, turnLayout } from "./appearance.js";
 import { LOOK } from "./look.js";
 const { radius: R } = LOOK;
@@ -138,16 +138,16 @@ function select(view, el, id, source) {
   });
 }
 
-function plain(view, id, text, source, color, { small = false, paragraphs = false, key, field, tool, skip = 0 } = {}) {
+function plain(view, id, text, source, color, { small = false, paragraphs = false, key, field, tool, skip = 0, ink } = {}) {
   const f = messageFont(text, reading);
-  const literal = plainMd(text);
+  const literal = ink ?? plainMd(text);
   // A blank line in a prompt is a paragraph break. Keep single line breaks
   // and all Markdown punctuation literal, including a pasted shell command.
   const md = paragraphs ? literal.replace(/  \n\u00a0  \n/g, "\n\n") : literal;
-  const el = TextView.markdown(id, md).raw_html(false).w_full()
+  const el = TextView.markdown(id, md).raw_html(!!ink).w_full()
     .font_family(small ? MONO() : f.family).font_weight(f.weight)
     .text_size(small ? TS.ui() : bodySize()).line_height(small ? lh(20) : leading()).text_color(color);
-  if (view.search?.query && key) highlightMatches(el, md, "literal", view.search, key, field, tool, skip);
+  if (view.search?.query && key) highlightMatches(el, md, ink ? "inline" : "literal", view.search, key, field, tool, skip);
   return select(view, el, id, source);
 }
 
@@ -190,20 +190,26 @@ function prompt(view, it, t, w, geometry, id, source) {
     height = Math.max(height, th);
   };
   const parts = pics.length ? imageParts(r.text, pics.length) : [{ text: r.text }];
+  const skills = !sending && r.skillMarks;
+  const ink = skills?.length && t.inlineInk && !pics.length ? skillInk(r.text.trimEnd(), skills, plainMd) : null;
   pics.forEach((_, i) => { if (!parts.some(p => p.image === i)) thumb(i, "top" + i); });
   parts.forEach((p, i) => {
     if (p.image != null) thumb(p.image, i);
     else if (p.text.trim()) {
       const text = row.length ? p.text.replace(/^(?:[^\S\r\n]*(?:\r\n?|\n))+/, "") : p.text;
       flush();
-      body.child(plain(view, id + "-" + i, text.trimEnd(), source, t.messageText, { paragraphs: true, key: it.key, field: "body" + i }));
+      body.child(plain(view, id + "-" + i, text.trimEnd(), source, ink ? t.inlineInk : t.messageText,
+        { paragraphs: true, key: it.key, field: "body" + i, ink }));
     }
   });
   flush();
   const heading = h_flex().w_full().h(20).gap(8).text_color(t.prompt).text_size(13)
     .child(div().w(16).font_family(MONO()).font_weight(700).text_size(16).child("❯"))
     .child(div().font_weight(600).child("You"))
-    .when(!sending && !!r.at, h => h.child(timestamp(t, r.at)));
+    .when(!sending && !!r.at, h => h.child(timestamp(t, r.at)))
+    .when(!!skills?.length && !ink, h => h.child(div().id("skills-" + id).flex_none()
+      .tooltip("Skill invoked · " + skills.map(x => r.text.slice(x.start, x.end)).join(", "))
+      .child(icon("sparkles", 14, t.inlineInk ?? t.accent))));
   const column = v_flex().w(w - left).min_w(0).rounded(5).bg(t.question).border_l_2().border_color(t.prompt)
     .pl(pad - 2).pr(right).pt(compact ? 6 : 10).pb(compact ? 8 : 12).gap(6)
     .child(heading).child(body);
@@ -630,7 +636,7 @@ function diagramBody(view, it, t, w) {
   const e = view.diagrams.want(it.p.code, diagramColors());
   const card = v_flex().w_full().rounded_b(R.md).border_l_1().border_r_1().border_b_1().border_color(t.border).bg(C.code).overflow_hidden();
   if (e?.state === "ok" && it.state === "ok") {
-    const rel = view.thumb(e.path);
+    const rel = view.thumb(e.path, true);
     const size = fitDiagram(e.w, e.h, w - 30, DIAGRAM_H);
     return card.items_center().p(14).id(idOf("preview-" + it.key)).cursor_pointer()
       .on_click((_e, cx) => view.openPreview([e.path], 0, cx, "Mermaid", { [e.path]: { w: e.w, h: e.h } }))

@@ -206,7 +206,7 @@ Right of that:
   view. The sidebar still lists every space's tabs with their details; the strip is the quick
   way between the tabs at hand, and the only one with the sidebar hidden. On the right, the
   shown tab's state spelled out (Working 2m / Needs approval / Done; sub-agents are the
-  details card's and the sidebar's to show), then, for a tab with a local Claude Code agent, the
+  details card's and the sidebar's to show), then, for a tab with a Claude Code agent, the
   conversation and terminal switch (see "Conversation view"), then two 30 px toggles, as in T3 Code: details card
   (`square-menu`) and side panel (`panel-right`), lit while open (a split stays Herdr's own,
   Ctrl+Shift+E). Then, on Windows and Linux, a divider and the window buttons (close
@@ -463,7 +463,7 @@ same thing on an Agents card, a details-card row, a Mentions row and a Go to res
 
 ### Conversation view
 
-The header and Ctrl+Shift+K switch local Claude Code tabs between **Agent Console**
+The header and Ctrl+Shift+K switch local and remote Claude Code tabs between **Agent Console**
 and their running terminal. Peek and the panel keep showing the terminal itself.
 
 - **Header.** The pill sits before the two panel toggles. It has a `surface` background, a
@@ -474,7 +474,7 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   the views and show Ctrl+Shift+K. The switch uses `agent-console/look.js`, copied into
   `threads-header` by `install.ps1`.
 - **Target.** Ctrl+Shift+K (`threads-header.chat`) or the switch opens the conversation
-  for the focused Claude agent, falling back to the first local Claude agent. With several,
+  for the focused Claude agent, falling back to the first Claude agent in that tab. With several,
   a 22 px chevron beside the active conversation opens the 240 px agent picker
   (`threads-header`, `{part: "pick"}`). Returning to Terminal focuses that agent's pane.
   A jump to another Claude agent follows it. A jump to a shell or another program shows
@@ -491,12 +491,20 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
 
 ### Agent Console
 
-- **Session.** Use the local Claude Code terminal and its session log. Check the terminal
+- **Session.** Use the selected Claude Code terminal and its session log. Check the terminal
   and session identity before enabling input. If verification fails, show the reason and
   keep the console read-only. Follow a session change on the same terminal, including
   `/clear` or `/resume`. Keep drafts and the `agent-console.queue` entries with their session.
   Hiding the view stops its watch and polling without flushing the queue into the terminal.
   Opening the console requires no SDK, starts no extra agent and sends no prompt.
+- **SSH.** Keep Herdr's machine prefix on space, tab, pane and terminal IDs. Check the
+  active space and tab, connection, foreground PID, registration and working directory.
+  Read session data on the agent host through Herdr with Node.js or Python 3. Poll the
+  remote log by byte offset. Leave folder watches local. If the host is unavailable,
+  wait for reconnection and never substitute a terminal or a file on this computer.
+  Use the host's home directory and path conventions for skills, search and file mentions.
+  A standalone pane stores the terminal ID with `relative: true` so each screen can
+  qualify it with its own machine alias.
 - **Reading.** In a wide pane use 17 px side insets, a 46 px turn gutter and 15 px padding
   inside each message. That leaves 761 px for both authors at a pane width of 871 px. At
   670 px or less use 10 px insets and a 33 px gutter. Keep prompt and response text at
@@ -519,6 +527,9 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   Terminal commands, shell input and sub-agent reports end the connection line. Keep them
   in transcript order. A human skill invocation starts a numbered You turn. Hide its
   generated instructions. Use the slash menu's skill list while waiting for the receipt.
+  Color the slash token on a confirmed invocation, including a matching successful Skill
+  call for a mid-sentence mention. Fall back to a sparkles icon for complex text.
+  Never mark a mention on the strength of a menu match alone.
   Consecutive identical `/model` receipts collapse into one event
   with a count. The expanded event shows every original time and result.
 - **Images.** Fit each thumbnail to its original aspect ratio. Group adjacent images
@@ -550,8 +561,9 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   Keep `/` and `!` commands in order until the terminal is ready and keep approval responses
   separate. Restore the previous draft after editing a queued item.
 - **Controls.** Identify the terminal and show its state under the prompt. The slash menu
-  combines built-in commands with local skills and commands in the personal and project
-  `.claude` folders without starting a CLI probe. Use Claude Code's terminal for the full list.
+  combines built-ins with personal, project, enabled plugin and current-account synced
+  skills on that machine. Keep full names searchable and avoid ambiguous short names.
+  Skip disabled and hidden skills. Leave live availability to Claude Code's terminal.
   Click the footer model to open the effort slider. Click the name inside the card or
   press Tab for aliases and recent session models. Browsing and dismissal send nothing.
   An explicit selection uses the session-checked command path and preserves the draft.
@@ -564,15 +576,16 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   visible. Skip writes during mod checks. A fresh install leaves collection off.
   Show a 5-hour chip next to context, falling back to 7-day usage if supplied alone.
   Missing or expired limits never count as zero. Show reset times, waiting states,
-  errors and a retry action in the card.
+  errors and a retry action in the card. Remote views only read the host's existing
+  snapshot for this session. Never change status line settings from a remote view.
 - **Standalone.** The same `agent-console` mod works in any layout. **Open Agent Console**
-  in the command palette targets a local Claude Code agent in the shown tab. With several
+  in the command palette targets a Claude Code agent in the shown tab. With several
   agents, pick one. The console opens in a pane to its right with props `{terminal}`.
   Closing the pane leaves the original terminal running.
 
 #### Agent Console delivery and storage
 
-- **Delivery.** Recheck the terminal, local process and session before each write.
+- **Delivery.** Recheck the terminal, foreground process and session before each write.
   Drafts are separate from pending messages. Identify queued messages by the verified
   session and preserve them while hidden. A queue from a retired view has only an
   address and must never be delivered automatically. Pause the queue for questions,
@@ -585,12 +598,17 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   Once a paste starts, a late failure is **Not confirmed**, including a steer from another tab.
   Check for a new receipt in the original session. Save a dispatch cursor and a checksum
   alongside the queue in one shared update, without copying the prompt or attachment data.
-  On a fresh view pause an ambiguous queue until the user reviews its head.
+  On a fresh view pause an ambiguous queue until the user reviews its head. Honor
+  pending markers visible to other views of this session. Recheck a remote prompt or
+  approval after the session lookup. Keep uncertain remote submissions for review.
 - **Files.** Match relative references against paths from successful file operations in
   the same turn. Avoid guessing from a bot's working folder or scanning other projects.
   Keep unresolved references as text. Show the folder for one verified file. For several,
   expand the location count into a list of folders and let the user choose. Recheck the
   session and the selected file before opening it. Preserve any line range.
+  Use Files on the agent's machine, or a read-only excerpt in a standalone remote pane.
+  An explicit attachment uploads immediately through `hc put`. Never upload on render.
+  Release temporary remote thumbnails on a session change, hide or close.
   Keep previous data folders in place because a transcript can name an old image
   by absolute path. Copy code from its source instead of the wrapped preview.
   Mermaid rendering uses the bundled renderer in `mermaid/` and a local cache.
@@ -1019,7 +1037,7 @@ projects. It leans on what Claude Code does itself instead of doing it again.
 - A sub-agent started with `--outlive-parent` whose parent is killed stays on its tab's main agent
   with "parent ended"; with its tab closed too, the sidebar shows "1 without a tab", whose list
   peeks at it and ends it from the trash.
-- In a local Claude Code tab, Ctrl+Shift+K opens Agent Console even if a previous
+- In a Claude Code tab, Ctrl+Shift+K opens Agent Console even if a previous
   installation has a saved Chat preference. Switching back focuses the original pane. Opening Agent Console sends no extra prompt.
 - The New tab dialog lists the installed agents and starts a tab running the one picked.
 - An agent printing `src\db\schema.sql:10`, `review-orders` (a sub-agent's name), a GitHub URL and

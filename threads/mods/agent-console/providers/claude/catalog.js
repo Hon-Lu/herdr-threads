@@ -133,12 +133,67 @@ export function parseCatalog(answer) {
   return { commands, models, agents: (a.agents ?? []).map((x) => ({ name: x.name, description: x.description ?? "" })), version: a.claude_code_version ?? null, mode: a.current_permission_mode ?? null };
 }
 
-/** Include newly discovered project and user commands. */
+// Prompt-based bundled skills have no SKILL.md on disk. The host filters
+// these by its settings, including Chrome integration, before advertising them.
+const bundled = new Map([
+  ["batch", "Plan and run a change across several files"],
+  ["claude-api", "Build with the Claude API and Anthropic SDKs"],
+  ["code-review", "Review code changes"],
+  ["debug", "Investigate a problem with this session"],
+  ["loop", "Run a prompt on a recurring schedule", "[interval] <prompt>"],
+  ["claude-in-chrome", "Browse and interact with Chrome pages"],
+].map(([name, description, hint]) => [name, { description, hint: hint ?? "" }]));
+export const bundleNames = [...bundled.keys()].join(",");
+
+const identifier = s => typeof s === "string" && s.length <= 256 && /^[\p{L}\p{N}_+.-]+(?::[\p{L}\p{N}_+.-]+)*$/u.test(s);
+const menuText = s => typeof s === "string" ? s.replace(/[\x00-\x1f\x7f]/g, " ").trim() : "";
+
+/** Normalize only display fields. Keep the source and full invocation name for
+ * plugins, and distinguish legacy file commands from mid-sentence skills. */
+export function scannedCommands(rows) {
+  const found = [];
+  for (const row of Array.isArray(rows) ? rows.slice(0, 512) : []) {
+    if (!Array.isArray(row)) continue;
+    const [kind, source, file, id, description, hint] = row;
+    if (kind === "bundled") {
+      if (bundled.has(file)) found.push({ name: file, source: "Built-in", skill: true, ...bundled.get(file) });
+      continue;
+    }
+    if (!["command", "skill", "sync"].includes(kind) || !identifier(source) || !identifier(id)) continue;
+    const prefix = kind === "sync" ? "anthropic-skills:" : ["Personal", "Project"].includes(source) ? "" : source + ":";
+    const name = id.startsWith(prefix) ? id : prefix + id;
+    const aliases = kind === "skill" && !prefix && identifier(file) && file !== name ? [file] : [];
+    found.push({ name, description: menuText(description), hint: menuText(hint), source, skill: kind !== "command", aliases });
+  }
+  return found;
+}
+
+const keyOf = s => s.normalize("NFKC").replace(/[\s\u200b-\u200f\ufeff]/g, "").replace(/[‐-―−]/g, "-").toLowerCase();
+
+/** A synced skill uses its short name only when no other command owns it.
+ * Keep the full name searchable, and deduplicate repeated installations. */
 export function withFound(catalog, found = []) {
   if (!catalog) return catalog;
-  const have = new Set(catalog.commands.map((c) => c.name));
-  const add = found.filter((f) => f.name && !have.has(f.name))
-    .map((f) => ({ name: f.name, description: String(f.description ?? ""), hint: f.hint ?? "", source: f.source, skill: Boolean(f.skill), terminal: false, aliases: [] }));
+  const have = new Set(catalog.commands.map(c => keyOf(c.name))), add = [];
+  const occupied = new Set(have);
+  for (const item of found) {
+    if (!item.name || item.source === "claude.ai") continue;
+    for (const alias of [item.name, ...item.aliases ?? []]) occupied.add(keyOf(alias.split(":").at(-1)));
+  }
+  for (const item of found) {
+    let { name, aliases = [] } = item;
+    if (!name || have.has(keyOf(name))) continue;
+    const short = name.split(":").at(-1);
+    if (item.source === "claude.ai" && !occupied.has(keyOf(short)) && !have.has(keyOf(short))) {
+      aliases = [name];
+      name = short;
+    } else if (item.skill && name.includes(":") && !have.has(keyOf(short)) && item.source !== "claude.ai") {
+      aliases = [short];
+    }
+    have.add(keyOf(name));
+    add.push({ name, description: String(item.description ?? ""), hint: item.hint ?? "", source: item.source,
+      skill: Boolean(item.skill), terminal: false, aliases });
+  }
   return add.length ? { ...catalog, commands: [...catalog.commands, ...add] } : catalog;
 }
 

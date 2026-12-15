@@ -1,3 +1,4 @@
+import { remoteExec } from "../../remote-exec.js";
 // The layout switch wins. Standalone panes follow the same preference on disk.
 // Older installations keep their own snapshots and restoration records. Read
 // them in place, writing only the new console's data and the verified settings.
@@ -51,9 +52,42 @@ export async function setOwnSwitch(on) {
   return own = want;
 }
 
-export async function readUsage(session, option) {
-  const on = option ?? await loadOwnSwitch(true);
+// Read only the session snapshot produced by the agent host's own relay.
+// A remote Console must never install a status line or borrow client quota.
+async function remoteUsage(machine, session) {
+  const node = String.raw`
+const fs = require("fs"), path = require("path");
+const dir = process.env.HERDR_APP_HOME || path.join(process.env.HOME || require("os").homedir(), ".config", "herdr-app");
+const data = [];
+for (const name of process.argv.slice(2)) {
+  const p = path.join(dir,"data",name,"usage",process.argv[1]+".json");
+  try { const s=fs.statSync(p); if(s.isFile() && s.size<65536) data.push(fs.readFileSync(p,"utf8")); } catch {}
+}
+console.log(JSON.stringify(data));
+`;
+  const py = String.raw`
+import sys,os,json
+base=os.environ.get("HERDR_APP_HOME") or os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".config","herdr-app")
+data=[]
+for name in sys.argv[2:]:
+    p=os.path.join(base,"data",name,"usage",sys.argv[1]+".json")
+    try:
+        if os.path.isfile(p) and os.path.getsize(p)<65536:
+            with open(p,encoding="utf8") as f: data.append(f.read())
+    except (OSError,UnicodeError): pass
+print(json.dumps(data))
+`;
+  const r = await remoteExec(machine, node, py, [session, ...names]);
+  const rows = r.code === 0 ? JSON.parse(r.stdout).map(s => readSaved(s, session)) : [];
+  return rows.filter(Boolean).sort((a, b) => b.at - a.at)[0] ?? null;
+}
+
+export async function readUsage(session, option, machine = null) {
+  // Standalone follows the host's existing relay without touching either
+  // machine's settings. An explicit layout opt-out still suppresses reads.
+  const on = option ?? (machine != null || await loadOwnSwitch(true));
   if (!on || !/^[a-zA-Z0-9_-]+$/.test(session ?? "") || /^relay$/i.test(session)) return { on, saved: null };
+  if (machine != null) return { on, saved: await remoteUsage(machine, session) };
   // Compare complete snapshots. A newer one can legitimately omit a limit.
   const rows = await Promise.all(names.map(async name => {
     const text = await readTextFile(`${folder(name)}/usage/${session}.json`).catch(() => null);

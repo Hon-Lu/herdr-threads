@@ -31,11 +31,11 @@ export function folderLabel(cwd) {
 }
 
 /** A file as an @ mention: from the folder when inside it, quoted when it has spaces. */
-export function mentionText(path, cwd) {
+export function mentionText(path, cwd, platform = window()?.platform) {
   const norm = (p) => (p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
   const p = norm(path), c = norm(cwd);
   let shown = c && p.toLowerCase().startsWith(c.toLowerCase() + "/") ? p.slice(c.length + 1) : path;
-  if (window()?.platform === "windows" && shown === path) shown = path.replace(/\//g, "\\");
+  if (platform === "windows" && shown === path) shown = path.replace(/\//g, "\\");
   return /\s/.test(shown) ? `"${shown}"` : shown;
 }
 

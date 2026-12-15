@@ -11,6 +11,23 @@ function marked(s) {
   return s.slice(0, i) + OPEN + body + CLOSE + s.slice(i + body.length);
 }
 
+// Preserve the prompt as one selectable literal document. Escape the whole
+// message once, including indentation and hard breaks. Only our own constant
+// tags are ever allowed to switch raw HTML on.
+export function skillInk(text, marks, plainMd) {
+  const boundary = "\uE000";
+  if (!marks.length || text.length > 65536 || text.includes("<") || text.includes(boundary)) return null;
+  const parts = [];
+  let offset = 0;
+  for (const { start, end } of marks) {
+    parts.push(text.slice(offset, start), text.slice(start, end));
+    offset = end;
+  }
+  parts.push(text.slice(offset));
+  return plainMd(parts.join(boundary)).split(boundary)
+    .map((part, i) => i % 2 ? part : part.split("\n").map(marked).join("\n")).join("");
+}
+
 function prose(s) {
   // Leave table pipes and the link/formatting syntax in the Markdown parser.
   return s.split(/((?<!\\)\|)/g).map(t => t === "|" ? t : marked(t)).join("");

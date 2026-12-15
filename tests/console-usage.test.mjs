@@ -58,7 +58,7 @@ function fixture(option = true) {
   }, "({ readUsage, usageOption, syncRelay, relayResult, setOwnSwitch, loadOwnSwitch })");
   const usage = f.usage = { read: relay.readUsage, option: relay.usageOption, contextWindow, contextInfo,
     sync: relay.syncRelay, result: relay.relayResult, loadOwn: relay.loadOwnSwitch, setOwn: relay.setOwnSwitch };
-  const Console = load("main.js", { View: class {}, checking: () => f.checking, run: (...args) => f.actions.push(args) }, "AgentConsole");
+  const Console = load("main.js", { View: class {}, activeTab: () => f.tab ?? "local", checking: () => f.checking, run: (...args) => f.actions.push(args) }, "AgentConsole");
   const tasks = [];
   f.cx = { notify() {}, timer: { after() {} }, spawn: fn => tasks.push(fn(f.cx)) };
   f.drain = async () => { while (tasks.length) await tasks.shift(); };
@@ -478,4 +478,31 @@ test("A layout change coalesces renders and reads the final switch on the next t
   assert.equal(f.usage.result().on, false);
   f.view.scheduleUsage(f.cx);
   assert.equal(scheduled.length, 0);
+});
+
+test("An SSH view never starts a local relay, including the first frame of a relative pane", async () => {
+  for (const where of [{ terminal: "t1", relative: true }, { terminal: "loop/t1" }, { follow: "threads.chat" }, {}]) {
+    const f = fixture(true);
+    f.tab = "loop/tab";
+    f.view.where = where;
+    f.view.sess = null;
+    f.cx.timer.after = () => assert.fail("no local sync may be scheduled");
+    f.view.scheduleUsage(f.cx);
+    f.view.syncUsage(f.cx);
+    await f.drain();
+    assert.deepEqual(f.reads, []);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("A delayed local relay setup rechecks the selected machine before it starts", async () => {
+  const f = fixture(true);
+  let start;
+  f.cx.timer.after = (_, fn) => { start = fn; };
+  f.view.scheduleUsage(f.cx);
+  f.tab = "loop/other";
+  start(f.cx);
+  await f.drain();
+  assert.deepEqual(f.reads, []);
+  assert.deepEqual(f.writes, []);
 });

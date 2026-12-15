@@ -2,8 +2,9 @@
 // lays one out (design and numbers only; no code from it): a finished turn folds into one
 // "Worked for 1m 12s" row with its final answer outside; each tool is one line with its own icon,
 // and runs of reading or searching group into one; a tool still waiting for an answer is the
-// pending approval, question or plan. No imports but text.js, so `node tests/console-provider.test.mjs` can load it.
+// pending approval, question or plan. Keep imports independent of the native host.
 import { shortPath, baseName, duration, splitMarkdown, colorLine } from "../../text.js";
+import { fallbackCatalog, opensInTerminal } from "./catalog.js";
 
 // ---------------------------------------------------------------------------------------------
 // Small helpers
@@ -281,6 +282,40 @@ function skillBody(rec) {
   return rec.isMeta && (rec.invokedSkill || /^Base directory for this skill/.test(contentText(rec.message?.content)));
 }
 
+const localActions = new Set(fallbackCatalog().commands.filter(c => !c.skill).map(c => "/" + c.name));
+
+// Attach offsets into the original prompt, never into its generated instructions.
+// A slash in ordinary text needs a matching successful call in this same turn.
+function markPromptSkills(turn) {
+  const { user } = turn;
+  if (!user?.text.includes("/")) return;
+  const used = new Set(), attempted = new Set();
+  for (const { tool } of turn.steps) {
+    if (tool?.kind !== "skill" || !tool.id) continue;
+    const raw = tool.input.skill ?? tool.input.command;
+    if (typeof raw !== "string" || !raw) continue;
+    const name = raw.replace(/^\//, "");
+    for (const command of ["/" + name, "/" + name.split(":").at(-1)]) {
+      attempted.add(command);
+      if (tool.status === "ok" && tool.result?.success !== false && !tool.result?.error) used.add(command);
+    }
+  }
+  const direct = user.invocation?.name;
+  if (direct && !turn.localResult && !attempted.has(direct)) used.add(direct);
+  if (!used.size) return;
+  // Match complete command tokens, excluding URLs, file paths and quoted examples.
+  const tokens = /(?:^|[\s（(「『【，。！？、])(\/[\p{L}\p{N}_.:+-]+)(?=$|[\s,;!?，。！？、；）)」』】])/gu;
+  for (const m of user.text.matchAll(tokens)) {
+    const name = m[1];
+    if (!used.has(name) || localActions.has(name) || opensInTerminal(name)) continue;
+    const end = m.index + m[0].length, start = end - name.length;
+    if (user.text.slice(user.text.lastIndexOf("\n", start) + 1, start).trimStart().startsWith(">")) continue;
+    (user.skillMarks ??= []).push({ start, end });
+    used.delete(name);
+    if (!used.size) break;
+  }
+}
+
 /** The text of a record's content: a string, or its text blocks joined. */
 function contentText(c) {
   if (typeof c === "string") return c;
@@ -404,6 +439,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
     const steps = turn.steps;
     const files = fileContext(turn, cwd);
     if (turn.user) turn.user.fileContext = files;
+    markPromptSkills(turn);
     turn.closed = true;
     const ms = turn.ms ?? (turn.end && turn.start ? turn.end - turn.start : 0);
     const segs = [];
@@ -490,7 +526,10 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
           // A boundary and its summary describe the same compaction. A page may start on either.
           if (rows.at(-1)?.kind !== "divider") rows.push({ kind: "divider", key: key("d", rec), text: "Conversation compacted" });
           continue;
-        case "output": if (lastCommand && !lastCommand.output && e.text) lastCommand.output = { text: e.text }; continue;
+        case "output":
+          if (turn?.user?.invocation) turn.localResult = true;
+          if (lastCommand && !lastCommand.output && e.text) lastCommand.output = { text: e.text };
+          continue;
         case "meta": if (lastCommand && (!lastCommand.output || lastCommand.output.text != null) && !lastCommand.skill) lastCommand.output = { md: e.text }; continue;
         case "bash-out": {
           const b = rows.findLast((r) => r.kind === "bash");

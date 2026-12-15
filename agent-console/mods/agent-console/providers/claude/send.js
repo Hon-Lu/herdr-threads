@@ -57,6 +57,7 @@ export function matchesReceipt(job, row) {
   if (row.kind === "bash") return text.startsWith("!") && cleanText(text.slice(1)) === cleanText(row.command);
   const actual = cleanText(row.text);
   if (actual === text && (text || row.images?.length === job.images?.length)) return true;
+  if (job.images?.length && !row.images?.length && actual === messageText(text, job.images)) return true;
   if (job.images?.length && row.images?.length === job.images.length &&
       actual === cleanText(text.replace(/\[Image \d+\]/g, ""))) return true;
   return /^\[Pasted text #\d+[^\]]*\]$/.test(actual) && (text.length > 800 || text.includes("\n"));
@@ -113,6 +114,7 @@ export async function sendText(io, terminal, raw, { images = [], steer = false }
   if (io.cancelled?.()) return refuse("cancelled");
   if (!body) return refuse("blocked");
   let aside = false;
+  io.expectedPrompt = body.text;
   if (body.text) {
     if (stashHeld(screen)) return refuse("draft");
     const saved = await io.hc(["keys", terminal, "ctrl+s"]).catch(() => null);
@@ -121,7 +123,7 @@ export async function sendText(io, terminal, raw, { images = [], steer = false }
     const again = await readScreen(io, terminal);
     const after = promptBody(again);
     if (!after) return refuse("draft");
-    if (!after.text) aside = true;
+    if (!after.text) { aside = true; io.expectedPrompt = ""; }
     // The same text still there and nothing set aside: Claude Code's suggested next prompt (grey
     // text, which a plain read can't tell from typing). Typing replaces it.
     else if (after.text !== body.text || stashHeld(again)) return refuse("draft");
@@ -227,6 +229,7 @@ export async function answer(io, terminal, sig, n) {
   if (!now.live) return refuse("gone");
   const d = parseDialog(await readScreen(io, terminal));
   if (!d || d.sig !== sig || !d.options.some((o) => o.n === n)) return refuse("changed");
+  io.dialogSig = sig;
   const r = await io.hc(["keys", terminal, String(n)]).catch(() => null);
   return r?.code === 0 ? { ok: true } : refuse("failed");
 }
@@ -237,6 +240,7 @@ export async function cancelDialog(io, terminal, sig) {
   const screen = await readScreen(io, terminal);
   const d = parseDialog(screen) ?? rawDialog(screen);
   if (!d || d.sig !== sig || io.cancelled?.()) return refuse("changed");
+  io.dialogSig = sig;
   const r = await io.hc(["keys", terminal, "esc"]).catch(() => null);
   return r?.code === 0 ? { ok: true } : refuse("failed");
 }
@@ -247,6 +251,7 @@ export async function declineWith(io, terminal, sig, text) {
   const d = parseDialog(await readScreen(io, terminal));
   if (!d || d.sig !== sig) return refuse("changed");
   if (io.cancelled?.()) return refuse("cancelled");
+  io.dialogSig = sig;
   // A plan takes the words with its "Tell Claude what to change" row: they go with the no.
   const change = cleanText(text) && d.options.find((o) => /tell Claude what to change|keep planning/i.test(o.label));
   if (change) {
@@ -302,6 +307,7 @@ export function askKeys(questions, answers) {
 export async function answerAsk(io, terminal, sig, questions, answers) {
   const d = parseDialog(await readScreen(io, terminal));
   if (!d || d.sig !== sig) return refuse("changed");
+  io.dialogSig = sig;
   for (const g of askKeys(questions, answers)) {
     const r = g.key != null
       ? await io.hc(["keys", terminal, g.key]).catch(() => null)

@@ -1,11 +1,13 @@
-// Threads and standalone chat use the same verified local targets.
+// Resolve on the terminal host. Only local paths may reach the desktop file manager.
 import { exec, layout, notify, run, setShared, window } from "herdr";
 import { exists, readdir } from "fs/promises";
+import { remoteProbe } from "./remote-files.js";
 import { findNode } from "./ui.js";
 import { pathKey, resolveFile, standaloneOpen } from "./file-links.js";
 
 // Herdr has no stat. Share one parent listing per batch and never read file contents.
-export function fileProbe() {
+export function fileProbe(machine = null) {
+  if (machine != null) return remoteProbe(machine);
   const dirs = new Map();
   return async (path) => {
     if (!await exists(path).catch(() => false)) return false;
@@ -22,15 +24,18 @@ export function openChatFile(file, view, cx, attached = () => true) {
   if (!file || file.choices || !attached() || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
   const warn = (body) => notify({ title: "Could not open file", body, level: "warning" });
   const { addr, sess } = view;
-  if (addr?.includes("/")) { warn("This file is on another machine."); return; }
+  const on = view.machine ?? null;
+  if (addr?.includes("/") && (!on || !addr.startsWith(on + "/") || sess?.machine !== on)) {
+    warn("This file is on another machine."); return;
+  }
   const { path, line, endLine } = file;
-  const platform = window()?.platform;
+  const platform = on ? sess.platform : window()?.platform;
   // A click may only open the absolute file shown, even if the working folder has changed.
   if (!path || resolveFile(path, "", "") !== path || (platform === "windows") !== /^[a-z]:\//i.test(path)) { warn(path); return; }
   const current = view.currentTarget();
   if (!current()) return;
   cx.spawn(async task => {
-    const ok = await fileProbe()(path).catch(() => false);
+    const ok = await fileProbe(on)(path).catch(() => false);
     if (!current() || !attached() || view.sess !== sess || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
     if (!ok) {
       // The file was moved or removed after display. Drop stale rows in this session.
@@ -44,9 +49,13 @@ export function openChatFile(file, view, cx, attached = () => true) {
     }
     const panel = findNode(layout(), "panel-body");
     if (findNode(panel, "files")?.content?.mod === "threads-files") {
-      setShared("threads.file", { path, line, endLine, on: null, from: addr, at: Date.now() });
+      setShared("threads.file", { path, line, endLine, on, from: addr, at: Date.now() });
       run("layout.select", { stack: "panel-body", child: "files" });
       run("layout.show", { id: "panel" });
+      return;
+    }
+    if (on) {
+      await view.openRemoteFile(file, task);
       return;
     }
     const r = await exec(...standaloneOpen(path, platform)).catch(() => null);

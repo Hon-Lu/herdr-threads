@@ -2,7 +2,7 @@
 // and the folder's files. No imports, so `node tests/console-provider.test.mjs` can load it.
 
 /**
- * The / menu's rows for what is typed after "/": commands first, then skills; a name that starts
+ * An exact name wins over aliases and partial matches. Otherwise commands precede skills; a name that starts
  * with the query before one that only contains it, then by name. `limit` rows at most.
  */
 export function menuItems(catalog, query, limit = 50, { inline = false } = {}) {
@@ -23,7 +23,9 @@ export function menuItems(catalog, query, limit = 50, { inline = false } = {}) {
   return (catalog?.commands ?? []).filter(usable)
     .map((c) => ({ c, s: score(c) }))
     .filter((x) => x.s >= 0)
-    .sort((a, b) => Number(a.s > 3) - Number(b.s > 3) || Number(a.c.skill) - Number(b.c.skill) || a.s - b.s || a.c.name.localeCompare(b.c.name))
+    .sort((a, b) => Number(b.c.name.toLowerCase() === q) - Number(a.c.name.toLowerCase() === q) ||
+      Number(b.s === 0) - Number(a.s === 0) || Number(a.s > 3) - Number(b.s > 3) ||
+      Number(a.c.skill) - Number(b.c.skill) || a.s - b.s || a.c.name.localeCompare(b.c.name))
     .slice(0, limit)
     .map((x) => (x.s > 3 ? { ...x.c, loose: true } : x.c));
 }

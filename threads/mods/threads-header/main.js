@@ -9,7 +9,7 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { run, theme, window, shared, setShared, layout, setWindowTitle, nextCommand, checking, openOverlay, closeOverlay, props } from "herdr";
 import { threads, currentThread, icon, programIcon, agentTitle, badge, elapsed, find, ICON, machineOf } from "./model.js";
 import { LOOK } from "./look.js";
-import { togglePanel, toggleFiles, guardFiles, flushPeek, guardChat, toggleChat, showChat, showTerminal, chatOf, isChatAgent } from "./actions.js";
+import { togglePanel, toggleFiles, guardFiles, flushPeek, guardChat, toggleChat, showChat, showTerminal, chatOf, chatAgents } from "./actions.js";
 
 const stop = (_e, cx) => cx.stop_propagation();
 // Tab dragging: the gap between tabs, how far the pointer moves before a press becomes a drag,
@@ -170,9 +170,9 @@ export default class Header extends View {
         .child(icon("x", 12))));
   }
 
-  /** Switch between a local Claude terminal and Agent Console in this tab. */
+  /** Switch between a Claude terminal and Agent Console in this tab. */
   consoleSwitch(t, th) {
-    const claude = th.agents.filter(isChatAgent);
+    const claude = chatAgents(th.id);
     if (!claude.length) return null;
     const on = chatOf(th.id);
     // The switch uses Agent Console's sizes and motion, copied by install.ps1.
@@ -181,12 +181,11 @@ export default class Header extends View {
       .rounded(R.cell).text_color(active ? t.foreground : t.dim).tooltip(tip)
       .when(!active, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground)))
       .on_mouse_down("left", stop).on_click(action).child(svg(ICON(name)).size(15));
-    const focused = claude.find((a) => a.focused) ?? claude[0];
     return h_flex().flex_none().gap(2).items_center()
       .child(h_flex().relative().gap(SP.cellGap).p(SP.cellGap).rounded(R.pill).bg(t.surface).border_1().border_color(t.input)
         .child(div().id("chat-thumb").absolute().top(SP.cellGap).w(S.cellW).h(S.cellH).rounded(R.cell).bg(t.raised)
           .left(on ? SP.cellGap : 2 * SP.cellGap + S.cellW).spring("left", M.thumb))
-        .child(seg("chat-on", "bot-message-square", "Agent Console (Ctrl+Shift+K)", Boolean(on), () => showChat(on ?? focused.address, th.id)))
+        .child(seg("chat-on", "bot-message-square", "Agent Console (Ctrl+Shift+K)", Boolean(on), () => showChat(on, th.id)))
         .child(seg("chat-off", "terminal", "Terminal (Ctrl+Shift+K)", !on, () => showTerminal(th.id))))
       .when(claude.length > 1 && Boolean(on), (el) => el.child(div().id("chat-pick").size(22).flex_none().flex().items_center().justify_center().rounded(6)
         .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Choose an agent for Agent Console")
@@ -201,13 +200,12 @@ export default class Header extends View {
       .on_mouse_down("left", stop).on_click(action).child(svg(ICON(name)).size(16));
   }
 
-  /** Pick another local Claude agent without leaving the tab. */
+  /** Pick another Claude agent without leaving the tab. */
   picker() {
     const t = theme();
     const tab = props()?.tab;
-    const th = threads().find((x) => x.id === tab);
     const on = chatOf(tab);
-    const list = (th?.agents ?? []).filter(isChatAgent);
+    const list = chatAgents(tab);
     return div().size_full().flex().flex_col().p(4).gap(2).bg(t.popover).rounded(8).border_1().border_color(t.border)
       .children(list.map((a) => h_flex().id(`pick-${a.address}`).h(30).px(8).gap(8).items_center().rounded(6).text_size(13)
         .text_color(on === a.address ? t.foreground : t.muted).when(on === a.address, (h) => h.bg(t.selected))

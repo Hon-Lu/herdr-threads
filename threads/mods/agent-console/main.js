@@ -2,8 +2,8 @@
 // shared view stack. The provider reads the existing session while visible.
 // With no target, the palette command opens a pane and closes the launcher.
 import { View, div, image, PathBuilder, Background } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Input, InputState, ScrollHandle } from "gpui-base";
-import { theme, layout, shared, setShared, props, terminals, agents, panes, window, hc, exec, run, appHome, home, watchFolder, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
+import { v_flex, h_flex, TextareaState, Input, InputState, ScrollHandle, TextView } from "gpui-base";
+import { theme, layout, shared, setShared, props, terminals, agents, panes, machines, spaces, window, hc, exec, run, appHome, home, watchFolder, readTextFile, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
@@ -17,6 +17,7 @@ import { findEntries, revealEntry } from "./search.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
 import { LOOK } from "./look.js";
+import { remoteFiles, remotePicture } from "./remote-files.js";
 import { fileProbe } from "./open-link.js";
 import { checkFileBatch, withFileRows } from "./file-links.js";
 import { localImage, imageSize, fitScale, stepFrom, clampPan, zoomAt, frameBox, pageTo } from "./pics.js";
@@ -45,11 +46,32 @@ const diagramsOf = () => diagrams ??= new Diagrams({
 const asMessage = (m) => (typeof m === "string" ? { text: m, images: [] } : { text: m?.text ?? "", images: m?.images ?? [] });
 
 /** The agent this copy shows: its pane's terminal, or the follow map's for the shown tab; else null. */
+const machineOf = address => typeof address === "string" && address.includes("/") ? address.split("/")[0] : null;
+const validAddress = address => typeof address === "string" && /^(?:[\w][\w.-]*\/)?t[\w-]+$/.test(address);
+function belongsToTab(addr, tab) {
+  if (!tab || !validAddress(addr) || machineOf(tab) !== machineOf(addr)) return false;
+  const machine = machineOf(addr);
+  let space;
+  if (machine) {
+    if (!machines().some(m => m.name === machine && m.layout === "ready")) return false;
+    space = spaces().find(s => s.active && s.machine === machine && machineOf(s.id) === machine &&
+      s.tabs.some(t => t.active && t.id === tab));
+    if (!space) return false;
+  }
+  const owner = panes().find(p => p.terminal === addr);
+  return owner ? owner.tab === tab && (!machine || machineOf(owner.pane) === machine)
+    : agents().some(a => a.tab === tab && a.address === addr && (!machine || a.space === space.id) && providerOf(a));
+}
+
 function wanted(p) {
-  if (p?.terminal) return p.terminal;
-  if (!p?.follow) return null;
+  if (!p?.terminal && !p?.follow) return null;
   const tab = activeTab();
-  return tab ? (shared(p.follow) ?? {})[tab] ?? null : null;
+  // Pane props are shared verbatim by all screens. Qualify a pane's own id
+  // on this client, never copy another client's alias into the space document.
+  const machine = machineOf(tab);
+  if (p.terminal && !p.follow && !p.relative && !machine && !machineOf(p.terminal)) return p.terminal;
+  const addr = p.terminal ? (p.relative && machine ? machine + "/" : "") + p.terminal : shared(p.follow)?.[tab];
+  return belongsToTab(addr, tab) ? addr : null;
 }
 /** Only the selected stack child or the corresponding visible pane may poll. */
 function shownNow(p) {
@@ -57,7 +79,7 @@ function shownNow(p) {
   if (p?.follow) { const v = findNode(layout(), p.stack); return v?.active === p.child && !v.hidden; }
   if (!p?.terminal) return false;
   const tab = activeTab();
-  const owner = panes().find(x => x.terminal === p.terminal);
+  const owner = panes().find(x => x.terminal === wanted(p));
   if (owner && owner.tab !== tab) return false;
   return panes().some(x => x.mod === "agent-console" && x.tab === tab && (!p.pane || p.pane === x.pane));
 }
@@ -113,7 +135,11 @@ export default class AgentConsole extends View {
   reset(addr) {
     this.closeSearch();
     this.addr = addr;
-    this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the local Claude Code session…";
+    this.machine = machineOf(addr);
+    this.remoteVerifiedAt = 0;
+    this.uploading = false;
+    this.releasePictures();
+    this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the Claude Code session…";
     this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
     this.askPending = false; this.askSubmitting = false; this.verifiedPid = null;
     this.selection = null; this.excerpt = null; this.folded = new Set(); this.hoverRail = null; this.pageRows = [];
@@ -154,19 +180,22 @@ export default class AgentConsole extends View {
   }
 
   stop() {
+    this.releasePictures();
     this.closeSearch();
     this.keepDraft();
     if (this.menu?.kind === "reading") this.menu = this.drawerOn = this.drawerWant = null;
     this.paused = true; this.ticking = 0;
-    this.sourceIssue = "Checking the local Claude Code session…";
+    this.sourceIssue = "Checking the Claude Code session…";
     this.loop?.cancel(); this.loop = null;
     this.watchHandle?.cancel(); this.watchHandle = null; this.watching = null;
     // The queue stays with its session. Hiding a pane must never paste into the terminal.
   }
 
-  /** The active local process, never a stale agent report, a remote address or a shell. */
+  /** Accept only the selected live process. hc get uses a qualified address
+   *  but can omit the separate machine field present in the app snapshot. */
   terminalProvider(k) {
-    if (!k || k.address !== this.addr || !/^t[\w-]+$/.test(k.address) || k.machine || k.state !== "live") return null;
+    if (!k || k.address !== this.addr || !validAddress(k.address) || k.state !== "live") return null;
+    if (k.machine != null && k.machine !== this.machine) return null;
     const app = k.report?.app ?? k.status?.app ?? k.app;
     if (app && app !== "claude-code") return null;
     if (k.foreground?.name && !/(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(k.foreground.name)) return null;
@@ -208,11 +237,14 @@ export default class AgentConsole extends View {
       this.reset(addr);
       this.sessionKey = key;
       this.resumeDelivery(key);
+      // Classify the saved queue before the user can add a new message during the initial read.
+      if (key) this.restoreHolds();
     }
     this.sess = s; this.sourceIssue = issue;
+    if (s && this.machine) this.localFiles = { home: s.home, platform: s.platform, machine: this.machine };
     this.gone = !s && !terminals().some((k) => k.address === addr && k.state === "live");
     if (s?.path && this.log?.path !== s.path) {
-      this.log = new this.p.Log(s.path); this.dirty = true; this.screenAt = 0;
+      this.log = new this.p.Log(s.path, this.machine); this.dirty = true; this.screenAt = 0;
     }
     if (changed) {
       if (s) this.scanDisk(cx);
@@ -224,6 +256,7 @@ export default class AgentConsole extends View {
   }
 
   watch(cx) {
+    if (this.machine) return;
     const dir = this.sess?.dir, path = this.log?.path, loop = this.loop, scope = this.scope;
     if (!dir || this.watching === dir) return;
     this.watchHandle?.cancel();
@@ -253,18 +286,19 @@ export default class AgentConsole extends View {
   async step(cx) {
     const now = Date.now();
     const addr = wanted(this.where), loop = this.loop, tick = this.ticking;
-    if (addr !== this.addr) this.bindSource(addr, null, "Checking the local Claude Code session…", cx);
+    if (addr !== this.addr) this.bindSource(addr, null, "Checking the Claude Code session…", cx);
+    const scope = this.scope;
     let k = terminals().find((x) => x.address === addr);
-    // Some terminal lists omit process details. A live local Claude still needs an
+    // Some terminal lists omit process details. A live Claude still needs an
     // authoritative PID from hc get before it can be matched to a log.
     const needDetails = this.terminalProvider(k) && k.foreground?.pid == null && k.pid == null;
     if (needDetails) {
       k = await this.terminalDetails(addr);
-      if (this.loop !== loop || this.ticking !== tick || this.paused || wanted(this.where) !== addr) return;
+      if (this.loop !== loop || this.ticking !== tick || this.scope !== scope || this.paused || wanted(this.where) !== addr) return;
     }
     const pid = this.terminalPid(k);
     if (!pid) {
-      const issue = "Select a running local Claude Code terminal.";
+      const issue = this.machine ? "Remote terminal unavailable. Check the connection." : "Select a running Claude Code terminal.";
       if (this.sourceIssue !== issue) this.bindSource(addr, null, issue, cx);
       return;
     }
@@ -283,17 +317,27 @@ export default class AgentConsole extends View {
     this.p = providerOf(k, k.report);
     if (this.p.name !== this.inputsFor) this.makeInputs(this.p.name);
     // /clear and /resume may change sessions without changing the terminal or even the PID.
-    const s = await this.p.findSession(pid, this.sess, k.foreground?.cwd ?? k.cwd).catch(() => null);
-    if (this.loop !== loop || this.ticking !== tick || this.paused || wanted(this.where) !== addr) return;
+    const cwd = k.foreground?.cwd ?? k.cwd;
+    const machine = this.machine;
+    const reuse = machine && !this.sourceIssue && this.sess?.pid === pid && this.sess.path &&
+      this.remoteCwd === cwd && now - this.remoteVerifiedAt < 3000;
+    let failure;
+    const s = reuse ? this.sess : await this.p.findSession(pid, this.sess, cwd, machine).catch(e => {
+      failure = e; return null;
+    });
+    if (this.loop !== loop || this.ticking !== tick || this.scope !== scope || this.paused || wanted(this.where) !== addr) return;
     const verifiedPid = needDetails ? pid : null;
-    if (!s || s.pid !== pid || !s.id || this.terminalPid(terminals().find((x) => x.address === addr), verifiedPid) !== pid) {
-      const issue = "Could not verify this terminal’s local Claude Code session.";
+    if (!s || s.pid !== pid || !s.id || (s.machine ?? null) !== machine || this.terminalPid(terminals().find((x) => x.address === addr), verifiedPid) !== pid) {
+      const issue = machine ? "Could not verify Claude Code on " + machine +
+        (failure?.code === "NO_RUNTIME" ? ". Install Node.js or Python 3 there." : ". Check the connection and Claude config directory on that machine.")
+        : "Could not verify this terminal’s local Claude Code session.";
       if (this.sourceIssue !== issue) this.bindSource(addr, null, issue, cx);
       return;
     }
     if (this.sourceIssue || s.id !== this.sess?.id || s.pid !== this.sess?.pid || s.cwd !== this.sess?.cwd || s.path !== this.sess?.path) {
       this.bindSource(addr, s, null, cx);
     }
+    if (machine && !reuse) { this.remoteVerifiedAt = now; this.remoteCwd = cwd; }
     this.verifiedPid = verifiedPid;
     const current = this.currentTarget();
     if (!current()) return;
@@ -307,13 +351,17 @@ export default class AgentConsole extends View {
     this.status = status;
     let changed = moved;
     // A hidden view drops its watch. On return the session can be identical but the log newer.
-    if (this.loop && this.log && !this.watching) { this.watch(cx); this.dirty = true; this.screenAt = 0; }
+    if (!machine && this.loop && this.log && !this.watching) { this.watch(cx); this.dirty = true; this.screenAt = 0; }
     // The log: when the folder watch says it changed, and now and then while Claude works.
     // /model and /effort can finish without a working state or a folder event.
     // Keep a bounded fast poll even if the first idle read retires the send.
     const checkingModel = Boolean(this.modelWatch) || now < this.modelReadUntil;
+    this.restoreHolds();
     const checkingSend = this.pending_sends.some(p => !p.retired && now - p.dispatchedAt < 10000);
-    const poll = checkingModel || checkingSend ? 750 : this.search || status === "working" || status === "blocked" ? 3000 : Infinity;
+    // watchFolder is local only. Follow the remote byte cursor, with a quieter
+    // idle cadence, and revalidate independently before every write.
+    const busy = this.search || status === "working" || status === "blocked";
+    const poll = checkingModel || checkingSend ? 750 : busy ? (machine ? 1500 : 3000) : machine ? 4500 : Infinity;
     if (this.log && (this.dirty || moved || now - this.readAt >= poll)) {
       if (await this.readLog(cx, moved)) changed = true;
       if (!current()) return;
@@ -383,7 +431,7 @@ export default class AgentConsole extends View {
     try {
       const more = await log.more();
       if (log !== this.log) return false;
-      if (more || first || moved) this.rebuild(cx);
+      if (more || first || moved || this.rebaseDelivery) this.rebuild(cx);
       const recovered = this.readError != null;
       this.readError = null;
       return more || first || moved || recovered;
@@ -422,10 +470,7 @@ export default class AgentConsole extends View {
 
   resumeDelivery(key) {
     const saved = this.deliveries?.get(key);
-    if (!saved) {
-      if (key) this.restoreHolds();
-      return;
-    }
+    if (!saved) return;
     this.deliveries.delete(key);
     this.pending_sends = saved.pending.filter(p => !p.failed);
     this.lastSent = saved.last;
@@ -436,10 +481,17 @@ export default class AgentConsole extends View {
     this.rebaseDelivery = true;
   }
 
-  // Queue removal and its delivery marker share one serialized update. A replacement
-  // view must see the head in one of those states, never just the unblocked tail.
+  sharedHolds() {
+    return this.sessionKey ? shared(QUEUE)?.[holdKey(this.sessionKey)] ?? [] : [];
+  }
+
+  // Another Console may dispatch, confirm or dismiss a message while this one stays open.
+  // Adopt its markers before reading the log, so either view can finish delivery.
   restoreHolds() {
-    const holds = shared(QUEUE)?.[holdKey(this.sessionKey)] ?? [];
+    const holds = this.sharedHolds();
+    const released = p => p?.hold && !holds.some(h => h.hold === p.hold);
+    if (released(this.lastSent)) this.lastSent = null;
+    if (this.pending_sends.some(released)) this.pending_sends = this.pending_sends.filter(p => !released(p));
     // shared.json is saved in the background. After an abrupt exit a snapshot
     // can still contain the dispatched head but no marker. Never guess on cold open.
     this.visited ??= new Set();
@@ -634,10 +686,15 @@ export default class AgentConsole extends View {
       return { ...asMessage(m), id: row?.id ?? (Date.now() + "-" + (++queueSerial)), failed: !!row?.failed, cursor: row?.cursor, review: row?.review };
     });
     if (dispatch) {
+      // A steer can overlap a paste from a different view with the same local counter.
+      const holds = all[holdKey(key)] ?? [];
+      for (const h of holds) {
+        if (h.at >= dispatch.at) dispatch.at = this.sendSeq = Math.max(this.sendSeq, h.at) + 1;
+      }
       const { after, position, at, dispatchedAt, command, steer, images, text } = dispatch;
       const hold = dispatch.hold = dispatchedAt + "-" + (++queueSerial) + "-" + at;
       const stamp = messageStamp(this.p.send.cleanText(text));
-      all[holdKey(key)] = [...(all[holdKey(key)] ?? []),
+      all[holdKey(key)] = [...holds,
         { after, position, at, dispatchedAt, command, steer, hold, stamp, imageCount: images.length }];
     }
     setShared(QUEUE, all);
@@ -661,7 +718,7 @@ export default class AgentConsole extends View {
   queueUncertain(m) { const r = queueRows.get(m); return !!(r?.cursor || r?.review); }
 
   awaitingReceipt() {
-    return !!this.lastSent || this.pending_sends.some(p => p.position != null && !p.retired &&
+    return this.sharedHolds().length > 0 || !!this.lastSent || this.pending_sends.some(p => p.position != null && !p.retired &&
       !(p.state === "unconfirmed" && p.sawWork && p.stopRequested));
   }
 
@@ -679,15 +736,22 @@ export default class AgentConsole extends View {
 
   // ------------------------------------------------------------------ the command list
 
-  /** Built-ins are available immediately. Only scan local skills and commands, never start a CLI. */
+  cacheKey() {
+    const cwd = this.sess?.cwd;
+    return this.machine ? JSON.stringify([this.machine, this.sess?.root, cwd]) : cwd;
+  }
+
+  /** Built-ins are available immediately. Scan skills on the agent host only. */
   scanDisk(cx) {
-    const cwd = this.sess?.cwd, commands = this.p.commands;
-    if (!cwd || Date.now() - (catalogs.get(cwd)?.at ?? 0) < 20000) return;
+    const cwd = this.sess?.cwd, commands = this.p.commands, machine = this.machine, key = this.cacheKey();
+    if (!cwd || Date.now() - (catalogs.get(key)?.at ?? 0) < 20000) return;
     const catalog = commands.fallback(), scope = this.scope;
-    catalogs.set(cwd, { at: Date.now(), catalog: catalogs.get(cwd)?.catalog ?? catalog });
+    const scan = { at: Date.now(), catalog: catalogs.get(key)?.catalog ?? catalog, loading: true };
+    catalogs.set(key, scan);
     cx.spawn(async (cx) => {
-      const found = await commands.scan(cwd).catch(() => []);
-      catalogs.set(cwd, { at: Date.now(), catalog: commands.withFound(catalog, found) });
+      const found = await commands.scan(cwd, machine).catch(() => []);
+      if (catalogs.get(key) !== scan) return;
+      catalogs.set(key, { at: Date.now(), catalog: commands.withFound(catalog, found) });
       if (scope !== this.scope || this.menu?.kind !== "slash") return;
       this.updateMenu(); cx.notify();
     });
@@ -697,14 +761,16 @@ export default class AgentConsole extends View {
   loadFiles(cx) {
     const cwd = this.sess?.cwd;
     if (!cwd || this.filesLoading) return;
-    const had = fileLists.get(cwd);
+    const machine = this.machine, key = this.cacheKey();
+    const had = fileLists.get(key);
     if (had && Date.now() - had.at < 60000) return;
     const scope = this.scope;
     this.filesLoading = true;
     cx.spawn(async (cx) => {
       let files = [];
-      const r = await exec("git", ["ls-files", "--cached", "--others", "--exclude-standard"], { cwd, timeout: 8000 }).catch(() => null);
+      const r = await exec("git", ["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"], { cwd, on: machine, timeout: 8000 }).catch(() => null);
       if (r?.code === 0) files = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 20000);
+      else if (machine) files = await remoteFiles(machine, cwd).catch(() => []);
       else {
         for (const n of (await readdir(cwd).catch(() => [])) ?? []) {
           if (n.startsWith(".")) continue;
@@ -712,7 +778,7 @@ export default class AgentConsole extends View {
           if (sub) for (const m of sub.slice(0, 200)) files.push(`${n}/${m}`); else files.push(n);
         }
       }
-      fileLists.set(cwd, { at: Date.now(), files });
+      fileLists.set(key, { at: Date.now(), files });
       if (scope !== this.scope) return;
       this.filesLoading = false;
       if (this.menu?.kind === "at") this.updateMenu();
@@ -871,7 +937,7 @@ export default class AgentConsole extends View {
   /** A file that isn't a picture, as a chip where the cursor is (its name; sent as "@path"). */
   addFile(path, cx) {
     if (this.slash) this.leaveSlash(cx, "");
-    this.input.replace_with_token({ id: `file-${++this.tokenN}`, text: `@${mentionText(path, this.sess?.cwd ?? null)}`, label: String(path).split(/[\\/]/).pop() });
+    this.input.replace_with_token({ id: `file-${++this.tokenN}`, text: `@${mentionText(path, this.sess?.cwd ?? null, this.sess?.platform)}`, label: String(path).split(/[\\/]/).pop() });
     this.input.replace(" ");
   }
 
@@ -911,7 +977,7 @@ export default class AgentConsole extends View {
       cx.timer.after(0, () => { if (current() && this.slash) this.single.focus(); });
     } else if (this.slash && !v.startsWith("/")) this.leaveSlash(cx, "");
     if (!this.slash) this.syncImages();
-    if (this.slash) this.scanDisk(cx);
+    if (this.slash || menuOf(v)?.kind === "slash") this.scanDisk(cx);
     this.updateMenu();
     if (this.menu?.kind === "at") this.loadFiles(cx);
     cx.notify();
@@ -932,14 +998,18 @@ export default class AgentConsole extends View {
     const m = this.excerpt && next?.kind === "slash" ? null : next;
     if (this.menu && !["slash", "at"].includes(this.menu.kind) && !m) return;   // a chip's pick stays
     if (!m) { this.menu = null; this.drawerOn = null; this.drawerWant = null; return; }
-    const cwd = this.sess?.cwd;
+    const key = this.cacheKey();
     if (m.kind === "slash") {
-      const cat = catalogs.get(cwd)?.catalog ?? this.p.commands.fallback();
-      const list = menuItems(cat, m.query, 60, { inline: Boolean(m.inline) });
+      const cat = catalogs.get(key)?.catalog ?? this.p.commands.fallback();
+      const list = menuItems(cat, m.query, cat.commands.length, { inline: Boolean(m.inline) });
       const total = m.inline ? (cat?.commands ?? []).filter((c) => c.skill && c.source !== "MCP").length : cat?.commands.length ?? 0;
-      this.menu = { kind: "slash", query: m.query, start: m.start, inline: Boolean(m.inline), items: list, at: Math.min(this.menu?.kind === "slash" ? this.menu.at : 0, Math.max(0, list.length - 1)), total };
+      const same = this.menu?.kind === "slash" && this.menu.query === m.query && this.menu.inline === Boolean(m.inline);
+      const chosen = same && this.menu.at > 0 ? this.menu.items[this.menu.at]?.name : null;
+      const at = chosen ? Math.max(0, list.findIndex(c => c.name === chosen)) : 0;
+      this.menu = { kind: "slash", query: m.query, start: m.start, inline: Boolean(m.inline),
+        items: list, at, total, loading: !!catalogs.get(key)?.loading };
     } else {
-      const list = fileItems(fileLists.get(cwd)?.files ?? [], m.query, 40);
+      const list = fileItems(fileLists.get(key)?.files ?? [], m.query, 40);
       this.menu = { kind: "at", query: m.query, start: m.start, items: list, at: 0 };
     }
     this.showDrawer(this.menu.kind);
@@ -1070,6 +1140,7 @@ export default class AgentConsole extends View {
    *  in now, read at Claude's next step). A question: the answer, or for a permission, "no, do
    *  this instead". A command that draws in the terminal switches there. */
   submit(cx, { steer = false } = {}) {
+    if (this.uploading) return;
     if (this.search) return;
     if (this.menu?.kind === "reading") { this.closeMenu(cx); return; }
     if (!this.sourceReady() || (steer && this.held() && !this.editing)) return;
@@ -1145,7 +1216,7 @@ export default class AgentConsole extends View {
       ? { name, target: args.join(" ").trim(), before: this.modelState()[name], key: this.receipts?.[name + "Key"] } : null;
     // Use the same local skill list as the slash menu while the receipt is pending.
     // This affects presentation only. The provider decides when to send a command.
-    const skill = command && !fromPicker && !!catalogs.get(this.sess?.cwd)?.catalog.commands
+    const skill = command && !fromPicker && !!catalogs.get(this.cacheKey())?.catalog.commands
       .some(c => c.skill && (c.name === name || c.aliases?.includes(name)));
     const job = { ...m, steer, command, skill, fromQueue, fromPicker, at: ++this.sendSeq, state: "sending" };
     this.sendJob = job;
@@ -1165,7 +1236,8 @@ export default class AgentConsole extends View {
           if (observed) states.push(observed);
           const ready = states.every(status => steer ? status === "working" && !this.bg :
             status === "idle" || status === "done" || (status === "working" && !!this.bg));
-          if (!ready || this.held() || this.editing || this.interrupting) {
+          // A sibling may have pasted during the asynchronous terminal and session checks.
+          if (!ready || this.held() || this.editing || this.interrupting || (!steer && this.sharedHolds().length)) {
             deferred = true;
             return false;
           }
@@ -1223,6 +1295,15 @@ export default class AgentConsole extends View {
         }
         if (removed || failed) this.setQueue(q, key);
       }
+      // A remote paste may land even if the transport reports an error. As after a
+      // tab switch, keep a single reviewable row until its receipt arrives.
+      const uncertain = !r.ok && !fromQueue && !fromPicker && job.position != null &&
+        (scope !== this.scope || this.machine != null);
+      if (uncertain) {
+        const recovered = { text: job.text, images: job.images };
+        queueRows.set(recovered, { failed: true, cursor: { position: job.position, after: job.after, at: job.at, steer } });
+        this.setQueue([recovered, ...this.queue(key)], key);
+      }
       if (scope !== this.scope) {
         // An A → B → A switch can bring the same job back before hc returns.
         if (r.ok) { job.submitted = true; job.aside = r.aside; }
@@ -1232,13 +1313,6 @@ export default class AgentConsole extends View {
           if (this.sessionKey === key) this.dropPending(job);
         }
         if (this.sessionKey === key) { this.dirty = true; this.screenAt = 0; task.notify(); }
-        // keepDraft already saved preflight text. After dispatch a failed paste
-        // needs a recoverable row in its original session, never an automatic retry.
-        if (!r.ok && !fromQueue && !fromPicker && job.position != null) {
-          const recovered = { text: job.text, images: job.images };
-          queueRows.set(recovered, { failed: true, cursor: { position: job.position, after: job.after, at: job.at, steer } });
-          this.setQueue([recovered, ...this.queue(key)], key);
-        }
         return r;
       }
       if (this.sendJob === job) this.sendJob = null;
@@ -1260,6 +1334,7 @@ export default class AgentConsole extends View {
           if (waiting || !current() || job.key) return { ok: true };
           return { ok: false, note: steer ? STEER_ERROR : QUEUE_ERROR };
         }
+        if (uncertain) return { ok: true };
         if (waiting && !(fromPicker && r.reason === "blocked")) {
           this.setQueue([...this.queue(), m]);
           return { ok: true };
@@ -1336,9 +1411,16 @@ export default class AgentConsole extends View {
 
   // During a layout switch Herdr can render the outgoing view with the new
   // options. Wait for the next turn so only surviving views begin a sync.
+  localUsageTarget() {
+    // An SSH mod pane can initialize with just {terminal: "t1", relative: true}
+    // before its first poll. Never use that interval to change client settings.
+    return !(this.machine || machineOf(this.where?.terminal) || machineOf(this.where?.pane) ||
+      machineOf(activeTab()) || (this.where?.relative && !this.sess));
+  }
+
   scheduleUsage(cx) {
     const usage = this.p?.usage;
-    if (!usage?.sync || checking() || this.usageScheduled) return;
+    if (!usage?.sync || checking() || this.usageScheduled || !this.localUsageTarget()) return;
     if (this.usageSource === usage && this.usageOption === usage.option()) return;
     this.usageScheduled = true;
     cx.timer.after(0, cx => {
@@ -1351,7 +1433,7 @@ export default class AgentConsole extends View {
   // per change, without waiting for a Claude session or writing during mod check.
   syncUsage(cx, { enable, retry = false } = {}) {
     const usage = this.p?.usage;
-    if (!usage?.sync || checking()) return;
+    if (!usage?.sync || checking() || !this.localUsageTarget()) return;
     const option = usage.option();
     if (retry && option == null) enable = this.retryUsage;
     const standaloneChange = typeof enable === "boolean";
@@ -1402,9 +1484,9 @@ export default class AgentConsole extends View {
     }
     if (this.limitsRequest || (!force && this.limits?.option === option &&
       now - this.limitsAt < (this.usageOpen || this.status === "working" ? 2000 : 10000))) return;
-    const current = this.currentTarget(), request = this.limitsRequest = {};
+    const machine = this.machine, current = this.currentTarget(), request = this.limitsRequest = {};
     cx.spawn(async (cx) => {
-      const data = await usage.read(session, option).catch(() => null);
+      const data = await usage.read(session, option, machine).catch(() => null);
       if (this.limitsRequest !== request) return;
       this.limitsRequest = null;
       if (!current() || this.sess?.id !== session || option !== usage.option()) return;
@@ -1450,13 +1532,14 @@ export default class AgentConsole extends View {
       cancelled: () => !current(),
       hc: async (args) => {
         if (!current()) return failed;
-        const op = args[0], target = op === "interrupt" || op === "get" ? args.at(-1) : args[1] === "--force" ? args[2] : args[1];
+        const op = args[0], target = op === "interrupt" || op === "get" ? args.at(-1) : op === "put" || args[1] === "--force" ? args[2] : args[1];
         if (target !== addr) return failed;
         if (op === "get" || op === "read") return hc(args);
-        if (!["send", "keys", "interrupt"].includes(op)) return failed;
+        if (!["send", "keys", "interrupt", "put"].includes(op)) return failed;
+        if (op === "put" && (!this.machine || args.length !== 4 || args[1] !== "--json")) return failed;
         // A prompt already on disk belongs to the terminal, even if its text
         // is identical to the one about to be dispatched.
-        if (op === "send" && this.log && (this.dirty || this.readingLog)) {
+        if (op === "send" && this.log && (this.machine || this.dirty || this.readingLog)) {
           await this.readLog(cx);
           if (!current() || this.dirty || this.log?.end !== this.log?.size) return failed;
         }
@@ -1466,8 +1549,26 @@ export default class AgentConsole extends View {
         if (op === "interrupt" && status !== "working") return failed;
         if ((io.stopping || (op === "keys" && args[2] === "ctrl+s")) && status === "blocked") return failed;
         if (op === "keys" && args[2] === "ctrl+c" && (status === "working" || status === "blocked")) return failed;
-        const s = await p.findSession(sess.pid, sess, k.foreground?.cwd ?? k.cwd).catch(() => null);
-        if (!current() || s?.id !== sess.id || s.pid !== sess.pid || s.cwd !== sess.cwd) return failed;
+        const machine = machineOf(addr);
+        const s = await p.findSession(sess.pid, sess, k.foreground?.cwd ?? k.cwd, machine).catch(() => null);
+        if (!current() || s?.id !== sess.id || s.pid !== sess.pid || s.cwd !== sess.cwd ||
+            (s.machine ?? null) !== machine || s.root !== sess.root) return failed;
+        // A remote lookup may take longer than the prompt it is guarding.
+        if (machine && ((op === "send" && args[1] !== "--force") || (op === "keys" && args[2] === "ctrl+s"))) {
+          // The other screen may have started typing since the first read.
+          const screen = await p.send.readScreen(io, addr);
+          const body = p.screen.promptBody(screen);
+          if (!current() || !body || body.text !== (io.expectedPrompt ?? "")) return failed;
+        }
+        if (io.dialogSig != null) {
+          const screen = await p.send.readScreen(io, addr);
+          if (!current() || p.screen.dialogOn(screen, true)?.sig !== io.dialogSig) return failed;
+          io.dialogSig = null;
+        }
+        if (op === "keys" && args[2] === "shift+tab") {
+          const last = terminals().find(x => x.address === addr);
+          if (status === "blocked" || this.held() || (last?.report?.state ?? last?.status?.state ?? last?.status) === "blocked") return failed;
+        }
         if (io.returned || io.stopping || (op === "keys" && args[2] === "ctrl+s")) {
           // The last session lookup can outlive the turn or the prompt we saw.
           const clear = io.returned;
@@ -1572,10 +1673,11 @@ export default class AgentConsole extends View {
     const w = this.where, addr = this.addr;
     if (w.follow) {
       const tab = activeTab(), map = { ...(shared(w.follow) ?? {}) };
-      if (tab && tab in map) { delete map[tab]; setShared(w.follow, map); }
+      if (!tab || map[tab] !== addr || !belongsToTab(addr, tab)) return;
+      delete map[tab]; setShared(w.follow, map);
       if (w.stack && w.back) run("layout.select", { stack: w.stack, child: w.back });
     }
-    const pane = addr && panes().find((x) => x.terminal === addr);
+    const pane = addr && panes().find((x) => x.terminal === addr && x.tab === activeTab());
     if (pane) run("pane.focus", { pane: pane.pane });
   }
 
@@ -1724,7 +1826,7 @@ export default class AgentConsole extends View {
   }
 
   setModelCard(page) {
-    const cat = catalogs.get(this.sess.cwd)?.catalog;
+    const cat = catalogs.get(this.cacheKey())?.catalog;
     const { model, effort } = this.modelState();
     const choices = modelChoices(cat?.models?.length ? cat : this.p.commands.fallback(),
       this.log?.records ?? [], this.p.modelLabel, model, effort);
@@ -1838,13 +1940,39 @@ export default class AgentConsole extends View {
     cx.spawn(async (cx) => {
       const r = await exec("powershell", ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", `${modDir()}/paste-image.ps1`, file]).catch(() => null);
       if (!current() || editing !== this.editing) return;
-      if (r?.stdout.trim() === "ok") this.addImage(file, cx); else this.note = "No picture on the clipboard";
+      if (r?.stdout.trim() === "ok") this.dropped([file], cx); else this.note = "No picture on the clipboard";
       cx.notify();
     });
   }
 
   dropped(paths, cx) {
-    for (const p of paths ?? []) { if (IMAGE_EXT.test(p)) this.addImage(p, cx); else this.addFile(p, cx); }
+    if (this.uploading || !this.sourceReady()) return;
+    const add = (p, task) => IMAGE_EXT.test(p) ? this.addImage(p, task) : this.addFile(p, task);
+    if (this.machine) {
+      // Transfer only explicit selections. History and drafts already carry host
+      // paths and must never trigger an upload of a same-named client file.
+      const current = this.currentTarget(), editing = this.editing, addr = this.addr;
+      const scope = this.scope, io = this.sourceIO(cx, current);
+      this.uploading = true;
+      this.note = "Attaching to " + this.machine + "…";
+      cx.spawn(async task => {
+        let error = null;
+        try {
+          for (const path of paths ?? []) {
+            if (!current() || editing !== this.editing) return;
+            const r = await io.hc(["put", "--json", addr, path]);
+            if (!current() || editing !== this.editing) return;
+            const remote = r.code === 0 && JSON.parse(r.stdout)?.path;
+            if (typeof remote !== "string" || !/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(remote) ||
+                /[\r\n\0]/.test(remote)) throw new Error();
+            add(remote, task);
+          }
+        } catch { error = "Could not attach the file. Check the remote connection."; }
+        finally {
+          if (this.scope === scope) { this.uploading = false; this.note = error; task.notify(); }
+        }
+      });
+    } else for (const path of paths ?? []) add(path, cx);
     this.focusInput();
     cx.notify();
   }
@@ -1853,12 +1981,61 @@ export default class AgentConsole extends View {
     const current = this.currentTarget(), editing = this.editing;
     if (!current()) return;
     cx.spawn(async (cx) => {
-      const ps = await pickFiles({ prompt: "Attach", multiple: true });
+      const ps = await pickFiles({ prompt: this.machine ? "Upload to " + this.machine : "Attach", multiple: true });
       if (current() && editing === this.editing && ps?.length) this.dropped(ps, cx);
     });
   }
 
+  // GPUI images require an app-relative file. A view owns only the copies it
+  // created, even when another window shows the same session and path.
+  releasePictures() {
+    const old = this.pictureCache;
+    this.pictureCache = new Map();
+    const work = [];
+    for (const pic of old?.values() ?? []) {
+      if (pic.file) work.push(unlink(pic.file).catch(() => null));
+    }
+    return Promise.all(work);
+  }
+
+  async close() { await this.releasePictures(); }
+
+  // Only generated diagrams use the client cache directly. Other images
+  // in remote history are scoped to this session and read from its host.
+  remotePic(path) {
+    if (!this.machine || !this.sess || !localImage(path, this.sess.platform, "")) return null;
+    const cache = this.pictureCache, machine = this.machine;
+    if (this.paused) return null;
+    const old = cache.get(path);
+    if (old && (!old.retry || Date.now() < old.retry)) return old;
+    const pic = { rel: null, size: null };
+    cache.set(path, pic);
+    pic.ready = (async () => {
+      const bytes = await remotePicture(machine, path, () => cache === this.pictureCache);
+      if (!bytes || cache !== this.pictureCache) return;
+      const size = imageSize(bytes);
+      if (!size || size.w * size.h > 64000000) return;
+      const name = "remote-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) + path.slice(path.lastIndexOf("."));
+      const dir = dataDir() + "/thumbs", file = dir + "/" + name;
+      await mkdir(dir, { recursive: true });
+      if (cache !== this.pictureCache) return;
+      try {
+        await writeFile(file, bytes);
+        if (cache !== this.pictureCache) return;
+        pic.file = file;
+        pic.rel = "data/agent-console/thumbs/" + name;
+        pic.size = size; this.redraw = true;
+      } finally {
+        if (!pic.file) await unlink(file).catch(() => null);
+      }
+    })().catch(() => null).finally(() => {
+      if (!pic.rel) pic.retry = Date.now() + 30000;
+    });
+    return pic;
+  }
+
   thumbSize(path) {
+    if (this.machine) return this.remotePic(path)?.size ?? null;
     if (!localImage(path, window()?.platform, dataDir())) return null;
     const p = String(path).replace(/\\/g, "/");
     // External images are measured from the bytes already being copied by thumb().
@@ -1873,7 +2050,8 @@ export default class AgentConsole extends View {
 
   /** A picture's app-relative copy for image() (it reads only under the app folder): pasted
    *  ones are there already; others are copied once. undefined: not a picture to show. */
-  thumb(path) {
+  thumb(path, diagram = false) {
+    if (this.machine && !diagram) return this.remotePic(path)?.rel;
     if (!localImage(path, window()?.platform, dataDir())) return undefined;
     const p = String(path).replace(/\\/g, "/");
     const home = dataDir();
@@ -1897,14 +2075,20 @@ export default class AgentConsole extends View {
   /** Pictures shown large over the chat (Esc, a click outside or × closes; ‹ › between them;
    *  Ctrl+wheel or − ＋ zoom, a drag or the wheel moves a zoomed one; keys in previewKey). `sizes`: known sizes by path. */
   openPreview(paths, at, cx, label = null, sizes = null) {
-    const safe = p => localImage(p, window()?.platform, dataDir());
+    const remote = this.machine && label !== "Mermaid";
+    const safe = p => remote ? localImage(p, this.sess?.platform, "") : localImage(p, window()?.platform, dataDir());
     if (!safe(paths?.[at])) return;
     const list = paths.filter(safe);
     at = paths.slice(0, at).filter(safe).length;
     this.preview = { paths: list, at: Math.min(at, list.length - 1), label, scale: null, dx: 0, dy: 0, sizes: new Map(Object.entries(sizes ?? {})), drag: null };
     const pv = this.preview;
     for (const p of list) if (!pv.sizes.has(p)) cx.spawn(async (cx) => {
-      const size = await readFile(p).then(imageSize).catch(() => null);
+      const pic = remote && this.remotePic(p);
+      if (pic) await pic.ready;
+      const size = remote ? pic?.size : await readFile(p).then(imageSize).catch(() => null);
+      if (remote && !size && this.preview === pv && p === list[at]) {
+        this.closePreview(cx); this.note = "Remote image unavailable. Check the connection and file size."; return;
+      }
       pv.sizes.set(p, size);
       if (this.preview === pv) cx.notify();
     });
@@ -1914,10 +2098,38 @@ export default class AgentConsole extends View {
   }
   closePreview(cx) { this.preview = null; this.previewShutAt = Date.now(); this.focusInput(); cx.notify(); }
 
+  // A standalone layout may have no Files panel. Keep remote material on
+  // its own host and show a literal excerpt, never open its path in Explorer.
+  async openRemoteFile({ path, line, endLine }, cx) {
+    const on = this.machine, current = this.currentTarget();
+    if (!on || !current()) return;
+    if (IMAGE_EXT.test(path)) { this.openPreview([path], 0, cx); return; }
+    const raw = await readTextFile(path, { on }).catch(() => null);
+    if (!current() || this.preview) return;
+    if (raw == null || raw.includes("\0")) {
+      this.note = "No text preview available. Open this file on " + on + "."; cx.notify(); return;
+    }
+    const lines = raw.split(/\r?\n/), first = Math.max(0, Math.min(lines.length - 1, (line || 1) - 1) - 8);
+    const text = lines.slice(first, first + 300).map((s, i) =>
+      (first+i+1 >= line && first+i+1 <= (endLine || line) ? "> " : "  ") + (first+i+1) + "  " + s).join("\n").slice(0, 64000);
+    this.preview = { file: true, label: on + "   " + path, text };
+    this.pvFocus.focus(); cx.notify();
+  }
+
   previewLayer(t) {
     const pv = this.preview;
+    if (pv.file) {
+      // Indented Markdown is literal code, including links and embedded markup.
+      return v_flex().id("remote-file").absolute().top(0).left(0).size_full().bg(t.canvas).track_focus(this.pvFocus)
+        .on_key_down((e, cx) => { if (this.previewKey(e.keystroke ?? e.key, cx)) cx.stop_propagation(); })
+        .child(h_flex().w_full().px(16).h(38).flex_none().gap(8)
+          .child(div().flex_1().truncate().text_color(t.muted).child(pv.label))
+          .child(div().id("file-close").cursor_pointer().p(6).on_click((_e,cx) => this.closePreview(cx)).child(icon("x", 15, t.foreground))))
+        .child(div().id("remote-file-scroll").flex_1().w_full().min_h(0).overflow_y_scrollbar().px(16)
+          .child(TextView.markdown("remote-excerpt", pv.text.replace(/^/gm, "    ")).raw_html(false).w_full()));
+    }
     const path = pv.paths[pv.at];
-    const rel = this.thumb(path);
+    const rel = this.thumb(path, pv.label === "Mermaid");
     const n = pv.paths.length, many = n > 1;
     const z = this.z || 1, W = Math.max(160, this.W), H = Math.max(160, this.H);
     const size = pv.sizes.get(path) ?? null;
@@ -1976,7 +2188,7 @@ export default class AgentConsole extends View {
       .child(div().min_w(0).truncate().text_size(TS.body()).font_weight(500).text_color("#ededf0").child(name))
       .when(many, (h) => h.child(div().flex_none().text_size(TS.body()).text_color(t.muted).child(`${pv.at + 1} / ${n}`)))
       .child(div().flex_1())
-      .when(window()?.platform === "windows", (h) => h.child(round("pv-open", "external-link", 38, stop(() => { exec("explorer.exe", [String(path).replace(/\//g, "\\")]).catch(() => null); }), "Open in the default app")))
+      .when(!this.machine && window()?.platform === "windows", (h) => h.child(round("pv-open", "external-link", 38, stop(() => { exec("explorer.exe", [String(path).replace(/\//g, "\\")]).catch(() => null); }), "Open in the default app")))
       .child(round("pv-x", "x", 38, stop((cx) => this.closePreview(cx)), "Close (Esc)"));
     const side = (id, name, d, x) => div().absolute().top(H / 2 - 24).left(x).child(round(id, name, 48, go(d), d < 0 ? "Previous (←)" : "Next (→)", pageTo(pv.at, n, d) === pv.at));
     const pill = h_flex().absolute().bottom(20).left(0).w(W).justify_center().child(h_flex().id("pv-zoom").h(48).px(5).gap(4).items_center().rounded(LOOK.radius.full)
@@ -2003,6 +2215,7 @@ export default class AgentConsole extends View {
     const pv = this.preview;
     if (!pv) return false;
     if (k === "escape") { this.closePreview(cx); return true; }
+    if (pv.file) return false;
     if (k === "left" || k === "right") {
       const to = pageTo(pv.at, pv.paths.length, k === "right" ? 1 : -1);
       if (to !== pv.at) { pv.at = to; pv.scale = null; pv.dx = pv.dy = 0; cx.notify(); }
@@ -2064,7 +2277,7 @@ export default class AgentConsole extends View {
     this.searchInput.set_value("");
     const s = this.search = { previous, rows: this.rows, query: "", hits: [], at: -1, loading: false };
     if (this.log?.start) {
-      const log = s.history = new this.p.Log(this.log.path);
+      const log = s.history = new this.p.Log(this.log.path, this.machine);
       log.records = this.log.records.slice();
       log.start = this.log.start;
     }
@@ -2437,7 +2650,7 @@ export default class AgentConsole extends View {
     this.checkingLinks = true;
     cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
       if (index !== this.fileIndex) return;
-      try { await checkFileBatch(hits.reverse(), fileProbe()); }
+      try { await checkFileBatch(hits.reverse(), fileProbe(this.machine)); }
       finally {
         if (index === this.fileIndex) { this.checkingLinks = false; cx.notify(); }
       }
@@ -2448,7 +2661,7 @@ export default class AgentConsole extends View {
     const a = agents().find((x) => x.address === this.addr);
     const k = terminals().find((x) => x.address === this.addr);
     const pic = a ? programIcon(a.program, 28, t.muted) : null;
-    const msg = this.sourceIssue ? "Waiting for a verified local session" : this.readError ? `Can't read the conversation: ${this.readError}` : this.loading ? "Reading the conversation…" : this.sess?.missing ? `This ${this.p.name}'s conversation log wasn't found` : null;
+    const msg = this.sourceIssue ? "Waiting for a verified session" : this.readError ? `Can't read the conversation: ${this.readError}` : this.loading ? "Reading the conversation…" : this.sess?.missing ? `This ${this.p.name}'s conversation log wasn't found` : null;
     return v_flex().flex_1().items_center().justify_center().gap(8)
       .when(Boolean(pic), (v) => v.child(pic))
       .child(div().text_size(TS.body()).font_weight(600).text_color(t.foreground).child(a ? agentTitle(a) : this.p.name))
@@ -2482,7 +2695,13 @@ export default class AgentConsole extends View {
     const root = v_flex().size_full().bg(t.canvas).rounded(8).overflow_hidden().relative().font_weight(font().weight)
       .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })
       .on_drop((e, cx) => { if (!this.search && this.sourceReady()) this.dropped(e.paths, cx); });
-    if (!this.addr) return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child(this.where.terminal ? "This agent's terminal has closed" : `No local Claude Code agent in this tab`));
+    if (!this.addr) {
+      const machine = machineOf(activeTab()) ?? machineOf(this.where.terminal);
+      const unavailable = machine && !machines().some(m => m.name === machine && m.layout === "ready");
+      const message = unavailable ? "Waiting for a connection to " + machine + "…"
+        : this.where.terminal ? "This agent's terminal is unavailable" : "No Claude Code agent in this tab";
+      return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child(message));
+    }
     // A tab switch can render before the next controller tick. Never flash the
     // preceding terminal's transcript or its draft in the destination tab.
     if (onScreen && (wanted(this.where) !== this.addr || (this.sessionKey && !this.readError && !this.sourceReady()))) {
@@ -2539,7 +2758,7 @@ export default class AgentConsole extends View {
   /** The shown tab's agents the chat can show (the focused one first). */
   candidates() {
     const tab = activeTab();
-    return agents().filter((a) => a.tab === tab && a.address && !a.address.includes("/") && providerOf(a)).sort((x, y) => Number(y.focused) - Number(x.focused));
+    return agents().filter((a) => a.tab === tab && validAddress(a.address) && machineOf(a.address) === machineOf(tab) && (!machineOf(tab) || belongsToTab(a.address, tab)) && providerOf(a)).sort((x, y) => Number(y.focused) - Number(x.focused));
   }
 
   /** From the palette: one agent in the tab opens at once; more show a list to pick from. */
@@ -2560,7 +2779,7 @@ export default class AgentConsole extends View {
     const there = here.find(x => x.mod === "agent-console" && x.name === "Agent Console · " + a.address);
     const term = here.find(x => x.terminal === a.address);
     if (there) run("pane.focus", { pane: there.pane });
-    else run("pane.split", { direction: "right", ...(term ? { pane: term.pane } : {}), mod: "agent-console", props: { terminal: a.address } });
+    else run("pane.split", { direction: "right", ...(term ? { pane: term.pane } : {}), mod: "agent-console", props: machineOf(a.address) ? { terminal: a.address.split("/")[1], relative: true } : { terminal: a.address } });
     closeOverlay(props()?.overlay);
   }
 
@@ -2573,7 +2792,7 @@ export default class AgentConsole extends View {
       .child(programIcon(a.program, 14, t.muted) ?? div()).child(div().min_w(0).flex_1().truncate().child(agentTitle(a)))
       .child(div().size(6).flex_none().rounded(LOOK.radius.full).bg(t[a.status] ?? t.idle));
     return v_flex().size_full().p(4).gap(2).bg(t.popover).rounded(8).border_1().border_color(t.border)
-      .child(div().px(8).pt(4).pb(2).text_size(TS.meta()).text_color(t.dim).child(list.length ? "Open Agent Console" : "No local Claude Code agent in this tab"))
+      .child(div().px(8).pt(4).pb(2).text_size(TS.meta()).text_color(t.dim).child(list.length ? "Open Agent Console" : "No Claude Code agent in this tab"))
       .children(list.map(row));
   }
 }

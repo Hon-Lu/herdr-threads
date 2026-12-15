@@ -10,7 +10,7 @@ Herdr's words: spaces, tabs, agents and sub-agents.
 | | What it is |
 | --- | --- |
 | [**threads**](threads) | The layout: a thread list on the left, a header with the tab's state and sub-agents, a side panel for sub-agents, Files and Mentions, and a New tab dialog. Includes all its mods. |
-| [**agent-console**](agent-console) | A full-width view of a local Claude Code session. Inspect tool output and quote a selection in your next message. Included in Threads and available as a pane in any layout. |
+| [**agent-console**](agent-console) | A full-width view of a local or remote Claude Code session. Inspect tool output and quote a selection in your next message. Included in Threads and available as a pane in any layout. |
 | [**herdr-claude-bot**](herdr-claude-bot) | The layout's bots, as a mod for any layout: long-running Claude Code agents that hand work to sub-agents in your projects, check it and remember, with their Tasks and Memory. |
 | [**threads-files**](threads-files) | The layout's Files, as a mod for any layout: the tab's folder as a tree and the file you pick beside it. Ctrl+click a path an agent printed and it opens at its line. |
 | [**threads-new**](threads-new) | The layout's New tab and New space dialogs, as a mod for any layout: a Terminal or any agent (several at once), Code Mode or a worktree. |
@@ -39,7 +39,7 @@ Made for Windows. macOS and Linux should mostly work but are untested.
 - **Header.** The space and its tabs as Herdr's tab bar (switch, rename, drag to reorder, close,
   +), the shown tab's state and the panel toggles.
 - **Agent Console** (`Ctrl+Shift+K`). Switch between the terminal and a full-width view of a
-  local Claude Code session. Expand a tool call to inspect a command, its output or a diff.
+  local or remote Claude Code session. Expand a tool call to inspect a command, its output or a diff.
   The switch follows the focused Claude agent. If several share the tab, use the chevron to pick one.
   Each tab remembers its choice. Switch back to use the same terminal at any time.
 - **Details card.** Machine, folder, branch ↑↓, changed lines, the pull request, sub-agents and
@@ -108,14 +108,16 @@ the change to finish so Claude Code can use your original status line again.
 
 ## Agent Console
 
-Agent Console currently supports local Claude Code sessions only. A numbered rail pairs
+Agent Console follows Claude Code on this computer or a connected Herdr machine. A numbered rail pairs
 each **You** prompt with the **Claude** response. Click anywhere along the left rail to
 fold the response and its tools. Click the number or the gutter beside the prompt to reopen it.
 Consecutive successful tools share an expandable line. Running and failed steps stay
 visible. Commands from the terminal have a separate **Terminal** row at the point they
 occurred. Expand repeated `/model` entries to inspect the individual receipts. A skill
-you invoke at the start of a prompt gets its own numbered turn, just like a skill
-mentioned in the middle of a question. Attached images fit together in order and
+you invoke at the start of a prompt gets its own numbered turn. A confirmed skill
+appears in cyan, or with a sparkles icon when the text has complex formatting.
+A name mentioned mid-sentence stays plain until a matching skill call succeeds.
+Attached images fit together in order and
 wrap onto another line when space is tight. Click a thumbnail to open the image.
 
 To ask about a failed command, expand it, select the relevant output and
@@ -170,9 +172,12 @@ message that might already have arrived.
   `~/.config/herdr-app/mods/`. In the tab running Claude Code, choose **Open Agent Console**
   in the command palette. Pick an agent if prompted. The pane opens beside its terminal.
   Closing the pane leaves the terminal running.
-- **Commands**. Type `/` for built-ins and for commands and skills from your personal and project
-  `.claude` folders. Agent Console builds this list locally. It never launches Claude to discover
-  commands. Use Claude Code's terminal for the full list.
+- **Commands**. Type `/` to search commands and skills on the agent's machine. With Node.js or
+  Python 3, the list includes personal and project skills, enabled plugins and the signed-in
+  account's synced skills. Type `/chrome` to find the browser skills when available. Synced
+  skills with a name conflict keep their full name, such as `/anthropic-skills:chrome-browser`.
+  Agent Console checks files without starting Claude. Session flags or organization policies can
+  change what Claude accepts. Use the terminal to check the live list.
 - **Model and effort**. Click the model in the footer for the effort slider. Click the
   model name inside the card or press Tab to open the list. Browse with the arrow keys,
   confirm with Enter or a click, and close with Esc. The footer and the card update when
@@ -197,6 +202,26 @@ message that might already have arrived.
   `data/agent-console/usage/relay.json` that can contain the original settings file.
   Keep it private. Turning collection off restores the previous command and respects
   changes you made to the rest of the file. The switch is off on a fresh install.
+
+### Using Agent Console over SSH
+
+Open the remote **space** in Herdr, select its running Claude Code tab and press `Ctrl+Shift+K`.
+The footer includes the machine name, for example `home/t4`. Starting `ssh` inside a local
+shell does not expose the remote session to Herdr.
+
+- The remote Herdr Core must have Node.js or Python 3 on its PATH and access to the same
+  Claude configuration directory as the agent. If you use `CLAUDE_CONFIG_DIR`, set it for
+  Core as well. The remote computer needs no copy of the mod for basic use.
+- The console reads the remote conversation in chunks and checks the terminal and session
+  again before sending. After a connection loss, check **Not confirmed** against the terminal
+  before retrying. Queues and draft state belong to the client where you entered them.
+- `@` searches the remote project. Opening a verified file uses the remote Files panel or a
+  read-only preview in a standalone pane. Dropping, pasting or picking an attachment uploads
+  it to the remote terminal immediately with `hc put`. Removing it from the draft leaves the
+  uploaded copy on the host. Image previews use temporary files on this computer.
+- To see 5-hour or weekly limits, enable the usage relay on the computer running Claude
+  and enable usage limits in the viewing Threads layout. A remote view reads existing
+  snapshots only. Without the relay you can still see context when available.
 
 ## herdr-claude-bot
 
@@ -294,7 +319,7 @@ layout these two mods are already included.
 | `Ctrl+Shift+Up` / `Down` | Previous / next tab in the list |
 | `Ctrl+Shift+D` | Tab details card |
 | `Ctrl+Shift+J` | Side panel |
-| `Ctrl+Shift+K` | Switch a local Claude Code tab between its terminal and Agent Console |
+| `Ctrl+Shift+K` | Switch a Claude Code tab between its terminal and Agent Console |
 | `Ctrl+Shift+[` / `]` | Side panel tabs |
 | `Ctrl+Enter` in the dialog | Start (`Shift` too: stay where you are) |
 
