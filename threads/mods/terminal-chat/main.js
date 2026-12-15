@@ -609,6 +609,7 @@ export default class Chat extends View {
   addImage(path, cx) {
     if (this.slash) this.leaveSlash(cx, "");
     this.input.replace_with_token({ id: `img-${++this.tokenN}`, text: String(path), label: `Image ${this.images.length + 1}` });
+    this.lastValue = this.input.value();
     this.syncImages();
   }
 
@@ -1227,9 +1228,10 @@ export default class Chat extends View {
     if (path.startsWith("file://")) path = decodeURIComponent(path.slice(7));
     path = path.replace(/\\ /g, " ");
     if (!path.startsWith("/") || path.includes("\n") || !IMAGE_EXT.test(path)) return;
+    // A chip's text is its path: a chip just added is not a paste.
+    if ((this.input.content().tokens ?? []).some((s) => s.token.text === path)) return;
     this.input.set_selected_range({ start: head, end: now.length - tail });
     this.addImage(path, cx);
-    this.lastValue = this.input.value();
   }
 
   /** macOS: osascript writes the clipboard as a PNG; it fails when the clipboard holds no picture. */
