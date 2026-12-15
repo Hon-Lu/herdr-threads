@@ -18,8 +18,8 @@ export function fileProbe() {
   };
 }
 
-export function openChatFile(file, view, cx) {
-  if (!file || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
+export function openChatFile(file, view, cx, attached = () => true) {
+  if (!file || file.choices || !attached() || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
   const warn = (body) => notify({ title: "Could not open file", body, level: "warning" });
   const { addr, sess } = view;
   if (addr?.includes("/")) { warn("This file is on another machine."); return; }
@@ -28,15 +28,17 @@ export function openChatFile(file, view, cx) {
   // A click may only open the absolute file shown, even if the working folder has changed.
   if (!path || resolveFile(path, "", "") !== path || (platform === "windows") !== /^[a-z]:\//i.test(path)) { warn(path); return; }
   const current = view.currentTarget();
-  cx.spawn(async () => {
+  if (!current()) return;
+  cx.spawn(async task => {
     const ok = await fileProbe()(path).catch(() => false);
-    if (!current() || view.sess !== sess || view.preview) return;
+    if (!current() || !attached() || view.sess !== sess || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
     if (!ok) {
       // The file was moved or removed after display. Drop stale rows in this session.
+      const matches = f => pathKey(f.path) === pathKey(path);
       for (const [key, hit] of view.fileIndex) {
-        if (hit.files.some((f) => f.path === path)) view.fileIndex.delete(key);
+        if (hit.files.some(f => matches(f) || f.choices?.some(matches))) view.fileIndex.delete(key);
       }
-      cx.notify();
+      task.notify();
       warn(path);
       return;
     }

@@ -34,15 +34,32 @@ export const startsNewSession = (text) => /^\/clear(?:\s|$)/.test(text);
 
 /** A terminal draft is not necessarily a take-back. Match the user's own words before
  *  clearing it. A short skill name can come back qualified, e.g. /plugin:run for /run.
- *  Opaque paste placeholders and images can only be identified by an observed work cycle. */
+ *  A paste placeholder or image index alone cannot identify a returned draft. */
 export function returnedPrompt(job, prompt) {
   const typed = cleanText(job.text), received = cleanText(prompt);
   if (!received) return false;
   if (received === typed) return true;
   if (typed.startsWith("/") && received.replace(/^\/[\w.-]+:/, "/") === typed) return true;
-  return job.sawWork && (/^\[Pasted text #\d+/.test(received) ||
-    (job.images?.length && /^\[Image #\d+\]/.test(received)) ||
-    (received.includes("\n") && received.replace(/\s+/g, "") === typed.replace(/\s+/g, "")));
+  return job.sawWork && received.includes("\n") && received.replace(/\s+/g, "") === typed.replace(/\s+/g, "");
+}
+
+/** Exclude unrelated terminal input before assigning a receipt by order.
+ *  Claude can qualify a command, expand a paste or turn paths into image blocks. */
+export function matchesReceipt(job, row) {
+  const text = cleanText(job.text);
+  const command = row.kind === "command" ? row : row.invocation;
+  if (command) {
+    const [name, ...args] = text.split(/\s+/);
+    const short = s => s.replace(/^\/[\w.-]+:/, "/");
+    return (name === command.name || short(command.name) === name) &&
+      ((!row.invocation && !command.args && name !== "/model" && name !== "/effort") || cleanText(command.args ?? "").replace(/\s+/g, " ") === args.join(" "));
+  }
+  if (row.kind === "bash") return text.startsWith("!") && cleanText(text.slice(1)) === cleanText(row.command);
+  const actual = cleanText(row.text);
+  if (actual === text && (text || row.images?.length === job.images?.length)) return true;
+  if (job.images?.length && row.images?.length === job.images.length &&
+      actual === cleanText(text.replace(/\[Image \d+\]/g, ""))) return true;
+  return /^\[Pasted text #\d+[^\]]*\]$/.test(actual) && (text.length > 800 || text.includes("\n"));
 }
 
 /** What a message pastes as: each picture's path on its own line, then the text. */
@@ -89,7 +106,8 @@ export async function sendText(io, terminal, raw, { images = [], steer = false }
   let aside = false;
   if (body.text) {
     if (stashHeld(screen)) return refuse("draft");
-    await io.hc(["keys", terminal, "ctrl+s"]).catch(() => null);
+    const saved = await io.hc(["keys", terminal, "ctrl+s"]).catch(() => null);
+    if (saved?.code !== 0) return refuse("draft");
     await io.pause(150);
     const again = await readScreen(io, terminal);
     const after = promptBody(again);

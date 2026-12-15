@@ -13,7 +13,7 @@ import {
 } from "../threads/mods/agent-console/providers/claude/parse.js";
 import { splitMarkdown, duration, colorLine, plainCode, shortPath, toolState, toolTime } from "../threads/mods/agent-console/text.js";
 import { promptBody, stashHeld, parseDialog, rawDialog, dialogOn, background, livePreview, statusLine, spinner, dialogKind, optionLabel } from "../threads/mods/agent-console/providers/claude/live.js";
-import { sendText, sendCommand, answer, interrupt, cancelDialog, stateOf, messageText, askKeys, answerAsk, declineWith, pressKey } from "../threads/mods/agent-console/providers/claude/send.js";
+import { matchesReceipt, sendText, sendCommand, answer, interrupt, cancelDialog, stateOf, messageText, askKeys, answerAsk, declineWith, pressKey } from "../threads/mods/agent-console/providers/claude/send.js";
 import { contentToMessage, messageToContent, imageParts, isFileToken } from "../threads/mods/agent-console/content.js";
 import { contextWindow, contextInfo, limitOf, readSaved, relayCommand, ownCommand, isRelay, wrapSettings, unwrapSettings, members } from "../threads/mods/agent-console/providers/claude/usage.js";
 import { level, tokens, clock, countdown } from "../threads/mods/agent-console/meter.js";
@@ -106,14 +106,15 @@ check("mode", v1.mode, "default");
 // The v2 fixture: shell, pictures, a file read, local commands, questions, a skill
 const v2 = buildTimeline(parseLines(fixture("session-v2.jsonl")), { cwd });
 check("v2 rows", v2.rows.map((r) => r.kind), ["user", "reply", "bash", "reply", "user", "reply", "user", "reply", "user", "turn", "reply",
-  "command", "command", "user", "turn", "reply", "user", "turn", "reply", "user", "reply", "command", "command", "reply"]);
+  "command", "command", "user", "turn", "reply", "user", "turn", "reply", "user", "reply", "command", "user", "reply"]);
 const rowsOf = (k) => v2.rows.filter((r) => r.kind === k);
 check("shell row", [rowsOf("bash")[0].command, rowsOf("bash")[0].output.lines], ["echo hi-from-bash", ["hi-from-bash"]]);
 check("picture paths kept", v2.rows[4].images, ["C:\\work\\demo\\pic.png"]);
 check("two pictures", v2.rows[8].images.length, 2);
 check("text after the picture", v2.rows[6].text, "Reply with one word only: ok");
 check("local commands", rowsOf("command").map((c) => [c.name, c.args, c.skill, c.output?.text ? "text" : c.output?.md ? "md" : null]),
-  [["/effort", "low", false, "text"], ["/model", "haiku", false, "text"], ["/context", "", false, "md"], ["/find-skills", "list nothing, just reply ok", true, null]]);
+  [["/effort", "low", false, "text"], ["/model", "haiku", false, "text"], ["/context", "", false, "md"]]);
+check("older skill prompt with adjacent instructions", rowsOf("user").at(-1).text, "/find-skills list nothing, just reply ok");
 check("command output text", rowsOf("command")[0].output.text.startsWith("Set effort level to low"), true);
 check("/context table", rowsOf("command")[2].output.md.startsWith("## Context Usage"), true);
 check("fold time from turn_duration", v2.rows[9].ms > 0, true);
@@ -299,6 +300,13 @@ check("message text", messageText("  hi\r\n there ", []), "hi\n there");
   check("ctrl+s before send", keysAndSends(f), ["keys t5 ctrl+s", "send t5 hello"]);
 }
 {
+  const f = fake({ screens: [typed("unfinished")] });
+  const hc = f.io.hc;
+  f.io.hc = args => args[0] === "keys" ? Promise.resolve({ code: 1 }) : hc(args);
+  check("failed stash cannot be mistaken for a grey suggestion", (await sendText(f.io, "t5", "hello")).reason, "draft");
+  check("a refused stash never appends to the draft", keysAndSends(f), []);
+}
+{
   const f = fake({ screens: [typed("half") + "\n draft stashed"] });
   check("a second line can't be set aside", (await sendText(f.io, "t5", "hello")).reason, "draft");
   check("nothing pressed", keysAndSends(f), []);
@@ -410,6 +418,40 @@ check("files", fileItems(["src/app.ts", "lib/x/app.test.ts", "README.md", "docs/
 check("frontmatter", frontmatter("---\nname: tidy\ndescription: \"Tidy up\"\n---\nbody"), { name: "tidy", description: "Tidy up" });
 check("fallback catalog", fallbackCatalog([{ name: "tidy", description: "Tidy up", source: "Project" }]).commands.find((c) => c.name === "tidy").source, "Project");
 
+
+// A leading slash can be a human turn. The hidden skill body is not an answer or terminal output.
+{
+  const user = (content, extra = {}) => ({ type: "user", message: { role: "user", content }, ...extra });
+  const skill = user("<command-message>check</command-message>\n<command-name>/demo:check</command-name>\n<command-args>試一下 不用理我</command-args>",
+    { uuid: "s", origin: { kind: "human" }, turnOrigin: "human", promptId: "p", turnPromptId: "p" });
+  const body = user([{ type: "text", text: "Private skill instructions" }],
+    { uuid: "b", isMeta: true, turnCompanion: true, rowSource: "local", promptId: "p", invokedSkill: { name: "check" } });
+  const local = user("<command-name>/model</command-name><command-args>sonnet</command-args>", { uuid: "m", rowSource: "local" });
+  const answer = { type: "assistant", message: { content: [{ type: "text", text: "收到。" }] } };
+  const inline = user("試一下 /check 不用理我", { uuid: "u", origin: { kind: "human" } });
+  const tl = buildTimeline([inline, answer, local, skill, body, answer]);
+  check("a skill before or within a question starts its own turn", tl.rows.map(r => r.kind), ["user", "reply", "command", "user", "reply"]);
+  check("only typed prompts enter history", tl.history, ["試一下 /check 不用理我", "/model sonnet", "/demo:check 試一下 不用理我"]);
+  const row = tl.rows[3];
+  check("human invocation before a second log read", buildTimeline([skill]).rows[0].kind, "user");
+  const bare = { ...skill, message: { content: "<command-message>check</command-message><command-name>/demo:check</command-name>" } };
+  const bareRow = buildTimeline([bare]).rows[0];
+  check("a skill without arguments is still a human turn", [bareRow.kind, bareRow.text], ["user", "/demo:check"]);
+  check("a bare skill cannot claim another question", ["/check", "/check more"].map(text => matchesReceipt({ text }, bareRow)), [true, false]);
+  check("an explicit local action stays in Terminal", userEntry({ ...local, turnOrigin: "human" }).kind, "command");
+  const quoted = "How does <command-name>/demo:check</command-name> work?";
+  check("a question quoting a command stays intact", userEntry(user(quoted, { turnOrigin: "human" })).text, quoted);
+  check("the expansion is never the previous command's output", buildTimeline([local, body]).rows[0].output, null);
+  const legacy = user(skill.message.content, { uuid: "x", promptId: "p" });
+  const before = buildTimeline([legacy]).rows[0], after = buildTimeline([legacy, body]).rows[0];
+  check("a late companion keeps the claimed receipt key", [before.kind, after.kind, before.key === after.key], ["command", "user", true]);
+  check("a sidechain expansion is ignored", buildTimeline([legacy, { ...body, isSidechain: true }]).rows[0].kind, "command");
+  check("a skill body's examples do not attach an image", u("Base directory for this skill: demo\n[Image: source: private.png]", { isMeta: true }), null);
+  check("a companion from another prompt is ignored", buildTimeline([legacy, { ...body, promptId: "q" }]).rows[0].kind, "command");
+  const claimed = claimRows(tl.rows, [{ text: "/check other", position: 0 }, { text: "/check 試一下\n不用理我", position: 0 }], new Set(), 0, matchesReceipt);
+  check("qualified skill receipt accepts the right prompt only", claimed.map(c => [c.row.recordIndex, c.bubble.text]), [[3, "/check 試一下\n不用理我"]]);
+  check("the expanded name also works", matchesReceipt({ text: "/demo:check 試一下 不用理我" }, row), true);
+}
 
 // What became of a message sent from here: record positions, not words or clocks.
 {
@@ -731,7 +773,7 @@ check("mermaid: answers read", [entryOf('{"w":10,"h":5}', "d/a.svg"), entryOf('{
   check("keys: escape cancels a question on screen", w({ text: "x", asking: true }), "escape");
   check("keys: nothing to take", w({ text: "x" }), "");
   check("keys: context flags", keyContext(new Set(["up", "escape"])), "AgentConsole AgentConsoleUp AgentConsoleEscape");
-  check("keys: bindings only under the flags", keyBindings().map((b) => b.context), ["AgentConsoleUp > Input", "AgentConsoleDown > Input", "AgentConsoleLeft > Input", "AgentConsoleRight > Input", "AgentConsoleTab > Input", "AgentConsoleEscape > Input", "AgentConsoleShiftTab > Input"]);
+  check("keys: bindings only under the flags", keyBindings().map((b) => b.context), ["AgentConsoleUp > Input", "AgentConsoleDown > Input", "AgentConsoleLeft > Input", "AgentConsoleRight > Input", "AgentConsoleTab > Input", "AgentConsoleEscape > Input", "AgentConsoleShiftTab > Input", "AgentConsoleCtrlF > Input", "AgentConsoleView"]);
 }
 
 {

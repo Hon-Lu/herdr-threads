@@ -10,6 +10,7 @@ import { openChatFile } from "./open-link.js";
 import { fontFrom, scaled, mathCode, plainMd } from "./rich.js";
 import { isMermaid, mmdColors, fitDiagram } from "./mermaid.js";
 import { failureLine, outputOf } from "./ledger.js";
+import { activeMark, otherMark, highlightMatches, matchRanges, toolFields } from "./search.js";
 import { inlineInk } from "./inline.js";
 import { messageFont, turnLayout } from "./appearance.js";
 import { LOOK } from "./look.js";
@@ -137,7 +138,7 @@ function select(view, el, id, source) {
   });
 }
 
-function plain(view, id, text, source, color, { small = false, paragraphs = false } = {}) {
+function plain(view, id, text, source, color, { small = false, paragraphs = false, key, field, tool, skip = 0 } = {}) {
   const f = messageFont(text, reading);
   const literal = plainMd(text);
   // A blank line in a prompt is a paragraph break. Keep single line breaks
@@ -146,6 +147,7 @@ function plain(view, id, text, source, color, { small = false, paragraphs = fals
   const el = TextView.markdown(id, md).raw_html(false).w_full()
     .font_family(small ? MONO() : f.family).font_weight(f.weight)
     .text_size(small ? TS.ui() : bodySize()).line_height(small ? lh(20) : leading()).text_color(color);
+  if (view.search?.query && key) highlightMatches(el, md, "literal", view.search, key, field, tool, skip);
   return select(view, el, id, source);
 }
 
@@ -165,18 +167,39 @@ function prompt(view, it, t, w, geometry, id, source) {
   const { r, hidden } = it;
   const sending = it.kind === "pending", missing = r.state === "unconfirmed";
   const pics = r.images ?? [];
+  const available = Math.max(1, Math.floor(w - left - pad - right));
+  const body = v_flex().w_full().min_w(0).gap(pics.length ? THUMB.gap : 4);
+  let row = [], used = 0, height = 0;
+  const flush = () => {
+    if (!row.length) return;
+    body.child(h_flex().w_full().h(height).flex_none().gap(THUMB.gap).items_start().children(row));
+    row = []; used = height = 0;
+  };
   const thumb = (i, k) => {
-    const rel = view.thumb(pics[i]);
-    return div().id(id + "-pic-" + k).cursor_pointer().on_click((_e, cx) => view.openPreview(pics, i, cx))
-      .child(rel ? image(rel).w(THUMB.w).h(THUMB.h).rounded(R.sm)
-        : h_flex().w(THUMB.w).h(THUMB.h).rounded(R.sm).bg(t.raised).justify_center().child(icon("image", 18, t.dim)));
+    const rel = view.thumb(pics[i]), size = view.thumbSize(pics[i]) ?? THUMB;
+    const scale = Math.min(1, Math.min(available, THUMB.w) / size.w, THUMB.h / size.h);
+    const tw = Math.max(1, Math.round(size.w * scale)), th = Math.max(1, Math.round(size.h * scale));
+    if (used + tw > available) flush();
+    // Keep native image decoding out of row measurement. Only the fitted frame
+    // determines the hit area and reserves space above the next message.
+    row.push(div().id(id + "-pic-" + k).relative().w(tw).h(th).flex_none().rounded(R.sm).overflow_hidden()
+      .cursor_pointer().on_click((_e, cx) => view.openPreview(pics, i, cx))
+      .child(rel ? image(rel).absolute().left(0).top(0).w(tw).h(th)
+        : h_flex().size_full().bg(t.raised).justify_center().child(icon("image", 18, t.dim))));
+    used += tw + THUMB.gap;
+    height = Math.max(height, th);
   };
   const parts = pics.length ? imageParts(r.text, pics.length) : [{ text: r.text }];
-  const top = pics.map((_, i) => i).filter(i => !parts.some(p => p.image === i));
-  const body = v_flex().w_full().min_w(0).gap(4)
-    .when(top.length > 0, v => v.child(h_flex().gap(THUMB.gap).flex_wrap().children(top.map(i => thumb(i, "top" + i)))))
-    .children(parts.map((p, i) => p.image != null ? thumb(p.image, i) : p.text.trim()
-      ? plain(view, id + "-" + i, p.text.trimEnd(), source, t.messageText, { paragraphs: true }) : div()));
+  pics.forEach((_, i) => { if (!parts.some(p => p.image === i)) thumb(i, "top" + i); });
+  parts.forEach((p, i) => {
+    if (p.image != null) thumb(p.image, i);
+    else if (p.text.trim()) {
+      const text = row.length ? p.text.replace(/^(?:[^\S\r\n]*(?:\r\n?|\n))+/, "") : p.text;
+      flush();
+      body.child(plain(view, id + "-" + i, text.trimEnd(), source, t.messageText, { paragraphs: true, key: it.key, field: "body" + i }));
+    }
+  });
+  flush();
   const heading = h_flex().w_full().h(20).gap(8).text_color(t.prompt).text_size(13)
     .child(div().w(16).font_family(MONO()).font_weight(700).text_size(16).child("❯"))
     .child(div().font_weight(600).child("You"))
@@ -185,7 +208,7 @@ function prompt(view, it, t, w, geometry, id, source) {
     .pl(pad - 2).pr(right).pt(compact ? 6 : 10).pb(compact ? 8 : 12).gap(6)
     .child(heading).child(body);
   if (sending) column.child(h_flex().gap(6).text_size(TS.meta()).text_color(t.muted)
-    .child(missing ? "Not confirmed" : r.state === "running" ? "Running…" : r.steer && r.submitted ? "Sent to terminal · waiting for the next step" : "Sending…")
+    .child(missing ? "Not confirmed" : r.state === "running" ? "Running…" : r.submitted ? (r.steer && w > 465 ? "Sent to terminal · waiting for the next step" : "Sent to terminal") : "Sending…")
     .when(missing, h => h.child(action(id + "-show", "Check terminal", t, () => view.toTerminal()).child("Terminal"))
       .child(action(id + "-drop", "Dismiss", t, cx => view.dismissPending(r, cx)).child("Dismiss"))));
   const fold = sending ? h_flex().h(20).justify_center().child(missing ? icon("circle-alert", 14, C.del) : spinner(t))
@@ -219,6 +242,7 @@ function prose(view, it, t, id, source) {
   const body = TextView.markdown(id, colored || md).raw_html(!!colored)
     .font_family(family).font_weight(weight).w_full().text_size(bodySize()).line_height(leading())
     .text_color(colored ? t.inlineInk : t.messageText);
+  if (view.search?.query) highlightMatches(body, colored || md, colored ? "inline" : "markdown", view.search, it.key, "body");
   return select(view, body, id, source);
 }
 
@@ -232,27 +256,36 @@ function preparedInk(md) {
   return result;
 }
 
-function detail(view, tool, key, source, t) {
+// Only matched labels need a TextView. Leave the enclosing row in charge of clicks.
+function label(view, it, id, text, field, tool) {
+  if (!view.search?.query || !text || !matchRanges(text, view.search.query).length) return text;
+  const md = plainMd(text);
+  const el = TextView.markdown(id, md).raw_html(false).selectable(false);
+  return highlightMatches(el, md, "literal", view.search, it.key, field, tool);
+}
+
+function detail(view, tool, key, source, t, rowKey) {
   const x = tool.input ?? {}, output = outputOf(tool);
-  let title = x.command ?? x.code ?? x.file_path ?? tool.target ?? tool.name;
-  let raw = output.lines.join("\n");
-  if (tool.kind === "ask") {
-    const answers = view.p.askAnswers(tool) ?? {};
-    raw = view.p.askQuestions(tool).map(q => q.question + " → " + (answers[q.question] ?? "—")).join("\n");
-  } else if (tool.kind === "plan") raw = x.plan ?? raw;
-  else if (tool.kind === "agent") raw = [x.prompt, raw].filter(Boolean).join("\n\n");
-  else if (!raw && !x.command && !x.file_path && !x.code) raw = JSON.stringify(x, null, 2);
+  const { title, output: raw } = toolFields(tool, view.p);
   const text = raw || String(title);
   const fg = tool.status === "error" ? C.del : CODE_FG;
   const lines = raw.split("\n");
   const truncated = Math.max(output.total ?? 0, lines.length) - Math.min(80, lines.length);
-  const excerpt = lines.slice(0, 80).join("\n");
+  const hit = view.search?.preview;
+  const focused = hit?.tool === tool.id && hit?.field === "output";
+  const line = focused
+    ? raw.slice(0, hit.offset).split("\n").length - 1 : 0;
+  const start = line >= 80 ? Math.min(line - 20, lines.length - 80) : 0;
+  if (focused && view.search.aim?.key === rowKey && view.search.aim.ratio != null)
+    view.search.aim.ratio = (line - start + 1) / (Math.min(lines.length, 80) + 1);
+  const skip = start ? matchRanges(lines.slice(0, start).join("\n"), view.search.query).length : 0;
+  const excerpt = lines.slice(start, start + 80).join("\n");
   return v_flex().w_full().rounded(6).border_1().border_color(t.border).bg(C.code).overflow_hidden()
     .child(h_flex().w_full().gap(6).px(10).py(5)
-      .child(div().flex_1().min_w(0).child(plain(view, key + "-cmd", (x.command ? "$ " : "") + title, source, CODE_FG, { small: true })))
+      .child(div().flex_1().min_w(0).child(plain(view, key + "-cmd", (x.command ? "$ " : "") + title, source, CODE_FG, { small: true, key: rowKey, field: "title", tool: tool.id })))
       .child(controls(view, key, source, excerpt || text, { ...t, muted: "#b8bac3", foreground: "#ffffff" }, true)))
     .when(!!raw, v => v.child(v_flex().w_full().border_t_1().border_color(C.line).px(10).py(7)
-      .child(plain(view, key + "-output", excerpt, source, fg, { small: true }))
+      .child(plain(view, key + "-output", excerpt, source, fg, { small: true, key: rowKey, field: "output", tool: tool.id, skip }))
       .when(truncated > 0, d => d.child(div().pt(4).text_size(TS.meta()).text_color("#adafbb").child("… " + truncated + " more lines")))));
 }
 
@@ -274,9 +307,9 @@ function operation(view, it, tool, t, w, source) {
     .on_click((_e, cx) => disclose(view, tool.id, key, cx))
     .child(h_flex().w(Math.min(compact ? 98 : 116, w * 0.42)).min_w(0).flex_none().gap(compact ? 6 : 10)
       .child(mark).child(div().min_w(0).font_family(MONO()).text_size(compact ? 12 : 13).font_weight(500)
-        .text_color(fail ? C.del : t.messageText).truncate().child(name)))
+        .text_color(fail ? C.del : t.messageText).truncate().child(label(view, it, key + "-name", name, "name", tool.id))))
     .child(div().flex_1().min_w(0).font_family(reading.cjk).text_size(compact ? 12 : 13).line_height("20px")
-      .text_color(fail ? C.del : t.muted).when(!fail && !run, d => d.truncate()).child(description))
+      .text_color(fail ? C.del : t.muted).when(!fail && !run, d => d.truncate()).child(label(view, it, key + "-desc", description, "description", tool.id)))
     .when(!!tool.diff?.total && state === "ok" && !compact, h => h
       .child(div().text_size(12).text_color(C.add).child("+" + tool.diff.add))
       .child(div().text_size(12).text_color(C.del).child("−" + tool.diff.del)))
@@ -284,7 +317,7 @@ function operation(view, it, tool, t, w, source) {
       .text_color(fail ? C.del : run ? t.working : t.muted).child(status)))
     .child(chevron(key, open, t));
   return v_flex().w_full().min_w(0).child(row)
-    .when(open, v => v.child(fade(view, "detail-" + key, detail(view, tool, key, source + " · " + name, t).mb(6))));
+    .when(open, v => v.child(fade(view, "detail-" + key, detail(view, tool, key, source + " · " + name, t, it.key).mb(6))));
 }
 
 function operations(view, it, t, w, source) {
@@ -301,7 +334,17 @@ function operations(view, it, t, w, source) {
     .child(div().flex_1().min_w(0).truncate().font_family(MONO()).text_size(w < 490 ? 12 : 13).child(text))
     .when(w >= 490, h => h.child(div().text_size(12).font_family(MONO()).child(all.length + " steps")))
     .child(chevron(id, open, t));
-  const page = 10, start = Math.min(view.fileGroups.get(key) ?? 0, Math.floor((all.length - 1) / page) * page);
+  const page = it.pageSize, start = Math.min(view.fileGroups.get(key) ?? 0, Math.floor((all.length - 1) / page) * page);
+  // Position within the expanded page, including the rows before the
+  // matching tool. The output ratio applies only to the current detail.
+  const aim = view.search?.aim;
+  if (open && aim?.key === key && aim.ratio != null) {
+    const index = all.findIndex(t => t.id === view.search.preview?.tool);
+    if (index >= start && index < start + page) {
+      aim.head = 35 + (index - start) * 35;
+      aim.tail = (Math.min(start + page, all.length) - index - 1) * 35;
+    }
+  }
   const move = (n, cx) => { view.fileGroups.set(key, n); cx.notify(); };
   return v_flex().w_full().gap(5).child(line).when(open, v => v.child(fade(view, "detail-" + id, v_flex().w_full()
     .border_1().border_color(t.border).rounded(7).px(5).py(2)
@@ -329,7 +372,7 @@ function eventRow(view, it, t, w, id, geometry) {
     .child(icon(sub ? "bot-message-square" : "terminal", 14))
     .child(div().max_w(w * 0.28).truncate().font_weight(500).child(who))
     .child(div().text_color(t.dim).child("·"))
-    .child(div().min_w(0).truncate().text_color(r.error ? C.del : t.messageText).font_family(sub ? reading.cjk : MONO()).child(title || "Report"))
+    .child(div().min_w(0).truncate().text_color(r.error ? C.del : t.messageText).font_family(sub ? reading.cjk : MONO()).child(label(view, it, id + "-title", title || "Report", "title")))
     .when(many, h => h.child(div().flex_none().font_family(MONO()).text_color(t.muted).child("×" + records.length)))
     .child(div().flex_1())
     .when(pending, h => h.child(missing ? icon("circle-alert", 14, C.del) : spinner(t))
@@ -348,7 +391,7 @@ function eventRow(view, it, t, w, id, geometry) {
         return v_flex().w_full().gap(4)
           .when(many, box => box.child(h_flex().gap(8).text_color(t.muted).text_size(12).font_family(MONO())
             .child(number(idx + 1)).child(title).when(!!rec.at, h => h.child(timestamp(t, rec.at)))))
-          .when(!!text, box => box.child(plain(view, id + "-detail-" + idx, text, sub ? who : title, rec.error ? C.del : t.muted)));
+          .when(!!text, box => box.child(plain(view, id + "-detail-" + idx, text, sub ? who : title, rec.error ? C.del : t.muted, { key: it.key, field: "out" + idx })));
       })))));
 }
 
@@ -392,6 +435,57 @@ export function draw(view, it, t, w) {
   return fade(view, id, box);
 }
 
+function fileRow(view, it, t, w, id) {
+  const f = it.file;
+  const at = f.line ? ":" + f.line + (f.endLine ? "–" + f.endLine : "") : "";
+  const name = baseName(f.path ?? f.mention) + at;
+  const groups = view.fileGroups, currentPage = groups.get(it.origin);
+  const attached = () => groups === view.fileGroups && groups.get(it.origin) === currentPage &&
+    view.fileIndex.get(it.origin)?.files.includes(f) && view.pageRows.some(row => row.key === it.origin);
+  const label = s => div().min_w(0).truncate().text_ellipsis_middle().child(s);
+  if (!f.choices) {
+    return div().w_full().child(action(id, f.path + at, t, cx => openChatFile(f, view, cx, attached))
+      .max_w(w).text_color(t.accent).child(icon("file-text", 13))
+      .child(label(name)).child(label(f.folder).text_color(t.dim)).child(icon("external-link", 12)));
+  }
+
+  // Expansion and paging belong to this particular verified set. A replacement
+  // set with the same mention starts closed and invalidates old callbacks.
+  const key = "locations|" + it.key, page = groups.get(key);
+  const expanded = page?.file === f;
+  const live = () => attached() && groups.get(key) === page;
+  const show = (offset, cx) => {
+    if (!live() || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
+    if (offset == null) groups.delete(key);
+    else {
+      groups.set(key, { file: f, offset });
+      if (!expanded) stage(view, ["detail-" + id], cx);
+    }
+    cx.notify();
+  };
+  const count = f.choices.length;
+  const row = v_flex().w_full().min_w(0)
+    .child(action(id, `Choose a location for ${f.mention}${at}`, t, cx => show(expanded ? null : 0, cx))
+      .max_w(w).text_color(t.accent).when(w >= 150, h => h.child(icon("files", 13)))
+      .child(label(name)).child(div().flex_none().text_color(t.muted).child(w >= 235 ? `${count} locations` : String(count)))
+      .child(chevron(id, expanded, t)));
+  if (!expanded) return row;
+  const size = 4, start = page.offset, end = Math.min(count, start + size);
+  const list = v_flex().w_full().min_w(0).pl(7).border_l_1().border_color(t.rule);
+  for (let i = start; i < end; i++) {
+    const choice = f.choices[i];
+    list.child(action(id + "-choice-" + i, choice.path + at, t, cx => openChatFile(choice, view, cx, live))
+      .max_w(Math.max(1, w - 8)).text_color(t.foreground)
+      .when(w >= 140, h => h.child(icon("folder", 13, t.dim)))
+      .child(label(choice.folder)).child(icon("external-link", 12, t.dim)));
+  }
+  if (count > size) list.child(h_flex().gap(4).items_center().text_color(t.muted).text_size(TS.meta())
+    .when(start > 0, h => h.child(action(id + "-before", "Previous locations", t, cx => show(start - size, cx)).child(icon("chevron-left", 13))))
+    .child(label(`${start + 1}–${end}/${count}`))
+    .when(end < count, h => h.child(action(id + "-after", "More locations", t, cx => show(end, cx)).child(icon("chevron-right", 13)))));
+  return row.child(fade(view, "detail-" + id, list));
+}
+
 function content(view, it, t, w, id, source) {
   const { kind, r } = it;
   if (kind === "ops") return operations(view, it, t, w, source);
@@ -402,13 +496,7 @@ function content(view, it, t, w, id, source) {
       .child(`${it.start + 1}–${it.end} of ${it.count} files`)
       .when(it.end < it.count, h => h.child(action(id + "-next", "More files", t, cx => move(it.end, cx)).child(icon("chevron-right", 13))));
   }
-  if (kind === "file") {
-    const f = it.file;
-    return div().w_full().child(action(id, f.path, t, cx => openChatFile(f, view, cx))
-      .max_w(w).text_color(t.accent).child(icon("file-text", 13))
-      .child(div().min_w(0).truncate().child(baseName(f.path) + (f.line ? ":" + f.line : "")))
-      .child(div().min_w(0).truncate().text_color(t.dim).child(f.folder)).child(icon("external-link", 12)));
-  }
+  if (kind === "file") return fileRow(view, it, t, w, id);
   if (kind === "md") return prose(view, it, t, id, source);
   if (kind === "code") {
     const block = v_flex().w_full().py(5);
@@ -419,7 +507,7 @@ function content(view, it, t, w, id, source) {
       .child(d.src ? codeBlock(view, { ...it, under: true }, t, w) : diagramBody(view, d, t, w));
   }
   if (kind === "working") return h_flex().gap(6).text_color(t.muted).text_size(TS.meta()).child(spinner(t)).child("Working…");
-  return div().w_full().py(5).text_size(TS.meta()).text_color(t.dim).child(r.text ?? "");
+  return div().w_full().py(5).text_size(TS.meta()).text_color(t.dim).child(label(view, it, id, r.text ?? "", "body"));
 }
 
 /** A fenced code block: its language and Copy, then the lines coloured (colorLine). `it.under`:
@@ -433,19 +521,75 @@ function codeBlock(view, it, t, w) {
       .child(div().flex_1().child(it.under ? "Source" : p.lang || "code"))
       .child(action("copy-code-" + id, "Copy code", t, cx => view.copy(id, p.code, cx))
         .child(icon(view.copied === id ? "check" : "copy", 12)).child(view.copied === id ? "Copied" : "Copy")))
-    .child(codeLines(p.code, it.under ? null : p.lang, t, w));
+    .child(codeLines(p.code, it.under ? null : p.lang, t, w, view.search, it.key));
+}
+
+const previewLength = rows => rows.reduce((n, row, i) =>
+  n + (i && !row.indent ? 1 : 0) + row.runs.reduce((s, run) => s + run.text.length, 0), 0);
+
+// A match may span syntax tokens or soft wraps. Split just those runs,
+// keeping the language colours and the original code used by Copy.
+function markCode(rows, text, query, active) {
+  const ranges = matchRanges(text, query);
+  if (!ranges.length) return;
+  let pos = 0, i = 0, index;
+  for (const [j, row] of rows.entries()) {
+    if (j && !row.indent) pos++;
+    const pieces = [];
+    for (const run of row.runs) {
+      const start = pos, end = start + run.text.length;
+      while (pos < end) {
+        while (ranges[i]?.end <= pos) i++;
+        const match = ranges[i], inside = match && match.start <= pos;
+        const stop = Math.min(end, inside ? match.end : match?.start ?? end);
+        if (pos === active) index = j;
+        const bg = inside ? (match.start === active ? activeMark : otherMark) : null;
+        const last = pieces.at(-1), part = run.text.slice(pos - start, stop - start);
+        if (last && last.bg === bg && last.kind === run.kind) last.text += part;
+        else pieces.push({ text: part, kind: run.kind, bg });
+        pos = stop;
+      }
+    }
+    row.runs = pieces;
+  }
+  return index;
 }
 
 /** Keep continuation rows inside the card. Leave some room for wider mono fonts;
  *  the inner runs may also wrap natively, including a single long unbroken identifier. */
-function codeLines(code, lang, t, w) {
+function codeLines(code, lang, t, w, search, key) {
   const size = scaled(LOOK.reading.codeSize, reading.size / 14);
   const cols = Math.max(8, Math.floor((w - 52) / (size * 0.64)));
-  const { rows, clipped } = codePreview(code, lang, cols, CODE_LINES);
+  let { rows, clipped } = codePreview(code, lang, cols, CODE_LINES);
+  if (search?.query || search?.preview?.key === key) {
+    const hit = search.preview;
+    const active = hit?.key === key ? hit.offset : -1;
+    // Preserve the preview limits even when the match is deep in a minified file.
+    const expanded = code.replace(/\t/g, "  ");
+    const at = active < 0 ? -1 : code.slice(0, active).replace(/\t/g, "  ").length;
+    let start = 0;
+    if (clipped && at >= 0 && at >= previewLength(rows)) {
+      // Keep the lines leading up to the match when space permits. Limit
+      // the look-back for minified files so the target still fits on screen.
+      const lower = Math.max(0, at - Math.min(4096, cols * 20));
+      let cursor = expanded.lastIndexOf("\n", at - 1) + 1;
+      for (let i = 0; i < 20 && cursor > 0; i++) {
+        const prev = expanded.lastIndexOf("\n", cursor - 2) + 1;
+        if (prev < lower || prev >= cursor) break;
+        cursor = prev;
+      }
+      start = cursor < lower ? Math.max(0, at - cols * 2) : cursor;
+      if (/[\uDC00-\uDFFF]/.test(expanded[start])) start--;
+      rows = codePreview(expanded.slice(start), lang, cols, CODE_LINES).rows;
+    }
+    const index = markCode(rows, expanded.slice(start, start + previewLength(rows)), search.query, at - start);
+    if (index != null && search.aim?.key === key && search.aim.ratio != null)
+      search.aim.ratio = (index + 0.5) / rows.length;
+  }
   return v_flex().w_full().min_w(0).px(14).py(12).font_family(reading.code).font_weight(reading.weight).text_size(size).line_height(`${size * reading.leading}px`).text_color(CODE_FG)
     .children(rows.map(({ runs, indent }) =>
       h_flex().w_full().min_w(0).items_start().flex_wrap().pl(indent ? 16 : 0)
-        .children(runs.length ? runs.map((r) => div().min_w(0).text_color(r.kind ? C.syntax[r.kind] : CODE_FG).child(r.text)) : [div().child(" ")])))
+        .children(runs.length ? runs.map((r) => div().min_w(0).text_color(r.kind ? C.syntax[r.kind] : CODE_FG).when(!!r.bg, d => d.bg(r.bg)).child(r.text)) : [div().child(" ")])))
     .when(clipped, (v) => v.child(div().pt(4).text_size(TS.meta()).text_color(t.dim).child("… Preview shortened · Copy includes all code")));
 }
 

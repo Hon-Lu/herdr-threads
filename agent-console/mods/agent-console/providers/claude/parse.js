@@ -267,6 +267,20 @@ function peerNote(rec, raw) {
   return null;
 }
 
+// Local actions also use <command-name>, even when they take arguments.
+// New logs identify the human turn immediately. Older logs may only supply
+// the adjacent skill instructions, which must belong to this prompt.
+function skillPrompt(rec, next) {
+  if (rec.type !== "user" || rec.rowSource === "local") return false;
+  if (rec.origin?.kind === "human" || rec.turnOrigin === "human") return true;
+  if (next?.type !== "user" || next.isSidechain || (rec.promptId && next.promptId !== rec.promptId)) return false;
+  return skillBody(next);
+}
+
+function skillBody(rec) {
+  return rec.isMeta && (rec.invokedSkill || /^Base directory for this skill/.test(contentText(rec.message?.content)));
+}
+
 /** The text of a record's content: a string, or its text blocks joined. */
 function contentText(c) {
   if (typeof c === "string") return c;
@@ -278,15 +292,15 @@ function contentText(c) {
  * What a person's (or Claude Code's own) line is:
  * - { kind: "user", text, images }       a prompt (images: how many pictures it carried)
  * - { kind: "hc", from, text }           an agent message or notification
- * - { kind: "command", name, args }      a slash command or skill (/compact x)
+ * - { kind: "command", name, args }      a slash command without a confirmed human turn
  * - { kind: "output", text }             a local command's printed output
  * - { kind: "bash", command }            ! in the prompt   - { kind: "bash-out", text, error }
  * - { kind: "interrupted" }   - { kind: "compacted" }   - { kind: "images", paths }   - null
  */
-export function userEntry(rec) {
+export function userEntry(rec, next) {
   const c = rec.message?.content ?? (rec.type === "system" ? rec.content : undefined);
   if (rec.isCompactSummary) return { kind: "compacted" };
-  if (rec.isSidechain) return null;
+  if (rec.isSidechain || skillBody(rec)) return null;
   if (Array.isArray(c) && c.some((b) => b?.type === "tool_result")) return null;
   let text = contentText(c);
   const images = Array.isArray(c) ? c.filter((b) => b?.type === "image").length : 0;
@@ -298,7 +312,7 @@ export function userEntry(rec) {
     const paths = text.split("\n").map((l) => IMAGE_SOURCE.exec(l.trim())?.[1]).filter(Boolean);
     if (paths.length) return { kind: "images", paths };
     // A local command's own report (/context's table) comes as a meta line after its output.
-    if (text.trim() && !/^Base directory for this skill/.test(text) && !HIDDEN.test(text.trim())) return { kind: "meta", text: text.trim() };
+    if (text.trim() && !HIDDEN.test(text.trim())) return { kind: "meta", text: text.trim() };
     return null;
   }
   if (rec.isVisibleInTranscriptOnly) return null;
@@ -314,8 +328,12 @@ export function userEntry(rec) {
   if (HIDDEN.test(text)) return null;
   // A prompt discussing a frame may quote a command in its report. Keep that example literal.
   if (text.includes("<agent-message") && !/^<(?:command-|local-command-|bash-)/.test(text)) return { kind: "user", text, images };
-  const cmd = tag(text, "command-name");
-  if (cmd) return { kind: "command", name: cmd.startsWith("/") ? cmd : "/" + cmd, args: tag(text, "command-args") ?? "" };
+  const cmd = /^<(?:command-name|command-message)>/.test(text) && tag(text, "command-name");
+  if (cmd) {
+    const name = cmd.startsWith("/") ? cmd : "/" + cmd, args = tag(text, "command-args") ?? "";
+    if (skillPrompt(rec, next)) return { kind: "user", text: name + (args ? " " + args : ""), images, invocation: { name, args } };
+    return { kind: "command", name, args };
+  }
   const out = tag(text, "local-command-stdout") ?? tag(text, "local-command-stderr");
   if (out !== null) return { kind: "output", text: stripAnsi(out).trim() };
   const bash = tag(text, "bash-input");
@@ -461,7 +479,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
         finishTool(t, b, rec);
         if (turn) turn.end = time(rec) ?? turn.end;
       }
-      const e = userEntry(rec);
+      const e = userEntry(rec, records[recordIndex + 1]);
       if (!e || (rec.attachment?.commandMode === "task-notification" && e.kind !== "hc")) continue;
       if (e.kind === "interrupted" || e.kind === "output" || e.kind === "bash-out" || e.kind === "compacted") lastResponse = recordIndex;
       switch (e.kind) {
@@ -493,7 +511,9 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
       lastCommand = null;
       if (e.kind === "bash") { rows.push({ kind: "bash", recordIndex, key: key("b", rec), command: e.command, output: null, error: false, at }); history.push(`!${e.command}`); open(rec); continue; }
       if (e.kind === "hc") { rows.push({ kind: "hc", key: key("h", rec), from: e.from, text: e.text, raw: e.raw, at }); lastUser = null; open(rec); continue; }
-      lastUser = { kind: "user", recordIndex, key: key("u", rec), text: e.text, images: Array.from({ length: e.images }, () => null), at };
+      // Keep the same receipt key if the skill body arrives in a later read.
+      lastUser = { kind: "user", recordIndex, key: key(e.invocation ? "c" : "u", rec), text: e.text, images: Array.from({ length: e.images }, () => null), at };
+      if (e.invocation) lastUser.invocation = e.invocation;
       rows.push(lastUser);
       if (e.text) history.push(e.text);
       open(rec, lastUser);

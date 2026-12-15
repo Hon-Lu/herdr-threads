@@ -517,19 +517,38 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
 - **Activity.** Group consecutive successful tools in one summary. Expand it to see each
   step, then expand a step for output or a diff. Show running and failed tools separately.
   Terminal commands, shell input and sub-agent reports end the connection line. Keep them
-  in transcript order. Consecutive identical `/model` receipts collapse into one event
+  in transcript order. A human skill invocation starts a numbered You turn. Hide its
+  generated instructions. Use the slash menu's skill list while waiting for the receipt.
+  Consecutive identical `/model` receipts collapse into one event
   with a count. The expanded event shows every original time and result.
+- **Images.** Fit each thumbnail to its original aspect ratio. Group adjacent images
+  in reading order with a 6 px gap. Wrap to the available width and reserve only the
+  height of the tallest thumbnail on each line. Text between images starts a new line.
 - **Selection.** Page by row identity so arriving results leave the older page in place.
   When away from the end, float **Scroll to end** and the new entry count at the bottom
   center of the transcript. Give new rows and opened panels a short entrance. Keep existing
   rows still on history loads and session changes. Use a reply arrow to quote a selection
   or the response. Keep the quote separate from the draft. Show the source and a removable
   preview. Prefix quoted lines with `>` on submission.
+- **Search.** Ctrl+F and the magnifying glass in the footer open a local snapshot of the
+  conversation. Scope Ctrl+F to the Console, including the transcript and the composer.
+  Leave terminal shortcuts and other panes alone. Replace the composer with a 48 px
+  search bar at the bottom. Keep its
+  tinted surface and accent outline visible until search closes. Give navigation and
+  close buttons 34 px of vertical space. Read earlier history in the background. Match literal text regardless of
+  case, with one stop per occurrence. Highlight the current match in blue and other matches
+  in teal directly in the transcript. Keep the original text selectable. Scroll across
+  page boundaries in either direction without losing the query. Include folded turns and hidden
+  tools. Start at the newest match. Enter or ↓ moves forward and Shift+Enter or ↑ moves
+  back, wrapping at either end. Temporarily reveal the matching section or tool page.
+  Esc restores the reading position, folds, tool visibility and draft. Reopen search to
+  include messages received since the snapshot.
 - **While working.** Enter queues an ordinary follow-up locally. Ctrl+Enter or **Steer now**
   sends it to the running terminal, which can read it at the next step. Show both actions
   beside the input or just below it in narrow panes. A queued message can be edited, removed
-  or steered individually. Keep slash commands in order until the terminal is ready and
-  keep approval responses separate. Restore the previous draft after editing a queued item.
+  or steered individually. If a steer fails, leave that item in its original queue position.
+  Keep `/` and `!` commands in order until the terminal is ready and keep approval responses
+  separate. Restore the previous draft after editing a queued item.
 - **Controls.** Identify the terminal and show its state under the prompt. The slash menu
   combines built-in commands with local skills and commands in the personal and project
   `.claude` folders without starting a CLI probe. Use Claude Code's terminal for the full list.
@@ -556,11 +575,18 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
 - **Delivery.** Recheck the terminal, local process and session before each write.
   Drafts are separate from pending messages. Identify queued messages by the verified
   session and preserve them while hidden. A queue from a retired view has only an
-  address and must never be delivered automatically. A prompt appearing on the screen
-  is insufficient to confirm delivery. Wait for the matching transcript entry and
-  distinguish duplicate text, interruption and restored drafts.
-- **Files.** Only offer a file action after resolving a single matching local file.
-  Prefer evidence from the same turn. Keep an ambiguous relative path as text.
+  address and must never be delivered automatically. Pause the queue for questions,
+  approvals and pending confirmation.
+  Match each submission to one new transcript entry after its dispatch point. Distinguish
+  duplicate text, interruptions and restored drafts. An idle prompt alone cannot confirm
+  delivery. For **Not confirmed**, offer **Terminal** and **Dismiss** without resending.
+  Honor a matching log entry even if the paste reports a late error. On a failed automatic
+  send, keep the item marked **Not sent** until the user edits it to retry or removes it.
+- **Files.** Match relative references against paths from successful file operations in
+  the same turn. Avoid guessing from a bot's working folder or scanning other projects.
+  Keep unresolved references as text. Show the folder for one verified file. For several,
+  expand the location count into a list of folders and let the user choose. Recheck the
+  session and the selected file before opening it. Preserve any line range.
   Keep previous data folders in place because a transcript can name an old image
   by absolute path. Copy code from its source instead of the wrapped preview.
   Mermaid rendering uses the bundled renderer in `mermaid/` and a local cache.

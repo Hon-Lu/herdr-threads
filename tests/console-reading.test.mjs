@@ -3,9 +3,10 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { LOOK } from "../threads/mods/agent-console/look.js";
 import assert from "node:assert/strict";
+import { findEntries, activeMark, otherMark, matchRanges, highlightMatches, toolFields } from "../threads/mods/agent-console/search.js";
 import { inlineInk } from "../threads/mods/agent-console/inline.js";
 import { messageFont, turnLayout, readingColumn, resolveAppearance, normalizeReading, consoleTheme, presentPage } from "../threads/mods/agent-console/appearance.js";
-import { baseName, toolState, toolTime } from "../threads/mods/agent-console/text.js";
+import { baseName, toolState, toolTime, codePreview } from "../threads/mods/agent-console/text.js";
 import { fontFrom, scaled, mathCode, plainMd } from "../threads/mods/agent-console/rich.js";
 import { ledger, pageOf, outputOf } from "../threads/mods/agent-console/ledger.js";
 
@@ -131,7 +132,8 @@ test("Files continue the rail, while terminal events end a reply and cannot ente
 
 test("Pending terminal commands have their own author before the transcript confirms them", () => {
   const rows = ["/model sonnet", "/effort low", "!pwd", "請說明 /model", "> /model"].map(text=>({kind:"pending",r:{text}}));
-  assert.deepEqual(presentPage(rows).map(r => r.role === "event"), [true,true,true,false,false]);
+  rows.push({kind:"pending",r:{text:"/local explain",skill:true}});
+  assert.deepEqual(presentPage(rows).map(r => r.role === "event"), [true,true,true,false,false,false]);
 });
 
 test("An answer has one set of controls across text, tools and code", () => {
@@ -161,8 +163,8 @@ function timeline() {
       return api;
     } });
   };
-  const host = { LOOK, messageFont, turnLayout, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf,
-    div: el, h_flex: el, v_flex: el, icon: el, svg: el, TextView: {markdown: el} };
+  const host = { LOOK, messageFont, turnLayout, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf, toolFields, codePreview, activeMark, otherMark, matchRanges, highlightMatches,
+    isMermaid: () => false, div: el, h_flex: el, v_flex: el, icon: el, svg: el, TextView: {markdown: el} };
   const source = readFileSync(new URL("../threads/mods/agent-console/timeline.js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const { draw, prepareMotion } = new Function(...Object.keys(host), source + "\nreturn {draw, prepareMotion}")(...Object.values(host));
@@ -249,4 +251,44 @@ test("Disclosures keep their target while fading and Quote still prefers a selec
   render(records);
   assert.equal(nodes.get("op-a"), undefined);
   assert.equal(nodes.get("right-ops_a").opacity, 1);
+});
+
+test("Search aims within the rendered preview for early and late hits in 300 lines", () => {
+  const lines = Array.from({length:300}, (_, i) => [70,160,295].includes(i) ? "needle" : "a normal line");
+  const {view, render} = timeline();
+  const tool = {name:"Bash",status:"ok",id:"t",input:{command:"cat"},output:{lines}};
+  view.open.add("t");
+  for (const item of [
+    {kind:"reply", key:"code", parts:[{lang:"js",code:lines.join("\n")}]},
+    {kind:"turn", key:"tool", items:[{kind:"tool",tool}]}
+  ]) {
+    const hits = findEntries(ledger([item]), "needle");
+    assert.equal(hits.length, 3);
+    const ratios = hits.map((hit, at) => {
+      const aim = {key:hit.key,ratio:hit.ratio};
+      view.search = {aim, hits, at, preview:hit, query:"needle"};
+      render([item]);
+      return aim.ratio;
+    });
+    assert.ok(ratios[0] > 0.8, ratios);
+    assert.ok(ratios[1] > 0.2 && ratios[1] < 0.32, ratios);
+    if (item.kind === "turn") assert.ok(ratios[2] > 0.9, ratios);
+    else assert.ok(ratios[2] > 0.7 && ratios[2] < 0.9, ratios);
+  }
+});
+
+test("The last tool on the second page includes the nine preceding rows when aiming", () => {
+  const {view, render} = timeline();
+  const tools = Array.from({length:20}, (_,i) => ({name:"Bash",status:"ok",id:"t"+i,
+    target:"read",input:{command:i === 19 ? "cat needle" : "cat data"},output:{lines:["result"]}}));
+  const item = {kind:"turn",key:"group",items:[{kind:"group",tools}]};
+  const hits = findEntries(ledger([item]), "needle");
+  const preview = hits[0], aim = {key:preview.key,ratio:0};
+  view.search = {query:"needle",hits,at:0,aim,preview};
+  view.open.add(preview.key);
+  view.open.add(preview.tool);
+  view.fileGroups.set(preview.key,preview.start);
+  render([item]);
+  assert.equal(aim.head, 350);
+  assert.equal(aim.tail, 0);
 });

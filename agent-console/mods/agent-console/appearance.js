@@ -90,7 +90,7 @@ export function presentPage(items) {
           connectUp: parent.n > 0, connectDown: parent.connectDown }
       : { ...it };
     if (file && parent) parent.connectDown = parent.n > 0;
-    if (row.kind === "pending" && !row.r.images?.length && (row.r.fromPicker || /^[!/]/.test(row.r.text))) {
+    if (row.kind === "pending" && !row.r.images?.length && (row.r.fromPicker || (!row.r.skill && /^[!/]/.test(row.r.text)))) {
       row.role = "event";
     }
     parent = row;

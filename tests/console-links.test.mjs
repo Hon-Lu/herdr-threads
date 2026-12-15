@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { plainMd } from "../threads/mods/agent-console/rich.js";
+import { fontFrom, plainMd } from "../threads/mods/agent-console/rich.js";
+import { baseName } from "../threads/mods/agent-console/text.js";
+import { LOOK } from "../threads/mods/agent-console/look.js";
+import { turnLayout } from "../threads/mods/agent-console/appearance.js";
 import { buildTimeline } from "../threads/mods/agent-console/providers/claude/parse.js";
 import { checkFileBatch, pathKey, withFileRows, userFileLinks, fileLinks, resolveFile, standaloneOpen } from "../threads/mods/agent-console/file-links.js";
 
@@ -148,14 +151,20 @@ const verify = async (md, context, host = local, check = async (path) => { check
 };
 const filesOf = (list) => list.slice(1).map((x) => x.file.path);
 const confirmed = await verify(text, one.fileContext);
-assert.deepEqual(filesOf(confirmed), ["C:/OverTranslate/docs/issue.md", "D:/OverTranslate/implement/01/review.md"]);
-assert.deepEqual(checked, filesOf(confirmed)); // Even a same-named file in the bot folder is never probed.
+const group = confirmed[3].file;
+assert.deepEqual(filesOf(confirmed), ["C:/OverTranslate/docs/issue.md", "D:/OverTranslate/implement/01/review.md", null]);
+assert.equal(group.mention, "review.md");
+assert.deepEqual(group.choices.map(f => f.path), ["D:/Other/implement/02/review.md", "D:/OverTranslate/implement/01/review.md"]);
+assert.deepEqual(checked, [confirmed[1].file.path, confirmed[2].file.path, group.choices[0].path]); // Never probe the bot folder.
 assert.equal(confirmed[2].file.folder, "OverTranslate / implement / 01");
 assert.equal(confirmed[2].file.line, 12);
 assert.equal(confirmed[2].file.endLine, 14);
 assert.deepEqual(filesOf(await verify(text, two.fileContext)), []); // A new turn inherits no paths.
 assert.deepEqual(filesOf(await verify("01/review.md 1/review.md", one.fileContext)), ["D:/OverTranslate/implement/01/review.md"]);
-assert.deepEqual(filesOf(await verify("issue.md", { root: "C:/repo", paths: ["C:/repo/issue.md", "D:/Other/issue.md"] })), []);
+const hereAndThere = { root: "C:/repo", paths: ["C:/repo/issue.md", "D:/Other/issue.md"] };
+const mixed = await verify("issue.md", hereAndThere);
+assert.equal(mixed[1].file.path, null);
+assert.deepEqual(mixed[1].file.choices.map(f => f.path), hereAndThere.paths);
 assert.deepEqual(filesOf(await verify("issue.md", { root: "C:/repo", paths: ["D:/Other/new.md"] })), []);
 assert.deepEqual(filesOf(await verify("issue.md", { root: "C:/repo", paths: ["D:/Other/issue.md"] }, local, async (p) => p === "C:/repo/issue.md")), []);
 assert.deepEqual(filesOf(await verify("README.md ./src/a.js ../notes.md ~/log.txt", project)), ["C:/repo/README.md", "C:/repo/src/a.js", "C:/notes.md", "C:/Users/a/log.txt"]);
@@ -180,8 +189,44 @@ const userIndex = new Map();
 const userRows = () => withFileRows([{ key: "user|1", kind: "user", r: { text: "issue.md", fileContext: one.fileContext } }], userIndex, 1, local);
 await checkFileBatch([userRows()[0].links], found);
 assert.deepEqual(filesOf(userRows()), ["C:/OverTranslate/docs/issue.md"]);
+// A bot can discuss documents with the same name in multiple projects.
+// A suffix narrows the choices and line ranges apply to each location.
+const alpha = "D:/work/Alpha/implement/01/review.md";
+const beta = "D:/work/Beta/implement/01/review.md";
+const both = singleTurn([
+  ...tool("a", "Read", alpha), ...tool("edit", "Edit", beta),
+  ...tool("dup", "Read", alpha.toLowerCase()),
+  ...tool("fail", "Read", "D:/work/Bad/implement/01/review.md", true),
+  ...tool("other", "Read", "D:/work/New/implement/101/review.md"),
+], bot);
+const name = "[review](implement/01/review.md#L11-L13) and 01/review.md:11-13";
+const resolved = await verify(name, both);
+assert.equal(resolved[0].md, "review and 01/review.md:11-13");
+assert.equal(resolved.length, 2);
+assert.equal(resolved[1].file.path, null);
+assert.deepEqual(resolved[1].file.choices, [
+  { path: alpha, line: 11, endLine: 13, folder: "Alpha / implement / 01" },
+  { path: beta, line: 11, endLine: 13, folder: "Beta / implement / 01" },
+]);
+assert.deepEqual(filesOf(await verify("[one](" + alpha + ")", both)), [alpha]);
+assert.deepEqual(filesOf(await verify("alpha/implement/01/review.md", both)), [alpha]);
+const survivor = (await verify(name, both, local, async p => p === beta))[1].file;
+assert.equal(survivor.path, beta);
+assert.equal(survivor.folder, "Beta / implement / 01");
+assert.equal(survivor.choices, undefined);
+assert.equal(survivor.line, 11);
+assert.equal(survivor.endLine, 13);
+const none = await verify(name, both, local, async () => false);
+assert.equal(none.length, 1);
+assert.equal(none[0].md, "review (" + plainMd("implement/01/review.md:11-13") + ") and 01/review.md:11-13");
+const volumes = { root: null, paths: ["C:/tools/src/issue.md", "D:/tools/src/issue.md"] };
+assert.deepEqual((await verify("issue.md", volumes))[1].file.choices.map(c => c.folder), ["C: / tools / src", "D: / tools / src"]);
+const unix = { root: null, paths: ["/tmp/one/read.md", "/tmp/One/read.md", "/tmp/unrelated/Read.md"] };
+assert.deepEqual((await verify("read.md", unix, { platform: "linux", home: "/tmp" }))[1].file.choices.map(c => c.folder), ["one", "One"]);
 const beforeRemote = probes;
 assert.deepEqual(filesOf(await verify("issue.md", one.fileContext, null, found)), []);
+assert.deepEqual(filesOf(await verify(name, both, null, found)), []);
+assert.deepEqual(filesOf(await verify("review.md", fromBot, local, found)), []);
 assert.equal(probes, beforeRemote);
 assert.equal((await verify("x.md [guide](./x.md)", fromBot))[0].md, "x.md guide (./x.md)");
 assert.equal((await verify("[guide][doc]\n\n[doc]: docs/x.md", fromBot))[0].md, "guide (docs/x.md)");
@@ -202,12 +247,28 @@ await checkFileBatch([pendingOld], found);
 assert.equal(render(one.fileContext)[1].file.path, confirmed[1].file.path);
 assert.equal(render({ ...one.fileContext, paths: [...one.fileContext.paths, "D:/Other/issue.md"] }).length, 1);
 
+// File existence probes are bounded across messages. A partial batch must
+// never turn the first successful check into a single clickable result.
+const many = { root: null, paths: Array.from({ length: 19 }, (_, i) => "D:/work/" + i + "/docs/review.md") };
+const items = [item("review.md", many, "md|a"), item("review.md", many, "md|b")];
+const lots = new Map(), probed = [];
+const page = () => withFileRows(items, lots, 2, local);
+for (const n of [8, 16, 19]) {
+  const visible = page();
+  assert.equal(visible.length, 2);
+  assert.ok(visible.every(r => r.links.pending));
+  await checkFileBatch(visible.map(r => r.links), async path => { probed.push(path); return true; });
+  assert.equal(probed.length, n);
+}
+assert.deepEqual(probed, many.paths);
+assert.deepEqual(page().map(r => r.file?.choices.length), [undefined, 19, undefined, 19]);
+
 // Exercise the actual click route without invoking a real file manager, shell or network.
 const source = readFileSync(new URL("../threads/mods/agent-console/open-link.js", import.meta.url), "utf8");
 const calls = [], view = { addr: "t1", sess: { cwd: "C:/repo" }, fileIndex: new Map(), currentTarget: () => () => true };
-let panel = true, pending, lists = 0;
+let panel = true, pending, lists = 0, removedPath;
 const host = {
-  exec: async (...args) => { calls.push(args); return { code: 0 }; }, exists: async (p) => !p.endsWith("missing.md"),
+  exec: async (...args) => { calls.push(args); return { code: 0 }; }, exists: async p => p !== removedPath && !p.endsWith("missing.md"),
   readdir: async () => {
     lists++;
     return ["a b.js", "out.html", "review.md", "folder.md"].map((name) => ({ name, isDirectory: () => name === "folder.md" }));
@@ -217,7 +278,8 @@ const host = {
   notify: (n) => calls.push(n.title), run: (...args) => calls.push(args), setShared: (...args) => calls.push(args),
   pathKey, resolveFile, standaloneOpen,
 };
-const cx = { spawn: (f) => { pending = f(); }, notify: () => {} };
+let updates = 0;
+const cx = { spawn: f => { pending = f({ notify: () => updates++ }); }, notify: () => updates++ };
 const { open, fileProbe } = new Function(...Object.keys(host), source.replace(/^import .*$/gm, "").replaceAll("export function", "function") + "\nreturn {open: openChatFile, fileProbe};")(...Object.values(host));
 const probe = fileProbe();
 assert.deepEqual(await Promise.all(["out.html", "folder.md", "missing.md"].map((p) => probe("C:/tmp/" + p))), [true, false, false]);
@@ -253,4 +315,123 @@ await pending;
 assert.equal(calls.pop(), "Could not open file");
 open(md.files[0], { ...view, addr: "remote/t1" }, cx);
 assert.equal(calls.pop(), "Could not open file");
+// Exercise the actual file row and handlers without opening a native window.
+const timeline = readFileSync(new URL("../threads/mods/agent-console/timeline.js", import.meta.url), "utf8");
+const controls = new Map(), labels = [];
+const el = () => {
+  const attrs = {};
+  const node = new Proxy({}, { get: (_, method) => (first, then) => {
+    if (method === "when" && first) then(node);
+    if (method === "child" && typeof first === "string") labels.push(first);
+    if (method === "on_click") controls.set(attrs.id, attrs);
+    attrs[method] = first;
+    return node;
+  } });
+  return node;
+};
+const drawHost = { v_flex: el, h_flex: el, div: el, icon: el, LOOK, fontFrom, turnLayout, baseName, openChatFile: open };
+const { draw, idOf } = new Function(...Object.keys(drawHost),
+  timeline.replace(/^import .*$/gm, "").replace(/^export /gm, "") + "\nreturn {draw, idOf};")(...Object.values(drawHost));
+const picker = { ...view, p: { name: "Claude" }, fileIndex: lots, fileGroups: new Map(), pageRows: items };
+const row = page()[1], id = "log-" + idOf(row.key);
+const paint = (it = row, width = 810) => {
+  controls.clear(); labels.length = 0;
+  draw(picker, it, {}, width);
+};
+const click = key => controls.get(key).on_click({}, cx);
+panel = true;
+open(row.file, picker, cx);
+paint();
+assert.deepEqual([...controls.keys()], [id]);
+assert.ok(labels.includes("19 locations"));
+click(id);
+paint(row, 200);
+assert.ok(labels.includes("19") && !labels.includes("19 locations"));
+assert.deepEqual([...controls.keys()], [id, ...[0, 1, 2, 3].map(i => id + "-choice-" + i), id + "-after"]);
+assert.equal(controls.get(id + "-choice-1").tooltip, many.paths[1]);
+const stale = controls.get(id + "-choice-1").on_click;
+click(id + "-after");
+stale({}, cx);
+paint();
+assert.ok(labels.includes("5–8/19"));
+assert.equal(controls.get(id + "-choice-4").tooltip, many.paths[4]);
+click(id + "-before");
+paint();
+assert.ok(labels.includes("1–4/19"));
+click(id);
+paint();
+assert.deepEqual([...controls.keys()], [id]);
+assert.deepEqual(calls, []); // Neither opening nor paging the picker selects anything.
+
+// The exact chosen path and line range are passed to Files. A subsequent
+// turn with a different file set cannot reuse a previous click or expansion.
+const oldItems = [item(name, both)];
+picker.pageRows = oldItems;
+picker.fileIndex = new Map();
+const expand = async () => {
+  const render = () => withFileRows(oldItems, picker.fileIndex, 1, local, picker.fileGroups);
+  const [initial] = render();
+  if (initial.links) await checkFileBatch([initial.links], found);
+  const it = render()[1];
+  const key = "log-" + idOf(it.key);
+  paint(it);
+  assert.deepEqual([...controls.keys()], [key]);
+  click(key);
+  paint(it);
+  return key;
+};
+const initialId = await expand();
+const choose = controls.get(initialId + "-choice-1").on_click;
+choose({}, cx);
+await pending;
+assert.equal(calls[0][0], "threads.file");
+assert.deepEqual([calls[0][1].path, calls[0][1].line, calls[0][1].endLine], [beta, 11, 13]);
+assert.equal(calls.length, 3);
+calls.length = 0;
+choose({}, cx);
+picker.pageRows = []; // Hidden behind another page while the lookup was in flight.
+await pending;
+assert.deepEqual(calls, []);
+picker.pageRows = oldItems;
+choose({}, cx);
+click(initialId); // Collapsed during the probe.
+await pending;
+assert.deepEqual(calls, []);
+const nextId = await expand();
+const replaced = controls.get(nextId + "-choice-1").on_click;
+replaced({}, cx);
+oldItems[0] = item(name, { ...both, paths: [alpha, beta.replace("Beta", "Gamma")] });
+await expand();
+await pending;
+replaced({}, cx);
+await pending;
+assert.deepEqual(calls, []);
+assert.ok(labels.includes("Gamma / implement / 01"));
+
+// Disappearing paths invalidate the entire choice list so the next render
+// can verify the survivors, without automatically opening another file.
+const removed = { root: null, paths: [alpha, alpha.replace("Alpha", "Gone")] };
+oldItems[0] = item("review.md", removed);
+const removedId = await expand();
+const updatesBefore = updates;
+removedPath = removed.paths[1];
+click(removedId + "-choice-1");
+await pending;
+assert.deepEqual(calls, ["Could not open file"]);
+assert.equal(picker.fileIndex.has("md|msg"), false);
+assert.equal(updates, updatesBefore + 1);
+calls.length = 0;
+click(removedId + "-choice-0");
+await pending;
+assert.deepEqual(calls, []);
+const remaining = () => withFileRows(oldItems, picker.fileIndex, 1, local, picker.fileGroups);
+await checkFileBatch([remaining()[0].links], fileProbe());
+const only = remaining()[1];
+paint(only);
+assert.equal(only.file.path, alpha);
+assert.ok(labels.includes("Alpha / implement / 01"));
+assert.equal(controls.size, 1);
+click("log-" + idOf(only.key));
+await pending;
+assert.equal(calls[0][1].path, alpha);
 console.log("Agent Console file links passed");

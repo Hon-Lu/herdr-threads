@@ -114,6 +114,7 @@ async function fixture() {
     ...sent, ...menus, ...content, quoted, wantedKeys, home, appHome: home, window: () => ({ platform: "windows" }),
     View: class {}, TextareaState: { new: editor }, Diagrams: class {}, exec: () => assert.fail("unexpected helper"), notify: (n) => f.notifications.push(n),
     terminals: () => f.missing ? [] : [{ ...f.term, status: f.status }], agents: () => [], panes: () => [],
+    watchFolder: dir => f.watchFolder(dir),
     shared: (key) => store.get(key), setShared: (key, value) => store.set(key, value),
     providerOf: (...candidates) => candidates.some(isClaude) ? provider : null,
     hc: async (args) => {
@@ -194,6 +195,19 @@ test("Initial load is read-only, only local and fallback commands are listed", a
   v.setText("/loc", f.cx);
   assert.equal(v.menu.items[0].name, "local");
   assert.deepEqual(f.writes, []);
+});
+
+test("A project skill stays a user prompt from submission through its command receipt", async () => {
+  const f = await fixture(), v = f.view;
+  f.submit("/local explain"); await f.finish();
+  assert.equal(v.pending_sends[0].skill, true);
+  assert.equal(v.pending_sends[0].command, true);
+  f.log.one.push({ ...user("skill", "<command-message>local</command-message>\n<command-name>/local</command-name>\n<command-args>explain</command-args>"), origin: {kind:"human"} });
+  await f.step();
+  assert.equal(v.pending_sends.length, 0);
+  assert.equal(v.rows.at(-1).kind, "user");
+  assert.equal(v.rows.at(-1).text, "/local explain");
+  assert.deepEqual(f.writes, [["send", "t1", "/local explain"]]);
 });
 
 test("Losing the terminal, session registration or transcript clears history and blocks writes", async () => {
@@ -631,6 +645,247 @@ test("Stopping after a steer blocks a second steer until the terminal settles", 
   f.status = "idle"; await f.step(); await f.finish();
   assert.deepEqual(f.writes.at(-1), ["send", "t1", "head"]);
   assert.deepEqual(v.queue().map(m => m.text), ["tail"]);
+});
+
+for (const steer of [false, true]) test("A failed " + (steer ? "steer" : "send") + " after dispatch stays in the original session for manual recovery", async () => {
+  const f = await fixture(), v = f.view;
+  if (steer) { f.status = "working"; await f.step(); }
+  let resume;
+  f.paste = new Promise(r => { resume = r; }); f.failSend = true;
+  v.setText("unsent", f.cx); v.submit(f.cx, { steer }); await turn();
+  assert.deepEqual(f.writes, [["send", "t1", "unsent"]]);
+  v.setText("source draft", f.cx);
+  f.id = "two"; await f.step();
+  v.setText("other draft", f.cx);
+  resume(); await f.finish();
+  assert.equal(v.text(), "other draft");
+  assert.deepEqual(v.queue(), []);
+  f.id = "one"; f.status = "idle"; f.failSend = false;
+  await f.step(); await f.finish();
+  assert.equal(v.text(), "source draft");
+  assert.deepEqual(v.queue(), [{ text: "unsent", images: [] }]);
+  assert.equal(v.queueFailed(v.queue()[0]), true);
+  assert.equal(f.writes.length, 1, "opening the original session cannot resubmit the failed message");
+});
+
+test("A stale idle screen cannot advance the queue or give a late receipt to the next row", async () => {
+  const f = await fixture(), v = f.view;
+  v.setQueue(["head", "next"]);
+  for (let i = 0; i < 3; i++) { await f.step(); await f.finish(); }
+  assert.deepEqual(f.writes, [["send", "t1", "head"]]);
+  assert.deepEqual(v.queue().map(m => m.text), ["next"]);
+  f.log.one.push(user("head-id", "head"));
+  f.status = "working"; await f.step(); await f.finish();
+  assert.equal(v.lastSent?.key, "u:head-id");
+  assert.equal(v.lastSent.text, "head");
+  assert.equal(f.writes.length, 1);
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+});
+
+for (const inFlight of [true, false]) test("A round trip between sessions keeps the queue head " + (inFlight ? "in flight" : "awaiting its receipt"), async () => {
+  const f = await fixture(), v = f.view;
+  v.setQueue(["head", "next"]);
+  let resume;
+  if (inFlight) f.paste = new Promise(r => { resume = r; });
+  await f.step(); await turn();
+  if (!inFlight) await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"]]);
+  f.id = "two"; await f.step();
+  assert.deepEqual(v.queue(), []);
+  f.id = "one"; await f.step(); await turn();
+  resume?.(); await f.finish();
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"]]);
+  assert.deepEqual(v.queue().map(m => m.text), ["next"]);
+  f.log.one.push(user("h", "head"));
+  f.status = "working"; await f.step(); await f.finish();
+  assert.equal(f.writes.length, 1);
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+});
+
+test("A stable done status frees a recorded prompt even when no working frame or reply was seen", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(), v = f.view;
+  v.setQueue(["head", "next"]);
+  await f.step(); await f.finish();
+  f.log.one.push(user("h", "head"));
+  f.status = "done"; await f.step(); await f.finish();
+  assert.equal(f.writes.length, 1, "a single stale done frame is insufficient");
+  now += 3500;
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+});
+
+test("An identical terminal message during final verification predates the paste", async () => {
+  const f = await fixture(), v = f.view;
+  let verify, paste;
+  f.preflight = new Promise(r => { verify = r; });
+  f.paste = new Promise(r => { paste = r; }); f.failSend = true;
+  f.submit("same"); await turn();
+  assert.deepEqual(f.writes, []);
+  f.log.one.push(user("m", "same")); v.dirty = true;
+  verify(); await turn();
+  assert.deepEqual(f.writes, [["send", "t1", "same"]]);
+  await f.step();
+  paste(); await f.finish();
+  assert.equal(v.text(), "same");
+  assert.equal(v.pending_sends.length, 0);
+});
+
+test("A late paste failure after switching away and back leaves just one recoverable copy", async () => {
+  const f = await fixture(), v = f.view;
+  let resume;
+  f.paste = new Promise(r => { resume = r; }); f.failSend = true;
+  f.submit("recover"); await turn();
+  f.id = "two"; await f.step();
+  f.id = "one"; await f.step();
+  resume(); await f.finish();
+  await f.step(); await f.finish();
+  assert.equal(v.pending_sends.length, 0);
+  assert.deepEqual(v.queue().map(m => m.text), ["recover"]);
+  assert.equal(v.queueFailed(v.queue()[0]), true);
+  assert.equal(f.writes.length, 1);
+});
+
+test("A search observes a new reply even when a folder notification is missed", async () => {
+  const f = await fixture(), v = f.view;
+  const before = v.rows;
+  v.search = { rows: before };
+  f.log.one.push(user("live", "sent in another pane"));
+  v.readAt = Date.now() - 3500;
+  await f.step();
+  assert.equal(v.fresh, 1);
+  assert.equal(v.search.rows, before);
+  assert.equal(v.rows.at(-1).text, "sent in another pane");
+});
+
+test("A matching receipt on disk before a paste failure wins even when the watch has not reloaded it yet", async () => {
+  const f = await fixture(), v = f.view;
+  let resume;
+  f.paste = new Promise(r => { resume = r; }); f.failSend = true;
+  f.submit("sent once"); await turn();
+  assert.deepEqual(f.writes, [["send", "t1", "sent once"]]);
+  v.setText("my next thought", f.cx);
+  f.log.one.push(user("r", "sent once"));
+  f.status = "working"; v.dirty = true;
+  resume(); await f.finish();
+  await f.step(); await f.finish();
+  assert.ok(v.tl.history.includes("sent once"));
+  assert.equal(v.text(), "my next thought");
+  assert.deepEqual(v.queue(), []);
+  assert.equal(v.note, null);
+});
+
+test("A complete reply between polls releases the queue without observing a busy screen", async () => {
+  const f = await fixture(), v = f.view;
+  v.setQueue(["head", "next"]);
+  await f.step(); await f.finish();
+  f.log.one.push(user("first", "head"), {
+    type: "assistant", uuid: "answer", message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" },
+  });
+  v.dirty = true;
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+  assert.deepEqual(v.pending_sends.map(p => p.text), ["next"]);
+});
+
+test("Dismissing an unconfirmed message releases the next row without resending the first", async () => {
+  const f = await fixture(), v = f.view;
+  v.setQueue(["head", "next"]);
+  await f.step(); await f.finish();
+  await f.step(); await f.finish();
+  assert.equal(f.writes.length, 1);
+  const pending = v.pending_sends[0];
+  assert.equal(pending.state, "unconfirmed");
+  v.dismissPending(pending, f.cx);
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+});
+
+for (const pending of [true, false]) test((pending ? "Pending Esc" : "Working interrupt") + " cannot reach a question during the final session check", async () => {
+  const f = await fixture(), v = f.view;
+  if (pending) { f.submit("pending"); await f.finish(); }
+  else { f.status = "working"; await f.step(); }
+  const before = [...f.writes];
+  let resume;
+  f.preflight = new Promise(r => { resume = r; });
+  f.reads.length = 0;
+  assert.equal(f.key("escape"), true); await turn();
+  assert.ok(f.reads.includes("session"));
+  f.status = "blocked"; f.screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No";
+  resume(); await f.finish();
+  assert.deepEqual(f.writes, before);
+  assert.equal(v.interrupting, false);
+});
+
+test("An opaque paste placeholder is not evidence that a short message was returned", async () => {
+  const f = await fixture(), v = f.view;
+  f.submit("short"); await f.finish();
+  f.status = "working"; await f.step();
+  v.setText("compose here", f.cx);
+  f.status = "idle"; f.screen = prompt("[Pasted text #2 +54 lines]");
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "short"]]);
+  assert.equal(v.text(), "compose here");
+});
+
+for (const change of ["a blocked question", "a new terminal draft"]) test("Take-back cannot clear " + change + " during the final session check", async () => {
+  const f = await fixture(), v = f.view;
+  f.submit("short"); await f.finish();
+  f.status = "working"; await f.step();
+  v.setText("compose here", f.cx);
+  f.status = v.status = "idle"; f.screen = prompt("short");
+  let resume;
+  f.preflight = new Promise(r => { resume = r; });
+  f.reads.length = 0;
+  const pending = v.checkDelivery(f.screen, f.cx);
+  await turn();
+  assert.ok(f.reads.includes("session"));
+  if (change === "a blocked question") f.status = "blocked";
+  else f.screen = prompt("typed on the terminal");
+  resume(); await pending; await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "short"]]);
+  assert.equal(v.text(), "compose here");
+  assert.equal(v.takingBack, false);
+});
+
+test("A matching receipt beats a later paste failure and leaves the new draft alone", async () => {
+  const f = await fixture(), v = f.view;
+  let resume;
+  f.paste = new Promise(r => { resume = r; }); f.failSend = true;
+  f.submit("sent once"); await turn();
+  assert.deepEqual(f.writes, [["send", "t1", "sent once"]]);
+  v.setText("my next thought", f.cx);
+  f.log.one.push(user("r", "sent once"));
+  f.status = "working"; await f.step();
+  assert.equal(v.lastSent?.key, "u:r");
+  resume(); await f.finish();
+  assert.equal(v.text(), "my next thought");
+  assert.deepEqual(v.queue(), []);
+  assert.equal(v.note, null);
+});
+
+for (const before of [true, false]) test("An unrelated terminal message " + (before ? "before" : "during") + " dispatch cannot consume a failed steer", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  v.setQueue(["steer me"]);
+  const outside = () => { f.log.one.push(user("outside", "typed in the terminal")); v.dirty = true; };
+  if (before) outside();
+  let resume;
+  f.paste = new Promise(r => { resume = r; }); f.failSend = true;
+  v.steerQueued(0, f.cx, v.queue()[0]); await turn();
+  if (!before) {
+    assert.deepEqual(f.writes, [["send", "t1", "steer me"]]);
+    outside();
+  }
+  await f.step();
+  resume(); await f.finish();
+  assert.notEqual(v.lastSent?.key, "u:outside");
+  assert.deepEqual(v.queue(), [{ text: "steer me", images: [] }]);
+  assert.ok(v.tl.history.includes("typed in the terminal"));
 });
 
 test("The model chip always opens a local card without polling, launching or switching terminals", async () => {
@@ -1276,4 +1531,41 @@ test("Delayed picker clicks cannot follow an agent into another tab or split bes
     ["pane.split", { direction: "right", pane: "terminal", mod: "agent-console", props: { terminal: "t1" } }],
     ["pane.focus", { pane: "console" }],
   ]);
+});
+
+test("A brand new project can accept its first prompt even before Herdr can list its log folder", async () => {
+  let problem = new Error("無法列出資料夾 (os error 2)");
+  const find = load("providers/claude/reader.js", {
+    home, projectSlug, readTextFile: async () => JSON.stringify(registration(19, "brand-new")),
+    readdir: async () => { if (problem) throw problem; return ["brand-new.jsonl"]; },
+  }, "findSession");
+  assert.equal((await find(19)).path, null);
+  problem = new Error("Access denied (os error 5)");
+  assert.equal(await find(19), null);
+  problem = null;
+  assert.match((await find(19)).path, /brand-new\.jsonl$/);
+  problem = new Error("Path not found (os error 3)");
+  assert.equal(await find(19), null);
+});
+
+test("Windows extended paths wake only the matching transcript or the watched folder", async () => {
+  const f = await fixture(), v = f.view;
+  const dir = "C:/demo/projects/local", path = dir + "/one.jsonl";
+  v.sess = { ...v.sess, dir, path }; v.log.path = path;
+  v.loop = {}; v.dirty = false;
+  const batches = [
+    ["\\\\?\\C:\\demo\\projects\\local\\other.jsonl"],
+    ["\\\\?\\c:\\demo\\projects\\local\\ONE.jsonl"],
+    ["\\\\?\\C:\\demo\\projects\\local"],
+  ];
+  const observed = [];
+  f.watchFolder = async watched => {
+    assert.equal(watched, dir);
+    if (!batches.length) v.loop = null;
+    return batches.shift() ?? [];
+  };
+  v.tick = () => { assert.ok(v.dirty); observed.push(batches.length); v.dirty = false; };
+  v.watch(f.cx);
+  await f.finish();
+  assert.deepEqual(observed, [1, 0]);
 });

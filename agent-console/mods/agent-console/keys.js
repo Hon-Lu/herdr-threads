@@ -5,7 +5,7 @@
 // (cx.propagate) doesn't reach the textarea in Herdr: it ends at Herdr's command fallback,
 // "agent-console-up failed: unknown command".
 
-export const KEYS = ["up", "down", "left", "right", "tab", "escape", "shift-tab"];
+export const KEYS = ["up", "down", "left", "right", "tab", "escape", "shift-tab", "ctrl-f"];
 export const flagOf = (key) => `AgentConsole${key.split("-").map((p) => p[0].toUpperCase() + p.slice(1)).join("")}`;
 
 /** Bind history only on the first/last logical line of an unselected draft. Native
@@ -35,4 +35,9 @@ export function wantedKeys(s) {
 export const keyContext = (wanted) => ["AgentConsole", ...KEYS.filter((k) => wanted.has(k)).map(flagOf)].join(" ");
 
 /** What cx.bind_keys gets, once. */
-export const bindings = () => KEYS.map((key) => ({ keystroke: key, action: `agent-console-${key}`, context: `${flagOf(key)} > Input` }));
+export const bindings = () => [
+  ...KEYS.map((key) => ({ keystroke: key, action: `agent-console-${key}`, context: `${flagOf(key)} > Input` })),
+  // Text views and the transcript gutter are siblings of the composer.
+  // Keep this binding local to the active Console, including its descendants.
+  { keystroke: "ctrl-f", action: "agent-console-ctrl-f", context: "AgentConsoleView" },
+];

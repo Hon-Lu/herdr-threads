@@ -13,9 +13,17 @@ function sameModel(a, b) {
     x.text === y.text && x.md === y.md && x.error === y.error);
 }
 
-export function ledger(rows, { folded, quiet, blockedId } = {}) {
+export function ledger(rows, { folded, quiet, blockedId, knownTurn } = {}) {
   const out = [];
   let count = 0, n = 0, hidden = false, successes = null;
+  if (knownTurn) {
+    let preceding = 0;
+    for (const r of rows) {
+      if (r.kind !== "user") continue;
+      if (r.key === knownTurn.key) { count = Math.max(0, knownTurn.n - preceding - 1); break; }
+      preceding++;
+    }
+  }
   // Only visible rows participate in the rail. An independent event ends the
   // numbered turn; any answer before the next prompt has its own signature.
   const add = (item, role = "assistant") => {
@@ -64,7 +72,7 @@ export function ledger(rows, { folded, quiet, blockedId } = {}) {
               successes.push(tool);
             } else {
               const tools = [tool];
-              add({ key: "ops|" + tool.id, kind: "ops", r, tools });
+              add({ key: "ops|" + tool.id, kind: "ops", r, tools, pageSize: 10 });
               if (tool.status === "ok") successes = tools;
             }
           }
@@ -86,10 +94,13 @@ export function ledger(rows, { folded, quiet, blockedId } = {}) {
 
 // Anchor older pages by identity. New results should not shift the slice.
 export function pageOf(items, anchor, limit = PAGE) {
-  const before = anchor?.before;
-  const i = anchor == null ? -1 : items.findIndex(x => x.key === (before ?? anchor));
-  const end = i < 0 ? items.length : Math.min(items.length, before && i > 0 ? i : i + limit);
-  const start = i < 0 || before ? Math.max(0, end - limit) : i;
+  const before = anchor?.before, around = anchor?.around;
+  const i = anchor == null ? -1 : items.findIndex(x => x.key === (around ?? before ?? anchor));
+  // Search windows overlap by half a page. Near either end use spare space
+  // for the opposite direction instead of stranding the match at an edge.
+  const from = around == null ? i : Math.max(0, Math.min(i - Math.floor(limit / 2), items.length - limit));
+  const end = i < 0 ? items.length : Math.min(items.length, before && i > 0 ? i : from + limit);
+  const start = i < 0 || before ? Math.max(0, end - limit) : from;
   // A clipped page must still say who is speaking. Never mutate the full ledger:
   // the same row can be in the middle of a turn when the user returns.
   const rows = items.slice(start, end);

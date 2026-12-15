@@ -1,5 +1,5 @@
-// Herdr's lazy rows cannot dispatch individual TextView clicks. Keep web links inline and
-// give the list its own file targets, one clickable row per unique location in a message.
+// Keep web links inline. A local file gets a separate control under the
+// message, with an explicit choice if the same turn touched several matches.
 import { plainMd } from "./rich.js";
 
 const slash = (s) => String(s ?? "").replace(/\\/g, "/");
@@ -143,7 +143,7 @@ const absolute = (path) => drive.test(path) || path.startsWith("/") || path.star
 // any directories the author gave. Never break a tie by trying the current folder.
 function candidates(files, context, local) {
   if (!files.length) return [];
-  if (!local) return files.map((ref) => ({ ref, path: null }));
+  if (!local) return files.map((ref) => ({ ref, paths: [] }));
   const windows = local.platform === "windows";
   const here = slash(context?.root);
   const normalize = (p) => {
@@ -156,26 +156,23 @@ function candidates(files, context, local) {
     const path = absolute(p) && normalize(p);
     if (path && !paths.has(pathKey(path))) paths.set(pathKey(path), path);
   }
+  // A provider leaves root unset for bots, delegated turns or untrusted locations.
   const root = absolute(here) && pathKey(here.replace(/\/+$/, "") + "/");
   const inProject = root && [...paths.keys()].every((p) => p.startsWith(root));
   const resolve = (p) => {
-    if (absolute(p)) return normalize(p);
+    if (absolute(p)) return [normalize(p)].filter(Boolean);
     const parts = p.split("/").filter((x) => x && x !== ".");
     if (!parts.includes("..")) {
       const tail = parts.join("/");
       const suffix = "/" + (windows ? tail.toLowerCase() : tail);
-      let match = null;
-      for (const [key, path] of paths) {
-        if (!key.endsWith(suffix)) continue;
-        if (match) return null;
-        match = path;
-      }
-      if (match) return match;
+      const matches = [];
+      for (const [key, path] of paths) if (key.endsWith(suffix)) matches.push(path);
+      if (matches.length) return matches;
     }
     // In a cross-project turn even an existing file in the starting folder can be unrelated.
-    return inProject ? normalize(p) : null;
+    return inProject ? [normalize(p)].filter(Boolean) : [];
   };
-  return files.map((ref) => ({ ref, path: resolve(ref.path) }));
+  return files.map((ref) => ({ ref, paths: resolve(ref.path) }));
 }
 
 function fileFolder(path, mention, root) {
@@ -188,15 +185,41 @@ function fileFolder(path, mention, root) {
   return folders.slice(-depth).filter(Boolean).join(" / ") || "/";
 }
 
+// A folder name alone may repeat across projects. Add ancestors until each
+// label identifies a different folder, even across identical drive layouts.
+function locations(paths, ref, root) {
+  if (paths.length < 2) return paths.map(path => ({ ...ref, path, folder: fileFolder(path, ref.path, root) }));
+  const dirs = paths.map(path => path.split("/").slice(0, -1));
+  let depth = ref.path.split("/").filter(part => part && part !== ".").length;
+  const longest = dirs.reduce((n, dir) => Math.max(n, dir.length), depth);
+  while (depth < longest) {
+    const labels = dirs.map((dir, i) => {
+      const tail = dir.slice(-depth).join("/");
+      return drive.test(paths[i]) ? tail.toLowerCase() : tail;
+    });
+    if (new Set(labels).size === dirs.length) break;
+    depth++;
+  }
+  return paths.map((path, i) => {
+    const parts = dirs[i].slice(-depth);
+    const folder = parts[0] === "" ? "/" + parts.slice(1).join(" / ") : parts.join(" / ");
+    return { ...ref, path, folder };
+  });
+}
+
 function finish(hit) {
   const seen = new Set(), missing = new Set();
   hit.files = [];
-  for (const { ref, path } of hit.targets) {
-    if (!path || !hit.checked.get(path)) { missing.add(mentionKey(ref.path)); continue; }
-    const key = JSON.stringify([pathKey(path), ref.line, ref.endLine]);
+  for (const { ref, paths } of hit.targets) {
+    const valid = paths.filter(path => hit.checked.get(pathKey(path)));
+    if (!valid.length) { missing.add(mentionKey(ref.path)); continue; }
+    const key = JSON.stringify([valid.map(pathKey), ref.line, ref.endLine]);
     if (seen.has(key)) continue;
     seen.add(key);
-    hit.files.push({ ...ref, path, folder: fileFolder(path, ref.path, hit.context?.root) });
+    // A surviving file should still identify its project if its twin was removed.
+    const choices = locations(paths, ref, hit.context?.root).filter(f => hit.checked.get(pathKey(f.path)));
+    // Never put a default absolute path on the picker itself.
+    hit.files.push(choices.length === 1 ? choices[0] : { ...ref, path: null, mention: ref.path, choices });
   }
   // Keep an unresolved Markdown destination readable without exposing a native link.
   if (!hit.user && missing.size && hit.text.includes("[")) {
@@ -229,7 +252,7 @@ export function withFileRows(items, index, budget, local, fileGroups = new Map()
         const { markdown, files } = scan(text, user);
         const targets = candidates(files, context, local);
         hit = { text, user, context, markdown, targets, checked: new Map(), files: [], pending: true };
-        if (!targets.some((t) => t.path)) finish(hit);
+        if (!targets.some(t => t.paths.length)) finish(hit);
         index.set(item.key, hit);
       }
       hit.context = context;
@@ -242,8 +265,8 @@ export function withFileRows(items, index, budget, local, fileGroups = new Map()
       if (count > size) result.push({ kind: "file-page", key: "pages|" + item.key, group: item.key, start, end, size, count });
       for (let j = end - 1; j >= start; j--) {
         const file = hit.files[j]; // A queued click must still name the same file after a log refresh.
-        const key = `file|${item.key.slice(item.key.indexOf("|") + 1)}:${j}|${file.path}:${file.line}:${file.endLine}`;
-        result.push({ kind: "file", key, file });
+        const key = `file|${item.key.slice(item.key.indexOf("|") + 1)}:${j}|${file.path ?? file.mention}:${file.line}:${file.endLine}`;
+        result.push({ kind: "file", key, file, origin: item.key });
       }
     }
     result.push(item);
@@ -256,16 +279,23 @@ export function withFileRows(items, index, budget, local, fileGroups = new Map()
 export async function checkFileBatch(hits, isFile) {
   const checks = new Map();
   for (const hit of hits) {
-    for (const { path } of hit.targets) {
-      if (!path || hit.checked.has(path) || checks.has(path)) continue;
-      checks.set(path, isFile(path).catch(() => false));
+    for (const { paths } of hit.targets) {
+      for (const path of paths) {
+        const key = pathKey(path);
+        if (hit.checked.has(key) || checks.has(key)) continue;
+        checks.set(key, isFile(path).catch(() => false));
+        if (checks.size >= 8) break;
+      }
       if (checks.size >= 8) break;
     }
     if (checks.size >= 8) break;
   }
   const results = new Map(await Promise.all([...checks].map(async ([p, ok]) => [p, await ok])));
   for (const hit of hits) {
-    for (const { path } of hit.targets) if (results.has(path)) hit.checked.set(path, results.get(path));
-    if (hit.targets.every(({ path }) => !path || hit.checked.has(path))) finish(hit);
+    for (const { paths } of hit.targets) for (const path of paths) {
+      const key = pathKey(path);
+      if (results.has(key)) hit.checked.set(key, results.get(key));
+    }
+    if (hit.targets.every(({ paths }) => paths.every(path => hit.checked.has(pathKey(path))))) finish(hit);
   }
 }

@@ -113,7 +113,10 @@ each **You** prompt with the **Claude** response. Click anywhere along the left 
 fold the response and its tools. Click the number or the gutter beside the prompt to reopen it.
 Consecutive successful tools share an expandable line. Running and failed steps stay
 visible. Commands from the terminal have a separate **Terminal** row at the point they
-occurred. Expand repeated `/model` entries to inspect the individual receipts.
+occurred. Expand repeated `/model` entries to inspect the individual receipts. A skill
+you invoke at the start of a prompt gets its own numbered turn, just like a skill
+mentioned in the middle of a question. Attached images fit together in order and
+wrap onto another line when space is tight. Click a thumbnail to open the image.
 
 To ask about a failed command, expand it, select the relevant output and
 choose **Quote selection**. The reply arrow next to Claude quotes the selected passage
@@ -130,14 +133,35 @@ The terminal keeps its own settings.
 When you scroll up, **Scroll to end** appears above the prompt. It counts new entries
 while you read and returns to the newest message when clicked.
 
+Press `Ctrl+F` while reading the transcript or writing a prompt to search a local
+snapshot of this conversation. You can also click the magnifying glass in the footer. A highlighted search bar replaces the prompt at the bottom.
+Scroll freely above and below the current match. The active
+occurrence is highlighted in blue and the other matches in teal. Search includes
+collapsed turns and hidden tool details. Press Enter or ↓ for the next occurrence,
+even within the same message, and Shift+Enter or ↑ for the previous one. Esc restores
+your reading position and draft. Reopen search to include messages that arrived
+while you were searching.
+
+If Claude mentions `review.md` after reading two files with that name in the same
+turn, expand **2 locations** below the reply and choose a folder. For one verified
+match, click its path directly. Agent Console rechecks the file before opening it
+and leaves unresolved names as text. It never guesses from a bot's working folder.
+
 While Claude works, choose how to follow up.
 
 - **Queue** (Enter) holds a message locally until Claude finishes. Edit or remove queued
   messages above the prompt. **Steer now** on a queued message sends just that message.
 - **Steer now** (Ctrl+Enter) submits a message to the existing terminal during the turn.
-  Claude decides when to read it. Slash commands wait for an idle terminal.
+  Claude decides when to read it. If a queued message cannot be steered, it stays
+  in the queue. Slash commands and `!` commands wait for an idle terminal.
 - **Stop** (Esc) interrupts the current turn. While editing a queued message, Esc cancels
   the edit and restores your draft.
+
+**Sent to terminal** means Agent Console is waiting for the message to appear in
+the conversation log. If you see **Not confirmed**, use **Terminal** to check before
+sending anything again. **Dismiss** clears the notice without resending the message.
+If a queued message shows **Not sent**, edit and save it to retry or remove it to
+let the queue continue.
 
 - **In Threads**, start Claude Code and press `Ctrl+Shift+K`, or use the header switch.
 - **In another layout**, copy `agent-console/mods/agent-console` into

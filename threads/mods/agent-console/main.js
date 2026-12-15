@@ -2,7 +2,7 @@
 // shared view stack. The provider reads the existing session while visible.
 // With no target, the palette command opens a pane and closes the launcher.
 import { View, div, image, PathBuilder, Background } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, InputState, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Input, InputState, ScrollHandle } from "gpui-base";
 import { theme, layout, shared, setShared, props, terminals, agents, panes, window, hc, exec, run, appHome, home, watchFolder, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
@@ -13,6 +13,7 @@ import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
 import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
 import { draw, idOf, prepareMotion, setFont, font, fs, TS } from "./timeline.js";
 import { ledger, pageOf, quoted } from "./ledger.js";
+import { findEntries, revealEntry } from "./search.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
 import { LOOK } from "./look.js";
@@ -63,6 +64,7 @@ function shownNow(p) {
 // Kept for the module's life (a copy per window may run; each reads for itself).
 const catalogs = new Map();     // cwd -> { at, catalog }
 const fileLists = new Map();    // cwd -> { at, files }
+const thumbSizes = new Map();   // decoded dimensions only, never the image bytes
 const thumbs = new Map();       // picture path -> app-relative copy, or null while copying
 
 // Each agent's unsent message, by terminal address, process and session.
@@ -80,6 +82,10 @@ export default class AgentConsole extends View {
     this.scheduleUsage(cx);
     initReading(this);
     this.list = ScrollHandle.new();
+    this.searchList = ScrollHandle.new();
+    this.searchInput = InputState.new({ placeholder: "Find in this conversation" });
+    this.searchInput.on("change", (_e, cx) => this.updateSearch(cx));
+    this.searchInput.on("submit", (e, cx) => this.moveSearch(e.shift ? -1 : 1, cx));
     this.menuScroll = ScrollHandle.new();   // the / and @ menus: kept on the chosen row
     // What the empty box says follows the chat's state (placeholderNow). It is the textarea's own
     // placeholder, which gives way to text being composed with an input method (a mod can't see a
@@ -98,11 +104,13 @@ export default class AgentConsole extends View {
     // flags the key as wanted (keys.js says why it can't be handed back).
     try { cx.bind_keys(keyBindings()); } catch (e) { this.keysError = String(e?.message ?? e); }
     this.W = 0; this.H = 0;
+    this.consoleFocus = cx.focus_handle();
     this.pvFocus = cx.focus_handle();
   }
 
   /** Forget the shown session (another agent, or none). */
   reset(addr) {
+    this.closeSearch();
     this.addr = addr;
     this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the local Claude Code session…";
     this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
@@ -115,9 +123,10 @@ export default class AgentConsole extends View {
     this.screenAt = 0; this.dialog = null; this.dialogAt = 0; this.dialogKind = null; this.line = {}; this.spin = null; this.bg = null;
     this.sendJob = null; this.interrupting = false; this.lane = null;
     this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
+    this.rebaseDelivery = false;
     this.open = new Set(); this.mw = 0; this.diagrams = diagramsOf();
     this.pageAnchor = null; this.seek = "end"; this.tail = null;
-    this.ledgerCache = null; this.fileGroups = new Map();
+    this.ledgerCache = null; this.knownTurn = null; this.fileGroups = new Map();
     this.pinned = true; this.older = false; this.copied = null; this.images = []; this.seen = null;
     this.preview = null; this.withdrawn = new Set(); this.takingBack = false; this.claimed = new Set(); this.lastSent = null; this.sendSeq = 0;
     this.fileIndex = new Map();
@@ -144,6 +153,7 @@ export default class AgentConsole extends View {
   }
 
   stop() {
+    this.closeSearch();
     this.keepDraft();
     if (this.menu?.kind === "reading") this.menu = this.drawerOn = this.drawerWant = null;
     this.paused = true; this.ticking = 0;
@@ -191,8 +201,12 @@ export default class AgentConsole extends View {
     const changed = addr !== this.addr || this.sessionKey !== key;
     if (changed) {
       this.keepDraft();
+      // The tail of the queue outlives the displayed session. Its head may
+      // already be in the terminal, even while the paste is still resolving.
+      this.rememberDelivery();
       this.reset(addr);
       this.sessionKey = key;
+      this.resumeDelivery(key);
     }
     this.sess = s; this.sourceIssue = issue;
     this.gone = !s && !terminals().some((k) => k.address === addr && k.state === "live");
@@ -213,7 +227,9 @@ export default class AgentConsole extends View {
     if (!dir || this.watching === dir) return;
     this.watchHandle?.cancel();
     this.watching = dir;
-    const norm = (s) => String(s).replace(/\\/g, "/").toLowerCase();
+    // Windows folder watches return extended-length paths (\\?\C:\…).
+    // Registration paths use ordinary drive letters, even for the same file.
+    const norm = s => String(s).replace(/\\/g, "/").replace(/^\/\/\?\/(?=[a-z]:\/)/i, "").toLowerCase();
     cx.spawn(async (cx) => {
       while (loop && this.loop === loop && this.scope === scope && this.watching === dir && this.log?.path === path) {
         this.watchHandle = watchFolder(dir);
@@ -295,7 +311,9 @@ export default class AgentConsole extends View {
     // /model and /effort can finish without a working state or a folder event.
     // Keep a bounded fast poll even if the first idle read retires the send.
     const checkingModel = Boolean(this.modelWatch) || now < this.modelReadUntil;
-    if (this.log && (this.dirty || moved || (checkingModel && now - this.readAt >= 750) || ((status === "working" || status === "blocked") && now - this.readAt > 3000))) {
+    const checkingSend = this.pending_sends.some(p => !p.retired && now - p.dispatchedAt < 10000);
+    const poll = checkingModel || checkingSend ? 750 : this.search || status === "working" || status === "blocked" ? 3000 : Infinity;
+    if (this.log && (this.dirty || moved || now - this.readAt >= poll)) {
       if (await this.readLog(cx, moved)) changed = true;
       if (!current()) return;
     }
@@ -347,6 +365,14 @@ export default class AgentConsole extends View {
   }
 
   async readLog(cx, moved = false) {
+    // A send can race a folder notification. Never append the same range twice.
+    if (this.readingLog?.log === this.log) return this.readingLog.task;
+    const reader = this.readingLog = { log: this.log };
+    try { return await (reader.task = this.readLogRange(cx, moved)); }
+    finally { if (this.readingLog === reader) this.readingLog = null; }
+  }
+
+  async readLogRange(cx, moved) {
     this.dirty = false; this.readAt = Date.now();
     const log = this.log, first = log.end == null;
     if (first) { this.loading = true; cx.notify(); }
@@ -378,8 +404,29 @@ export default class AgentConsole extends View {
     this.dialogKind = this.p.screen.dialogKind(this.dialog, this.pendingTool);
     this.claimSent();
     const keys = new Set(this.rows.map((r) => r.key));
-    if (this.seen && !this.pinned) for (const key of keys) if (!this.seen.has(key)) this.fresh++;
+    if (this.seen && (!this.pinned || this.search)) for (const key of keys) if (!this.seen.has(key)) this.fresh++;
     this.seen = keys;
+  }
+
+  rememberDelivery() {
+    if (!this.sessionKey) return;
+    const pending = this.pending_sends.filter(p => p.dispatchedAt != null && !p.retired);
+    if (!pending.length && !this.lastSent) return;
+    this.deliveries ??= new Map();
+    this.deliveries.set(this.sessionKey, { pending, last: this.lastSent, seq: this.sendSeq, claimed: this.claimed });
+  }
+
+  resumeDelivery(key) {
+    const saved = this.deliveries?.get(key);
+    if (!saved) return;
+    this.deliveries.delete(key);
+    this.pending_sends = saved.pending.filter(p => !p.failed);
+    this.lastSent = saved.last;
+    this.sendSeq = saved.seq;
+    this.claimed = saved.claimed;
+    // Opening a long log again can load a different tail. Rebase by the
+    // preceding prompt, without retaining whole transcripts for inactive tabs.
+    this.rebaseDelivery = true;
   }
 
   dropPending(p) { this.pending_sends = this.pending_sends.filter((x) => x !== p); }
@@ -393,7 +440,19 @@ export default class AgentConsole extends View {
 
   claimSent() {
     const above = this.log.prepended ?? 0;
-    for (const { row, bubble } of claimRows(this.rows, this.pending_sends, this.claimed, above)) {
+    if (this.rebaseDelivery) {
+      this.rebaseDelivery = false;
+      for (const job of this.pending_sends) {
+        const prev = this.rows.find(r => r.key === job.after);
+        if (prev) job.position = prev.recordIndex + 1 - above;
+        else if (this.log.start) job.position = this.log.records.length - above;
+      }
+      if (this.lastSent) {
+        const row = this.rows.find(r => r.key === this.lastSent.key);
+        if (row) this.lastSent.recordIndex = row.recordIndex - above;
+      }
+    }
+    for (const { row, bubble } of claimRows(this.rows, this.pending_sends, this.claimed, above, this.p.send.matchesReceipt)) {
       this.claimed.add(row.key);
       this.dropPending(bubble);
       bubble.state = "recorded";
@@ -431,7 +490,14 @@ export default class AgentConsole extends View {
       return;
     }
     for (const waiting of this.pending_sends) waiting.state = deliveryState(waiting, { working, prompt });
-    if (p === this.lastSent) this.lastSent = null;
+    // A stale idle sample can precede the first working frame. A local
+    // command may finish with only its command receipt and no working frame.
+    if (p === this.lastSent) {
+      // A short turn can go straight to done with only the user's receipt.
+      // Require another free prompt after the grace period, never a timer alone.
+      p.idleSince ??= Date.now();
+      if (p.sawWork || p.command || p.stopRequested || Date.now() - p.idleSince >= 3000) this.lastSent = null;
+    }
   }
 
   finishTracking(p) {
@@ -459,6 +525,7 @@ export default class AgentConsole extends View {
       // Do not let a later poll turn a newly typed draft into our returned message.
       if (again?.text !== prompt) { this.finishTracking(p); return; }
       if (this.dirty || this.sending) return;
+      io.returned = { job: p, prompt };
       const cleared = await io.hc(["keys", addr, "ctrl+c"]).catch(() => null);
       if (!current() || p !== this.activeSend()) return;
       if (cleared?.code !== 0) {
@@ -514,8 +581,13 @@ export default class AgentConsole extends View {
 
   queueFailed(m) { return !!queueRows.get(m)?.failed; }
 
+  awaitingReceipt() {
+    return !!this.lastSent || this.pending_sends.some(p => p.position != null && !p.retired &&
+      !(p.state === "unconfirmed" && p.sawWork && p.stopRequested));
+  }
+
   queueIdle() {
-    return (this.status === "idle" || this.status === "done") && !this.held() && !this.editing &&
+    return !this.awaitingReceipt() && (this.status === "idle" || this.status === "done") && !this.held() && !this.editing &&
       !this.sending && !this.interrupting && !this.loading && !this.takingBack && this.sourceReady();
   }
 
@@ -587,7 +659,7 @@ export default class AgentConsole extends View {
     this.updateMenu();
     cx?.notify();
   }
-  focusInput() { (this.slash ? this.single : this.input).focus(); }
+  focusInput() { (this.search ? this.searchInput : this.slash ? this.single : this.input).focus(); }
 
   /** What the empty box says: what a message does now (queue, decline, answer, keep planning). */
   placeholderNow() {
@@ -629,7 +701,7 @@ export default class AgentConsole extends View {
     if (!want || want === this.input || this.slash || this.input.value() !== "" || this.images.length) return;
     const focused = this.inputFocused;
     this.input = want;
-    if (focused) cx.timer.after(0, () => { if (this.input === want && !this.menu?.fontKey) want.focus(); });
+    if (focused) cx.timer.after(0, () => { if (this.input === want && !this.menu?.fontKey && !this.search) want.focus(); });
   }
 
   /** Render: the placeholder that fits now, but only while the box doesn't have the keyboard: an
@@ -840,14 +912,30 @@ export default class AgentConsole extends View {
   }
 
   /** Which of ↑ ↓ Tab Esc keyDown would take now (keys.js). */
+  // GPUI routes actions along the keyboard focus path. Listen above both
+  // the transcript and the prompt, without claiming normal terminal keys.
+  bindConsoleFind(root) {
+    if (this.preview || this.menu?.kind === "reading" || this.menu?.kind === "model") return root;
+    return root.track_focus(this.consoleFocus).key_context("AgentConsoleView")
+      .on_action("agent-console-ctrl-f", (_e, cx) => this.keyDown({ keystroke: "ctrl-f" }, cx))
+      .on_key_down((e, cx) => {
+        const k = e.keystroke ?? e.key;
+        if (k === "ctrl-f" || (k === "f" && e.modifiers?.control) ||
+            (this.search && ["up", "down", "escape"].includes(k))) this.keyDown(e, cx);
+      });
+  }
+
   wantedKeys() {
+    if (this.search) return new Set(["up", "down", "escape", "ctrl-f"]);
     if (this.menu?.kind === "reading") return new Set(["escape"]);
     if (this.menu?.kind === "model") return new Set(["up", "down", "left", "right", "tab", "shift-tab", "escape"]);
     const editor = this.slash ? this.single : this.input;
-    return wantedKeys({ menu: this.menu, slash: this.slash, text: editor.value(), range: editor.selected_range(), histAt: this.histAt,
+    const keys = wantedKeys({ menu: this.menu, slash: this.slash, text: editor.value(), range: editor.selected_range(), histAt: this.histAt,
       history: this.histRows?.length ?? this.tl?.history?.length ?? 0, preview: this.preview,
       usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing), working: this.status === "working", asking: this.dialogKind === "other",
       pending: Boolean(this.activeSend()) });
+    if (!this.preview) keys.add("ctrl-f");
+    return keys;
   }
 
   /** The composer's keys: the menus' ↑ ↓ Tab Enter Esc, Alt+digit for a question's options,
@@ -856,6 +944,16 @@ export default class AgentConsole extends View {
     if (e.isComposing || e.composing || e.keyCode === 229) return false;
     const k = e.keystroke ?? e.key;
     if (this.preview && k === "escape") { this.closePreview(cx); cx.stop_propagation(); return true; }
+    if (!this.preview && (k === "ctrl-f" || (k === "f" && e.modifiers?.control &&
+        !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.platform))) {
+      this.openSearch(cx); cx.stop_propagation(); return true;
+    }
+    if (this.search) {
+      if (k === "escape") this.closeSearch(cx);
+      else if (k === "up" || k === "down") this.moveSearch(k === "up" ? -1 : 1, cx);
+      else return false;
+      cx.stop_propagation(); return true;
+    }
     if (this.usageOpen && k === "escape") { this.closeUsage(cx); cx.stop_propagation(); return true; }
     const m = this.menu;
     if (m?.kind === "reading") return readingKey(this, k, cx);
@@ -893,6 +991,7 @@ export default class AgentConsole extends View {
    *  in now, read at Claude's next step). A question: the answer, or for a permission, "no, do
    *  this instead". A command that draws in the terminal switches there. */
   submit(cx, { steer = false } = {}) {
+    if (this.search) return;
     if (this.menu?.kind === "reading") { this.closeMenu(cx); return; }
     if (!this.sourceReady() || (steer && this.held() && !this.editing)) return;
     if (this.menu?.kind === "model") {
@@ -965,7 +1064,11 @@ export default class AgentConsole extends View {
     const term = command && provider.commands.opensInTerminal(name, args.join(" "));
     const setting = command && !term && (name === "model" || name === "effort")
       ? { name, target: args.join(" ").trim(), before: this.modelState()[name], key: this.receipts?.[name + "Key"] } : null;
-    const job = { ...m, steer, fromQueue, fromPicker, at: ++this.sendSeq, state: "sending" };
+    // Use the same local skill list as the slash menu while the receipt is pending.
+    // This affects presentation only. The provider decides when to send a command.
+    const skill = command && !fromPicker && !!catalogs.get(this.sess?.cwd)?.catalog.commands
+      .some(c => c.skill && (c.name === name || c.aliases?.includes(name)));
+    const job = { ...m, steer, command, skill, fromQueue, fromPicker, at: ++this.sendSeq, state: "sending" };
     this.sendJob = job;
     if (!term) this.pending_sends.push(job);
     this.pinned = true;
@@ -997,8 +1100,10 @@ export default class AgentConsole extends View {
         }
         // Snapshot immediately before hc send, not on enqueue and not after its promise.
         job.position = (this.log?.records.length ?? 0) - (this.log?.prepended ?? 0);
+        job.after = this.rows.findLast(r => r.recordIndex != null)?.key;
+        job.dispatchedAt = Date.now();
         this.lastSent = null;
-        for (const p of this.pending_sends) if (p.state === "unconfirmed") p.retired = true;
+        for (const p of this.pending_sends) if (!steer && p.state === "unconfirmed") p.retired = true;
         this.screenAt = 0;
       };
       io.followUp = (check) => task.spawn(async (next) => {
@@ -1019,6 +1124,10 @@ export default class AgentConsole extends View {
       }
       // Until dispatch the queue still owns this row. Restore a failed paste to
       // its original session even if a tab switch happened during hc send.
+      if (!r.ok && job.position != null && !job.key && this.sessionKey === key && this.log) {
+        await this.readLog(task);
+      }
+      if (!r.ok && job.key) r = { ok: true };
       const waiting = deferred || r.reason === "working" || r.reason === "blocked";
       if (!r.ok && fromQueue && !job.key) {
         const q = this.queue(key);
@@ -1029,7 +1138,23 @@ export default class AgentConsole extends View {
         if (failed) queueRows.get(removed ? m : q[queueIndex]).failed = true;
         if (removed || failed) this.setQueue(q, key);
       }
-      if (scope !== this.scope) return r;
+      if (scope !== this.scope) {
+        // An A → B → A switch can bring the same job back before hc returns.
+        if (r.ok) { job.submitted = true; job.aside = r.aside; }
+        else {
+          job.failed = true;
+          if (this.sessionKey === key) this.dropPending(job);
+        }
+        if (this.sessionKey === key) { this.dirty = true; this.screenAt = 0; task.notify(); }
+        // keepDraft already saved preflight text. After dispatch a failed paste
+        // needs a recoverable row in its original session, never an automatic retry.
+        if (!r.ok && !fromQueue && !fromPicker && job.position != null) {
+          const recovered = { text: job.text, images: job.images };
+          queueRows.set(recovered, { failed: true });
+          this.setQueue([recovered, ...this.queue(key)], key);
+        }
+        return r;
+      }
       if (this.sendJob === job) this.sendJob = null;
       if (setting) {
         if (r.ok) {
@@ -1243,6 +1368,12 @@ export default class AgentConsole extends View {
         if (target !== addr) return failed;
         if (op === "get" || op === "read") return hc(args);
         if (!["send", "keys", "interrupt"].includes(op)) return failed;
+        // A prompt already on disk belongs to the terminal, even if its text
+        // is identical to the one about to be dispatched.
+        if (op === "send" && this.log && (this.dirty || this.readingLog)) {
+          await this.readLog(cx);
+          if (!current() || this.dirty || this.log?.end !== this.log?.size) return failed;
+        }
         const k = await this.terminalDetails(addr);
         if (!current() || this.terminalPid(k) !== sess.pid) return failed;
         const status = k.status?.state;
@@ -1251,7 +1382,30 @@ export default class AgentConsole extends View {
         if (op === "keys" && args[2] === "ctrl+c" && (status === "working" || status === "blocked")) return failed;
         const s = await p.findSession(sess.pid, sess, k.foreground?.cwd ?? k.cwd).catch(() => null);
         if (!current() || s?.id !== sess.id || s.pid !== sess.pid || s.cwd !== sess.cwd) return failed;
+        if (io.returned || io.stopping || (op === "keys" && args[2] === "ctrl+s")) {
+          // The last session lookup can outlive the turn or the prompt we saw.
+          const clear = io.returned;
+          let screen;
+          if (clear || (io.stopping && op === "keys")) {
+            screen = await p.send.readScreen(io, addr);
+            if (!current() || !p.screen.promptBody(screen)) return failed;
+          }
+          const last = terminals().find(x => x.address === addr);
+          const observed = last?.report?.state ?? last?.status?.state ?? last?.status;
+          if (!current() || this.held() || observed === "blocked") return failed;
+          if (io.stopping && (io.stopTarget !== this.activeSend() ||
+              (op === "interrupt" && observed !== "working"))) return failed;
+          if (clear && (this.activeSend() !== clear.job || this.dirty || this.sending || this.editing ||
+              observed === "working" || p.screen.promptBody(screen).text !== clear.prompt)) return failed;
+        }
         if (op === "send") {
+          // A watch can fire during the final session lookup. Read the
+          // new records and repeat that lookup once before claiming a cursor.
+          if (this.log && (this.dirty || this.readingLog)) {
+            if (io.rechecked) return failed;
+            io.rechecked = true;
+            return io.hc(args);
+          }
           if (io.cancelled()) return failed;
           if (io.beforeSend?.(k) === false) return failed;
         }
@@ -1268,7 +1422,7 @@ export default class AgentConsole extends View {
     const pending = this.activeSend();
     if (!pending && this.status !== "working") return;
     this.dispatchStop(cx, async (io, addr) => {
-      io.stopping = true;
+      io.stopping = true; io.stopTarget = pending;
       io.working = () => { if (pending) pending.sawWork = true; };
       const r = await this.p.send.interrupt(io, addr, { pending: Boolean(pending && !pending.stopRequested) });
       if (r.ok && pending) pending.stopRequested = true;
@@ -1618,6 +1772,19 @@ export default class AgentConsole extends View {
     });
   }
 
+  thumbSize(path) {
+    if (!localImage(path, window()?.platform, dataDir())) return null;
+    const p = String(path).replace(/\\/g, "/");
+    // External images are measured from the bytes already being copied by thumb().
+    if (!thumbSizes.has(p) && p.toLowerCase().startsWith(dataDir().toLowerCase() + "/")) {
+      thumbSizes.set(p, null);
+      readFile(path).then(imageSize).then(size => {
+        if (size) { thumbSizes.set(p, size); this.redraw = true; }
+      }).catch(() => null);
+    }
+    return thumbSizes.get(p) ?? null;
+  }
+
   /** A picture's app-relative copy for image() (it reads only under the app folder): pasted
    *  ones are there already; others are copied once. undefined: not a picture to show. */
   thumb(path) {
@@ -1633,6 +1800,7 @@ export default class AgentConsole extends View {
       const bytes = await readFile(path);
       await mkdir(`${home}/thumbs`, { recursive: true }).catch(() => null);
       await writeFile(`${home}/thumbs/${name}`, bytes);
+      thumbSizes.set(p, imageSize(bytes));
       thumbs.set(p, `data/agent-console/thumbs/${name}`); this.redraw = true;
     })().catch(() => null);
     return null;
@@ -1778,6 +1946,7 @@ export default class AgentConsole extends View {
 
   insertQuote(source, text, cx) {
     if (!this.sourceReady() || !text?.trim()) return;
+    if (this.search) this.closeSearch(cx);
     this.excerpt = { source, text };
     this.selection = null;
     if (this.slash) this.setText(this.text(), cx);
@@ -1790,6 +1959,171 @@ export default class AgentConsole extends View {
   quoteSelection(cx) {
     const sel = this.selection;
     if (sel) this.insertQuote(sel.source, sel.text, cx);
+  }
+
+  // Search never borrows the draft editor or advances the live transcript
+  // cursor. New messages keep arriving there while these results stay still.
+  openSearch(cx) {
+    if (!this.sourceReady() || this.preview || this.older || this.loading) return;
+    if (this.search) {
+      this.searchInput.focus();
+      this.searchInput.set_selected_range({ start: 0, end: this.searchInput.value().length });
+      return;
+    }
+    this.closeMenu(cx);
+    this.closeUsage(cx);
+    const { list, open, folded, fileGroups, quiet, pageAnchor, pinned, firstKey, tail, lastIndex } = this;
+    const previous = { list, open, folded, fileGroups, quiet, pageAnchor, pinned, firstKey, tail, lastIndex,
+      pageRows: this.pageRows, turnAnchor: this.turnAnchor, nextPage: this.nextPage, earlier: this.earlier };
+    this.searchInput.set_value("");
+    const s = this.search = { previous, rows: this.rows, query: "", hits: [], at: -1, loading: false };
+    if (this.log?.start) {
+      const log = s.history = new this.p.Log(this.log.path);
+      log.records = this.log.records.slice();
+      log.start = this.log.start;
+    }
+    this.selection = this.hoverRail = null;
+    this.open = new Set(open);
+    this.fileGroups = new Map(fileGroups);
+    // Use the private handle even before typing and when nothing matches.
+    // Scrolling a blank search must not move the live conversation.
+    this.list = this.searchList;
+    this.pinned = false;
+    this.pageAnchor = pageAnchor ?? firstKey;
+    s.height = list.viewport_size?.().height;
+    s.heights = new Map();
+    this.seek = pinned ? "end" : firstKey ? {
+      key: firstKey, y: (this.W <= 670 ? 13 : 17) + (this.earlier ? 30 : 0) - list.offset().y,
+    } : "start";
+    cx.timer.after(0, () => { if (this.search === s) this.searchInput.focus(); });
+    cx.notify();
+  }
+
+  closeSearch(cx) {
+    const s = this.search;
+    if (!s) return;
+    this.search = null;
+    Object.assign(this, s.previous);
+    this.hoverRail = this.selection = this.seek = null;
+    if (this.fresh && this.firstKey) {
+      if (this.pinned || !this.pageAnchor) this.pageAnchor = this.firstKey;
+      this.pinned = false;
+    }
+    if (!cx) return;
+    this.searchInput.set_value("");
+    const scope = this.scope;
+    cx.timer.after(0, () => { if (scope === this.scope && !this.search && this.sourceReady()) this.focusInput(); });
+    cx.notify();
+  }
+
+  updateSearch(cx, expanded = false) {
+    const s = this.search;
+    if (!s) return;
+    const query = this.searchInput.value().trim();
+    if (!expanded && query === s.query) return;
+    if (!expanded) s.aim = null;
+    const last = s.hits[s.at];
+    s.query = query;
+    s.items ??= ledger(s.rows, { knownTurn: this.knownTurn });
+    s.hits = findEntries(s.items, query, this.p);
+    const same = expanded && last ? s.hits.findIndex(hit => hit.occurrence === last.occurrence &&
+      (last.tool != null ? hit.tool === last.tool : hit.key === last.key)) : -1;
+    s.at = same >= 0 ? same : s.hits.length - 1;
+    const hit = s.hits[s.at];
+    if (same >= 0 && last.key === hit.key && last.start === hit.start) {
+      // Earlier pages changed the result index. Keep any manual scrolling.
+      if (!this.seek && this.firstKey) this.pageAnchor = this.firstKey;
+    } else if (hit) this.moveSearch(0, cx);
+    // Changing the query to a miss must not hide the row we just revealed
+    // or invalidate the scroll anchor. Esc restores the original folds.
+    else if (last) this.seek = null;
+    if (query && s.history && !s.loading && !s.error) {
+      s.loading = true;
+      cx.timer.after(140, cx => {
+        if (this.search !== s) return;
+        if (!s.query) { s.loading = false; cx.notify(); return; }
+        cx.spawn(cx => this.searchHistory(s, cx));
+      });
+    }
+    cx.notify();
+  }
+
+  async searchHistory(s, cx, browsing = false) {
+    const log = s.history, anchor = this.pageAnchor;
+    try {
+      while (log.start && this.search === s && (s.query || browsing)) {
+        const before = log.start;
+        const loaded = await log.older().catch(() => null);
+        // Keep every page we could read if a still older range is unavailable.
+        if (loaded == null || log.start >= before) { s.error = "Earlier history unavailable"; break; }
+        if (!s.query) break; // scrolling a blank search reads one earlier range at a time
+      }
+      if (this.search !== s || (!s.query && !browsing)) return;
+      const { rows } = this.p.buildTimeline(log.records, { cwd: this.sess.cwd, live: this.held() || this.status === "working" });
+      s.rows = rows.filter(r => !this.withdrawn.has(r.key));
+      s.items = null;
+      if (!log.start || s.error) s.history = null;
+      this.updateSearch(cx, true);
+      if (browsing && !s.query && !s.error && this.pageAnchor === anchor) this.shiftSearch(s, cx, true, true);
+      // Once the full history is known, keep its turn numbers on the live
+      // tail too, without retaining earlier messages after search closes.
+      if (!log.start && !s.error) {
+        const first = this.rows.find(r => r.kind === "user");
+        const item = first && s.items.find(it => it.kind === "user" && it.r.key === first.key);
+        if (item) this.knownTurn = { key: first.key, n: item.n };
+      }
+    } catch {
+      s.error = "Earlier history unavailable";
+    } finally {
+      s.loading = false;
+      if (this.search === s) cx.notify();
+    }
+  }
+
+  moveSearch(delta, cx) {
+    const s = this.search;
+    if (!s?.hits.length) return;
+    s.at = (s.at + delta + s.hits.length) % s.hits.length;
+    const hit = s.hits[s.at];
+    s.preview = hit;
+    Object.assign(this, revealEntry(s.previous, hit));
+    this.seek = { key: hit.key, ratio: ["name", "title", "description"].includes(hit.field) ? 0 : hit.ratio ?? 0 };
+    this.selection = this.hoverRail = null;
+    cx.notify();
+  }
+
+  searchBar(t, w, inset) {
+    const s = this.search, hit = s.hits[s.at], compact = w < 470;
+    const ink = t.inlineInk ?? t.accent;
+    const tint = /^#[0-9a-f]{6}$/i.test(ink);
+    const count = hit ? (s.at + 1) + " / " + s.hits.length : !s.query ? "" : s.loading ? "…" : "No matches";
+    const state = this.held() ? "Waiting for you" : s.error ?? (s.loading ? "Searching history…" : this.fresh ? this.fresh + " new" : "");
+    const button = (id, tip, name, fn, enabled = true) => h_flex().id("search-" + id).w(compact ? 30 : 34).h(34)
+      .justify_center().rounded(LOOK.radius.seg).flex_none().tooltip(tip).text_color(enabled ? t.foreground : t.dim)
+      .when(enabled, b => b.cursor_pointer().hover(d => d.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { if (this.search === s) fn(cx); })).child(icon(name, 16));
+    const text = (value, color) => div().min_w(0).truncate().text_color(color).child(value);
+    const keys = this.wantedKeys();
+    const dispatch = (e, cx) => { if (this.search === s) this.keyDown(e, cx); };
+    // Keep search mode distinct from the prompt, including an empty query
+    // and while reading the transcript with focus outside the input.
+    const panel = v_flex().id("search-box").w(w).px(compact ? 6 : 10)
+      .rounded(LOOK.radius.sm).border_1().border_color(tint ? ink + "99" : ink)
+      .bg(tint ? ink + "17" : t.raised)
+      .on_click((_e, cx) => { if (this.search === s) this.searchInput.focus(); })
+      .key_context(keyContext(keys)).on_key_down(dispatch);
+    for (const key of keys) panel.on_action("agent-console-" + key, (_e, cx) => dispatch({ keystroke: key }, cx));
+    if (compact && state) panel.child(h_flex().w_full().pt(3).text_size(12).child(text(state, t.muted)));
+    return v_flex().w_full().px(inset).pt(5).pb(5).flex_none().child(panel.child(
+      h_flex().w_full().h(46).gap(compact ? 2 : 5).items_center().text_size(13).text_color(t.muted)
+        .child(h_flex().w(compact ? 22 : 26).flex_none().justify_center().child(icon("search", 17, ink)))
+        .child(div().min_w(0).flex_1().child(Input.new(this.searchInput).h(34).text_size(14).text_color(t.foreground)))
+        .when(!compact && !!state, h => h.child(text(state, t.muted)))
+        .when(!!count, h => h.child(text(count, hit ? ink : t.muted).flex_none().px(compact ? 2 : 5).font_weight(500)))
+        .child(div().w(1).h(20).flex_none().bg(tint ? ink + "40" : t.rule))
+        .child(button("prev", "Previous match (Shift+Enter)", "arrow-up", cx => this.moveSearch(-1, cx), !!hit))
+        .child(button("next", "Next match (Enter)", "arrow-down", cx => this.moveSearch(1, cx), !!hit))
+        .child(button("close", "Return to reading position (Esc)", "x", cx => this.closeSearch(cx)))));
   }
 
   toggleTurn(key, cx) {
@@ -1833,7 +2167,7 @@ export default class AgentConsole extends View {
   }
 
   loadOlder(cx) {
-    if (this.older || !this.log?.start) return;
+    if (this.search || this.older || !this.log?.start) return;
     const log = this.log, first = this.firstKey;
     this.older = true;
     cx.spawn(async cx => {
@@ -1852,10 +2186,47 @@ export default class AgentConsole extends View {
     });
   }
 
-  scrolled(cx) {
+  // Slide by half a window, keeping the common edge at the same screen Y.
+  // The actual rendered tail may be a file row appended to a message.
+  shiftSearch(s, cx, earlier, loaded = false) {
+    const list = this.searchList, height = list.viewport_size().height;
+    const y = list.offset().y, below = list.content_size().height - y - height;
+    const edge = Math.min(240, height / 2);
+    const key = earlier ? this.firstKey : this.pageRows.at(-1)?.key;
+    if (!key || !height || (earlier ? y : below) > edge) return;
+    if (earlier && !this.earlier && s.history && !loaded) {
+      if (!s.loading && !s.error) {
+        s.loading = true;
+        cx.spawn(cx => this.searchHistory(s, cx, true));
+      }
+      return;
+    }
+    const gap = this.W <= 670 ? 13 : 17;
+    this.pageAnchor = { around: key };
+    this.seek = earlier ? { key, y: gap - y }
+      : { key: this.tail, fallback: key, after: true, y: height + below - (gap - 5) };
+    cx.notify();
+  }
+
+  scrolled(cx, delta = 0) {
+    const s = this.search;
+    if (s) {
+      if (this.seek?.corrected && this.seek === s.aim) this.seek = null;
+      s.aim = null;
+      const anchor = this.pageAnchor;
+      cx.timer.after(0, cx => {
+        if (this.search !== s || this.pageAnchor !== anchor || this.seek) return;
+        const list = this.searchList;
+        const above = list.offset().y;
+        const below = list.content_size().height - list.viewport_size().height - above;
+        const up = above === below ? delta > 0 : above < below;
+        if (up ? this.earlier || s.history : this.nextPage) this.shiftSearch(s, cx, up);
+      });
+      return;
+    }
     const scope = this.scope;
     cx.timer.after(0, cx => {
-      if (this.scope !== scope || this.seek) return;
+      if (this.search || this.scope !== scope || this.seek) return;
       const list = this.list;
       const bottom = !this.nextPage && list.offset().y + list.viewport_size().height >= list.content_size().height - 3;
       if (bottom !== this.pinned) {
@@ -1867,16 +2238,19 @@ export default class AgentConsole extends View {
   }
 
   renderLedger(t, w, inset, onScreen, cx) {
-    const blockedId = this.held() && this.dialog ? this.pendingTool?.id : null;
+    const blockedId = !this.search && this.held() && this.dialog ? this.pendingTool?.id : null;
+    const search = this.search, source = search?.rows ?? this.rows;
     const cached = this.ledgerCache;
-    if (!cached || cached.rows !== this.rows ||
+    if (!cached || cached.rows !== source ||
         cached.folded !== this.folded || cached.blockedId !== blockedId || cached.quiet !== this.quiet) {
-      const options = { blockedId, quiet: this.quiet, folded: this.folded };
-      this.ledgerCache = { ...options, rows: this.rows, items: ledger(this.rows, options) };
+      const options = { blockedId, quiet: this.quiet, folded: this.folded, knownTurn: this.knownTurn };
+      const searchable = !this.quiet && !this.folded.size && this.search?.items;
+      this.ledgerCache = { ...options, rows: source, items: searchable || ledger(source, options) };
     }
-    const steps = this.pending_sends.length ? this.ledgerCache.items.slice() : this.ledgerCache.items;
-    for (const r of this.pending_sends) steps.push({ kind: "pending", key: "pending|" + r.at, r });
-    const page = pageOf(steps, this.pinned ? null : this.pageAnchor);
+    const pending = this.search ? [] : this.pending_sends;
+    const steps = pending.length ? this.ledgerCache.items.slice() : this.ledgerCache.items;
+    for (const r of pending) steps.push({ kind: "pending", key: "pending|" + r.at, r });
+    const page = pageOf(steps, this.pinned && !this.search ? null : this.pageAnchor);
     this.pageRows = page.rows;
     this.firstKey = page.rows[0]?.key;
     this.turnAnchor = page.rows.find(x => x.kind !== "ops")?.key;
@@ -1891,31 +2265,79 @@ export default class AgentConsole extends View {
     // both insets inside the tracked children so the last line stays visible.
     const gap = this.W <= 670 ? 13 : 17;
     const elements = [div().h(gap).flex_none()];
-    if (page.previous || this.log?.start) elements.push(nav("older", this.older ? "Loading…" : "↑ Earlier messages",
+    this.earlier = !!(page.previous || (!search && this.log?.start));
+    if (!search && this.earlier) elements.push(nav("older", this.older ? "Loading…" : "↑ Earlier messages",
       cx => page.previous ? this.showPage(page.previous, cx) : this.loadOlder(cx)));
     const firstRow = elements.length;
+    // A panel resize reflows the rows before the highlighted text. Keep
+    // the result visible only until the reader scrolls away from it.
+    const last = search?.aim;
+    if (!this.seek && last?.ratio != null && (last.width !== w || last.paneHeight !== this.H))
+      this.seek = { key: last.key, ratio: last.ratio };
+    const aim = search && this.seek?.key ? this.seek : null;
+    if (aim) {
+      aim.width = w;
+      aim.paneHeight = this.H;
+      search.aim = aim;
+    }
+    const measured = (size, key, cx) => {
+      if (!search || this.search !== search) return;
+      const h = size.height / (this.z || 1);
+      if (key) search.heights.set(key, h);
+      else search.height = h;
+      // A previously unseen long row needs one correction after native layout.
+      // Never recenter on routine redraws, delayed callbacks or manual scrolling.
+      if (aim && search.aim === aim && !aim.corrected && !this.seek &&
+          (key === aim.key && aim.ratio != null && h > search.height / 2 || !key && aim.height !== h)) {
+        aim.corrected = true;
+        this.seek = aim;
+        cx.notify();
+      }
+    };
     for (const it of rows) {
-      elements.push(div().id("row-" + idOf(it.key)).w(w).flex_none().min_w(0).child(draw(this, it, t, w))
+      elements.push(div().id("row-" + idOf(it.key)).w(w).flex_none().min_w(0)
+        .child(draw(this, it, t, w))
         .on_size_change((_size, cx) => {
+          if (search) return measured(_size, it.key, cx);
           // Markdown and pictures can gain height after their first layout.
-          if (this.pinned && this.lastIndex != null) this.list.scroll_to_item(this.lastIndex);
+          if (this.pinned && !this.search && this.lastIndex != null) this.list.scroll_to_item(this.lastIndex);
         }));
     }
-    if (page.next) elements.push(nav("newer", "More recent messages ↓", cx => this.showPage(page.next, cx)));
+    if (!search && page.next) elements.push(nav("newer", "More recent messages ↓", cx => this.showPage(page.next, cx)));
     elements.push(div().h(gap - 5).flex_none()); // The composer adds 5 px above its border.
+    if (aim) {
+      let i = rows.findIndex(it => it.key === aim.key);
+      if (i < 0 && aim.fallback) i = rows.findIndex(it => it.key === aim.fallback);
+      if (i >= 0) {
+        // scroll_to_item only reveals a direct child. A transparent viewport-
+        // sized marker with zero net height gives it an exact interval to show.
+        const height = aim.height = search.height || Math.max(1, this.H - 70);
+        const row = search.heights.get(aim.key) ?? 0;
+        const head = aim.head ?? 0, tail = aim.tail ?? 0;
+        const within = head + Math.max(0, row - head - tail) * (aim.ratio ?? 0);
+        const y = aim.y ?? height * 0.35 - (row > height / 2 ? within : 0);
+        const at = firstRow + i + (aim.after ? 1 : 0);
+        elements.splice(at, 0, div().w(1).h(height).flex_none().mt(-y).mb(y - height));
+        this.list.scroll_to_item(at);
+      }
+    }
     this.lastIndex = elements.length - 1;
-    const dest = this.seek || (this.pinned && this.tail !== rows.at(-1)?.key ? "end" : null);
+    const dest = this.seek || (this.pinned && !this.search && this.tail !== rows.at(-1)?.key ? "end" : null);
     this.tail = rows.at(-1)?.key;
     this.seek = null;
     if (dest === "end" || dest === "start") this.list.scroll_to_item(dest === "end" ? this.lastIndex : 0);
-    else if (dest) {
+    else if (dest && !aim) {
       const i = rows.findIndex(it => it.key === dest);
       if (i >= 0) this.list.scroll_to_item(firstRow + i);
     }
     return v_flex().w_full().flex_1().min_h(0).id("console-log").pl(inset)
       .overflow_y_scrollbar().track_scroll(this.list)
-      .on_size_change((_size, cx) => { if (this.pinned) this.list.scroll_to_item(this.lastIndex); })
-      .on_scroll_wheel((_e, cx) => this.scrolled(cx))
+      .on_size_change((_size, cx) => {
+        if (search) return measured(_size, null, cx);
+        if (this.pinned && !this.search) this.list.scroll_to_item(this.lastIndex);
+      })
+      .on_mouse_down("left", () => this.consoleFocus.focus())
+      .on_scroll_wheel((e, cx) => this.scrolled(cx, e?.delta?.y))
       .on_mouse_up("left", (_e, cx) => this.scrolled(cx))
       .children(elements);
   }
@@ -1973,7 +2395,7 @@ export default class AgentConsole extends View {
     const z = zoom();
     const root = v_flex().size_full().bg(t.canvas).rounded(8).overflow_hidden().relative().font_weight(font().weight)
       .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })
-      .on_drop((e, cx) => { if (this.sourceReady()) this.dropped(e.paths, cx); });
+      .on_drop((e, cx) => { if (!this.search && this.sourceReady()) this.dropped(e.paths, cx); });
     if (!this.addr) return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child(this.where.terminal ? "This agent's terminal has closed" : `No local Claude Code agent in this tab`));
     // A tab switch can render before the next controller tick. Never flash the
     // preceding terminal's transcript or its draft in the destination tab.
@@ -1986,8 +2408,11 @@ export default class AgentConsole extends View {
         .child(div().flex_1().min_w(0).child(this.sourceIssue ?? "Checking session…"))
         .child(div().id("source-terminal").cursor_pointer().text_color(t.accent).on_click(() => this.toTerminal()).child("Terminal")));
     }
+    if (onScreen) this.bindConsoleFind(root);
     this.z = z;
     const list = hasRows ? this.renderLedger(t, w, inset, onScreen, cx) : null;
+    if (this.search) return root.child(list ?? this.empty(t)).child(this.searchBar(t, w, inset))
+      .when(Boolean(this.preview), r => r.child(this.previewLayer(t)));
     const blocked = this.held() && this.dialog;
     const tail = blocked
       ? (this.askPending ? null : this.dialogKind === "plan" ? planCard(this, t, w) : this.dialogKind === "permission" ? approval(this, t, w) : otherDialog(this, t, w))

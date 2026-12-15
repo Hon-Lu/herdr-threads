@@ -1,0 +1,559 @@
+// Run the same search and navigation code as the native pane, without a terminal.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { findEntries, revealEntry } from "../threads/mods/agent-console/search.js";
+import { ledger, pageOf } from "../threads/mods/agent-console/ledger.js";
+import { askAnswers, askQuestions, buildTimeline } from "../threads/mods/agent-console/providers/claude/parse.js";
+import { bindings, keyContext, wantedKeys } from "../threads/mods/agent-console/keys.js";
+
+const user = (uuid, content) => ({ type: "user", uuid, message: { role: "user", content } });
+const source = readFileSync(new URL("../threads/mods/agent-console/main.js", import.meta.url), "utf8")
+  .replace(/^import .*$/gm, "").replace("export default class", "class");
+// Model the native handle's nearest-edge reveal, variable row heights and
+// wrapped file rows. Offsets are in layout px even on a scaled display.
+function element() {
+  const props = {};
+  return new Proxy({ props }, {
+    get: (target, op, api) => op === "props" ? props : (value, callback) => {
+      props[op] = op === "on_mouse_down" ? callback : value;
+      return api;
+    },
+  });
+}
+
+function scrollHandle(height = 400) {
+  let offset = 0, content = 0, target;
+  return {
+    calls: 0, offset: () => ({ y: offset }), content_size: () => ({ height: Math.max(content, height) }),
+    viewport_size: () => ({ height }), set(y) { offset = y; },
+    scroll_to_item(i) { this.calls++; target = i; },
+    layout(el) {
+      content = 0;
+      const bounds = el.props.children.map(({ props: p }) => {
+        const top = content + (p.mt ?? 0);
+        const bottom = top + (p.h ?? p.child?.r?.height ?? 68);
+        content = bottom + (p.mb ?? 0);
+        return { key: p.child?.key, top, bottom, resize: p.on_size_change, id: p.id };
+      });
+      if (target != null) {
+        const { top, bottom } = bounds[target];
+        offset = Math.min(top, Math.max(offset, bottom - height));
+        target = null;
+      }
+      offset = Math.max(0, Math.min(offset, content - height));
+      return bounds;
+    },
+  };
+}
+
+const host = {
+  View: class {}, Diagrams: class {}, appHome: () => "C:/demo", exec: () => assert.fail("unexpected exec"),
+  findEntries, revealEntry, ledger, wantedKeys, keyContext, pageOf,
+  div: element, v_flex: element, h_flex: element, idOf: key => key, TS: { meta: () => 12 },
+  draw: (_view, it) => it, prepareMotion() {}, presentPage: items => items,
+  withFileRows: items => items.flatMap(it => it.r.file ? [it, { key: "file|" + it.key, r: { height: 32 } }] : [it]),
+};
+const Console = new Function(...Object.keys(host), source + "\nreturn AgentConsole;")(...Object.values(host));
+
+function fixture(rows = []) {
+  const tasks = [], timers = [];
+  const cx = {
+    notify() {}, stop_propagation() {},
+    timer: { after: (delay, fn) => timers.push({ delay, fn }) },
+    spawn: fn => tasks.push(fn(cx)),
+  };
+  const focus = [];
+  const query = { value: () => query.text, set_value: text => { query.text = text; },
+    focus: () => focus.push("search"), set_selected_range: range => { query.selection = range; } };
+  const v = new Console();
+  v.reset(null);
+  const draft = { text: "中文 🌘", range: { start: 1, end: 4 } };
+  Object.assign(v, {
+    rows, sourceReady: () => true, sess: { id: "one", cwd: "C:/demo" },
+    input: { value: () => draft.text, selected_range: () => draft.range, focus: () => focus.push("draft") },
+    list: { offset: () => ({ y: 826 }) }, searchList: {}, searchInput: query,
+    pinned: false, firstKey: "user|u:here", pageAnchor: "user|u:here",
+    status: "working", stopTurn: () => assert.fail("must not interrupt the terminal"),
+  });
+  return {
+    v, cx, query, focus, draft,
+    search(text) { query.set_value(text); v.updateSearch(cx); },
+    keys(key) { return v.keyDown({ keystroke: key }, cx); },
+    tick() { for (const { fn } of timers.splice(0)) fn(cx); },
+    async settle() { while (tasks.length) await tasks.shift(); },
+  };
+}
+
+test("Search is case-insensitive, literal and restricted to readable entries", () => {
+  const text = "文件 [issue.*] 之後";
+  const entries = ledger([
+    { kind: "user", key: "u", text },
+    { kind: "reply", key: "r", parts: [{ md: "ISSUE.txt" }, { code: "[ISSUE.*]" }] },
+    { kind: "command", key: "cmd", name: "/model", args: "demo", output: { md: "Changed model" } },
+    { kind: "bash", key: "test", command: "pwd", output: { lines: ["workdir"] } },
+    { kind: "hc", key: "sub", text: "Analysis complete", raw: "secret" },
+    { kind: "pending", key: "pending", text: "secret" },
+    { kind: "turn", key: "thought", items: [{ kind: "thinking", text: "secret" }] },
+  ]);
+  const find = q => findEntries(entries, q).map(hit => hit.kind);
+  assert.deepEqual(find("[issue.*]"), ["user", "code"]);
+  assert.deepEqual(find("文件"), ["user"]);
+  assert.deepEqual(find("issue.txt"), ["md"]);
+  assert.deepEqual(find("changed MODEL"), ["command"]);
+  assert.deepEqual(find("workdir"), ["bash"]);
+  assert.deepEqual(find("Analysis"), ["hc"]);
+  assert.deepEqual(find("secret"), []);
+  assert.deepEqual(find("  "), []);
+  assert.deepEqual(find("["), ["user", "code"]);
+  assert.deepEqual(find("a+b?(c)"), []);
+  assert.deepEqual(find("x".repeat(81920)), []);
+});
+
+test("Question tools match displayed questions and answers, without searching private metadata", () => {
+  const tool = { id: "ask", kind: "ask", input: { questions: [{ question: "Location?" }] },
+    result: { answers: { "Location?": "Taipei" }, hidden: "secret" } };
+  const items = ledger([{ key: "turn", kind: "turn", items: [{ kind: "tool", tool }] }]);
+  const find = q => findEntries(items, q, { askQuestions, askAnswers });
+  assert.equal(find("location")[0].tool, "ask");
+  assert.equal(find("taipei")[0].match, "Taipei");
+  assert.equal(find("secret").length, 0);
+});
+
+test("Ctrl+F and Esc leave an in-progress draft alone and keep an IME in control", () => {
+  const f = fixture([{ key: "here", kind: "user", text: "草稿" }]);
+  const { v, cx } = f;
+  assert.ok(bindings().some(b => b.keystroke === "ctrl-f" && b.context === "AgentConsoleCtrlF > Input"));
+  assert.ok(keyContext(v.wantedKeys()).includes("AgentConsoleCtrlF"));
+  assert.equal(v.keyDown({ key: "ctrl-f", isComposing: true }, cx), false);
+  assert.equal(f.keys("ctrl-f"), true);
+  f.tick();
+  assert.deepEqual(f.focus, ["search"]);
+  assert.deepEqual([...v.wantedKeys()], ["up", "down", "escape", "ctrl-f"]);
+  f.search("草稿");
+  assert.equal(v.search.at, 0);
+  f.keys("ctrl-f");
+  assert.deepEqual(f.query.selection, { start: 0, end: 2 });
+  assert.equal(v.keyDown({ key: "escape", composing: true }, cx), false);
+  assert.ok(v.search);
+  v.submit(cx);
+  f.keys("escape");
+  f.tick();
+  assert.equal(v.search, null);
+  assert.equal(f.focus.at(-1), "draft");
+  assert.deepEqual(f.draft, { text: "中文 🌘", range: { start: 1, end: 4 } });
+});
+
+test("1,201 turns, folded matches and new output keep a separate reading position", () => {
+  const rows = [];
+  for (let i = 1; i <= 1201; ++i) {
+    rows.push({ kind: "user", text: "Question " + i, key: "u:" + i });
+    rows.push({ kind: "reply", text: i === 2 || i === 1201 ? "needle" : "Answer " + i, key: "r:" + i });
+  }
+  const f = fixture(rows), { v, cx } = f;
+  const original = v.list;
+  v.open.add("before");
+  v.folded.add("u:2");
+  v.pageAnchor = "user|u:775";
+  v.openSearch(cx);
+  f.search("needle");
+  assert.equal(v.search.hits.length, 2);
+  assert.equal(v.search.hits[v.search.at].n, 1201);
+  assert.equal(v.list, v.searchList);
+  f.keys("up");
+  assert.equal(v.search.hits[v.search.at].n, 2);
+  assert.equal(v.folded.has("u:2"), false);
+  const context = pageOf(ledger(rows, v), v.pageAnchor).rows;
+  assert.equal(context[3].md, "needle");
+  assert.equal(context[0].r.text, "Question 1");
+  assert.equal(context[4].r.text, "Question 3");
+  f.keys("up");
+  assert.equal(v.search.at, 1);
+  f.keys("down");
+  assert.equal(v.search.at, 0);
+  v.rows = [...rows, { kind: "reply", text: "needle", key: "new" }];
+  v.fresh++;
+  assert.equal(v.search.rows.length, 2402);
+  assert.equal(v.search.at, 0);
+  v.open.add("during");
+  v.closeSearch(cx);
+  assert.equal(v.list, original);
+  assert.equal(v.list.offset().y, 826);
+  assert.equal(v.pageAnchor, "user|u:775");
+  assert.deepEqual([...v.folded], ["u:2"]);
+  assert.deepEqual([...v.open], ["before"]);
+  assert.equal(v.fresh, 1);
+});
+
+test("A hidden tool on a later group page opens only for that match", () => {
+  const tools = Array.from({ length: 19 }, (_, index) => ({
+    name: "Bash", id: "op" + index, status: "ok", input: { command: "echo " + index },
+    output: { lines: [index === 15 ? "line containing DEMO" : "unrelated"] },
+  }));
+  const f = fixture([{ key: "u", kind: "user", text: "search" },
+    { key: "group", kind: "turn", items: [{ kind: "group", tools }] }]);
+  const { v, cx } = f;
+  v.quiet = true;
+  v.folded.add("u");
+  v.fileGroups.set("ops|op0", 0);
+  v.openSearch(cx);
+  f.search("demo");
+  assert.deepEqual([...v.open], ["op15", "ops|op0"]);
+  assert.equal(v.fileGroups.get("ops|op0"), 10);
+  assert.equal(v.folded.size, 0);
+  assert.equal(v.quiet, false);
+  assert.equal(v.search.hits[0].match, "DEMO");
+  f.search("echo 0");
+  assert.deepEqual([...v.open], ["op0", "ops|op0"]);
+  const position = v.pageAnchor;
+  f.search("not found");
+  assert.equal(v.search.hits.length, 0);
+  assert.equal(v.search.at, -1);
+  assert.equal(v.quiet, false);
+  assert.equal(v.pageAnchor, position);
+  assert.deepEqual([...v.open], ["op0", "ops|op0"]);
+  v.closeSearch(cx);
+  assert.equal(v.quiet, true);
+  assert.deepEqual([...v.folded], ["u"]);
+  assert.equal(v.fileGroups.get("ops|op0"), 0);
+  assert.equal(v.open.size, 0);
+});
+
+function historical(older, text = "match in current tail") {
+  const records = [user("now", text)];
+  const f = fixture(buildTimeline(records).rows);
+  f.v.log = { start: 2, end: 3, path: "fixture", records };
+  f.v.p = { buildTimeline, Log: class { async older() { return older(this); } } };
+  f.v.pinned = true;
+  f.v.pageAnchor = null;
+  f.v.firstKey = "user|u:now";
+  f.v.openSearch(f.cx);
+  return f;
+}
+
+test("History scans paginate a private log without moving the live transcript cursor", async () => {
+  const f = historical(log => {
+    log.records.unshift(user("old-" + log.start, "earlier match " + log.start));
+    log.start--;
+    return 1;
+  });
+  const { v, cx } = f;
+  f.search("match");
+  assert.equal(v.search.loading, true);
+  f.tick();
+  await f.settle();
+  assert.equal(v.search.loading, false);
+  assert.equal(v.search.hits.length, 3);
+  assert.equal(v.search.at, 2);
+  assert.equal(v.log.start, 2);
+  assert.equal(v.log.records.length, 1);
+  assert.equal(v.rows.length, 1);
+  assert.equal(ledger(v.rows, v)[0].n, 3, "the live rail keeps the number discovered by search");
+  assert.equal(ledger(v.search.rows, v)[0].n, 1);
+  f.search("earlier");
+  assert.equal(v.search.hits.length, 2);
+  v.fresh = 3;
+  v.closeSearch(cx);
+  assert.equal(v.pinned, false);
+  assert.equal(v.pageAnchor, "user|u:now");
+  assert.equal(v.fresh, 3);
+});
+
+test("Switching session or dismissing search invalidates a late older-page read", async () => {
+  for (const reset of [false, true]) {
+    let release;
+    const f = historical(log => new Promise(resolve => {
+      release = () => { log.start = 0; log.records.unshift(user("older", "match")); resolve(1); };
+    }));
+    f.search("match");
+    f.tick();
+    const old = f.v.search;
+    if (reset) f.v.reset(null);
+    else f.v.closeSearch(f.cx);
+    release();
+    await f.settle();
+    assert.equal(f.v.search, null);
+    assert.equal(old.hits.length, 1);
+    assert.equal(f.v.rows.length, reset ? 0 : 1);
+  }
+});
+
+test("An unreadable earlier segment shows partial results without a retry loop", async () => {
+  let calls = 0;
+  const f = historical(() => { calls++; return 0; });
+  f.search("match");
+  f.tick();
+  await f.settle();
+  assert.equal(f.v.search.error, "Earlier history unavailable");
+  assert.equal(f.v.search.hits.length, 1);
+  f.search("earlier");
+  f.tick();
+  await f.settle();
+  assert.equal(calls, 1);
+});
+
+test("Recovered history stays searchable if the following page fails", async () => {
+  const f = historical(log => {
+    if (log.start === 1) throw new Error("unavailable");
+    log.records.unshift(user("recovered", "earlier match"));
+    log.start--;
+    return 1;
+  });
+  f.search("match");
+  f.tick();
+  await f.settle();
+  assert.equal(f.v.search.error, "Earlier history unavailable");
+  assert.equal(f.v.search.hits.length, 2);
+  assert.equal(f.v.search.at, 1);
+  f.search("earlier");
+  assert.equal(f.v.search.hits.length, 1);
+  assert.equal(f.v.log.records.length, 1);
+});
+
+test("A new message during search does not move a scrolled page with no explicit anchor", () => {
+  const f = fixture([{ key: "u:here", kind: "user", text: "first" }]);
+  const { v } = f;
+  v.pageAnchor = null;
+  f.keys("ctrl-f");
+  f.search("first");
+  v.fresh = 1;
+  f.keys("escape");
+  assert.equal(v.pageAnchor, "user|u:here");
+  assert.equal(v.pinned, false);
+});
+
+test("A prose match uses the visible offset and excludes formatting syntax", () => {
+  const hits = findEntries([{ key: "x", kind: "md", md: "**結果** 請查看 `review.md`。" }], "請查看");
+  assert.equal(hits[0].offset, "結果 ".length);
+  assert.equal(hits[0].match, "請查看");
+});
+
+function scrolling(rows) {
+  const f = fixture(rows);
+  const { v, cx } = f;
+  const live = scrollHandle(), results = scrollHandle();
+  Object.assign(v, { W: 900, H: 500, z: 1.25, list: live, searchList: results, pageAnchor: "user|u:70", seek: null });
+  const render = () => v.list.layout(v.renderLedger({}, 860, 20, false, cx));
+  render();
+  live.set(710);
+  v.openSearch(cx);
+  render();
+  return { ...f, live, results, render };
+}
+
+const longRows = () => Array.from({ length: 206 }, (_, i) => ({
+  key: "u:" + i, kind: "user", text: i === 103 ? "needle" : "note " + i,
+  height: 44 + i % 11 * 7, file: true,
+}));
+
+test("Search retains context on both sides and never seeks again on ordinary renders", () => {
+  const f = scrolling(longRows());
+  const { v, results, render } = f;
+  assert.equal(results.offset().y, 680, "the live Earlier messages link occupied 30 px");
+  f.search("needle");
+  const rows = render();
+  const match = rows.find(it => it.key === "user|u:103");
+  assert.equal(match.top - results.offset().y, 140);
+  assert.ok(rows.some(it => it.key === "user|u:102"));
+  assert.ok(rows.some(it => it.key === "user|u:104"));
+  assert.ok(!rows.some(it => it.id === "older" || it.id === "newer"));
+  const count = results.calls;
+  results.set(902);
+  render();
+  assert.equal(results.calls, count);
+  assert.equal(results.offset().y, 902);
+  assert.equal(v.pageRows.length, 48);
+});
+
+test("Overlapping windows preserve screen position through repeated variable-height edge crossings", () => {
+  const f = scrolling(longRows());
+  const { v, cx, results, render } = f;
+  f.search("needle");
+  let rows = render();
+  for (const direction of [-1, 1, -1]) {
+    let windows = 0;
+    while (direction < 0 ? v.earlier : v.nextPage) {
+      assert.ok(++windows < 20, "each crossing advances into a new window");
+      const up = direction < 0;
+      results.set(up ? 58 : results.content_size().height - 467);
+      const edge = up ? v.firstKey : v.tail;
+      const position = () => rows.find(it => it.key === edge)[up ? "top" : "bottom"] - results.offset().y;
+      const before = position();
+      v.scrolled(cx, -direction);
+      v.scrolled(cx, -direction);
+      f.tick();
+      rows = render();
+      assert.equal(position(), before);
+      assert.equal(v.pageRows.length, 48);
+    }
+    assert.ok(windows > 2);
+    if (direction < 0) assert.equal(v.firstKey, "user|u:0");
+    else assert.equal(v.tail, "file|user|u:205");
+  }
+});
+
+test("Blank and missing queries scroll independently, even with a late wheel event on Escape", () => {
+  const f = scrolling(longRows());
+  const { v, results, render, cx, live } = f;
+  for (const query of ["", "missing"]) {
+    f.search(query);
+    render();
+    assert.equal(v.list, results);
+    const first = v.firstKey;
+    results.set(0);
+    v.scrolled(cx, 1);
+    f.tick();
+    render();
+    assert.notEqual(v.firstKey, first);
+  }
+  v.scrolled(cx, 1);
+  f.keys("escape");
+  f.tick();
+  const ordinary = render();
+  assert.equal(v.list, live);
+  assert.equal(live.offset().y, 710);
+  assert.equal(v.firstKey, "user|u:70");
+  assert.ok(ordinary.some(row => row.id === "older"));
+  assert.ok(ordinary.some(row => row.id === "newer"));
+});
+
+test("A long result settles once after measuring in scaled pixels; user scrolling cancels delayed adjustments", () => {
+  const items = longRows();
+  items[103].height = 1900;
+  const f = scrolling(items), { v, results, render, cx } = f;
+  f.search("needle");
+  v.search.hits[0].ratio = 0.8;
+  v.moveSearch(0, cx);
+  const match = render().find(it => it.key === "user|u:103");
+  match.resize({ height: items[103].height * v.z }, cx);
+  const row = render().find(it => it.key === "user|u:103");
+  assert.equal(row.top + 0.8 * items[103].height - results.offset().y, 140);
+  v.moveSearch(0, cx);
+  const pending = render().find(it => it.key === "user|u:103");
+  const calls = results.calls;
+  pending.resize({ height: 4000 }, cx);
+  assert.ok(v.seek?.corrected);
+  v.scrolled(cx);
+  f.tick();
+  render();
+  assert.equal(results.calls, calls);
+});
+
+test("The exact occurrence survives prepending older matches in the same search", async () => {
+  const f = historical(log => {
+    log.records.unshift(user("old-" + log.start, "match before"));
+    log.start--;
+    return 1;
+  }, "match one, MATCH two, match three");
+  f.search("match");
+  f.keys("up");
+  const { v } = f;
+  const before = v.search.hits[v.search.at];
+  assert.equal(before.occurrence, 1);
+  assert.equal(before.offset, 11);
+  v.seek = null;
+  f.tick();
+  await f.settle();
+  const after = v.search.hits[v.search.at];
+  assert.equal(v.search.at, 3);
+  assert.equal(after.key, before.key);
+  assert.equal(after.occurrence, 1);
+  assert.equal(after.match, "MATCH");
+  assert.equal(v.seek, null);
+});
+
+test("Scrolling up before entering a query loads one earlier range at a time into the private log", async () => {
+  let calls = 0;
+  const f = historical(log => {
+    ++calls;
+    log.records.unshift(...Array.from({ length: 60 }, (_, i) => user(log.start + "-" + i, "older " + i)));
+    log.start--;
+    return 60;
+  });
+  const { v, cx } = f;
+  v.W = 900; v.H = 500;
+  v.list = v.searchList = scrollHandle();
+  const render = () => v.list.layout(v.renderLedger({}, 860, 20, false, cx));
+  render();
+  v.scrolled(cx, 1);
+  f.tick();
+  await f.settle();
+  render();
+  assert.equal(calls, 1);
+  assert.equal(v.search.history.start, 1);
+  assert.equal(v.pageRows.length, 48);
+  assert.equal(v.pageRows.findLast(it => it.kind === "user").key, "user|u:now");
+  assert.equal(v.log.start, 2);
+  assert.equal(v.log.records.length, 1);
+  f.search("older");
+  f.tick();
+  await f.settle();
+  assert.equal(calls, 2);
+  assert.equal(v.search.hits.length, 120);
+  assert.equal(v.log.start, 2);
+});
+
+test("A width change repositions the active match until the user scrolls manually", () => {
+  const f = scrolling(longRows());
+  const { v, results, render, cx } = f;
+  f.search("needle");
+  render();
+  const count = results.calls;
+  const resize = width => results.layout(v.renderLedger({}, width, 10, false, cx));
+  const smaller = resize(360);
+  const hit = smaller.find(it => it.key === "user|u:103");
+  assert.equal(results.calls, count + 1);
+  assert.equal(hit.top - results.offset().y, 140);
+  results.set(900);
+  v.scrolled(cx, 1);
+  f.tick();
+  resize(810);
+  assert.equal(results.calls, count + 1);
+  assert.equal(results.offset().y, 900);
+});
+
+test("Find follows focus in the transcript and is never a global or terminal binding", () => {
+  const f = fixture([{ key: "here", kind: "user", text: "草稿" }]);
+  const { v, cx } = f;
+  const find = bindings().filter(b => b.keystroke === "ctrl-f");
+  assert.deepEqual(find.map(b => b.context).sort(), ["AgentConsoleCtrlF > Input", "AgentConsoleView"]);
+  assert.equal(bindings().some(b => b.keystroke === "ctrl-shift-f"), false);
+  let focused, context, raw, action;
+  v.consoleFocus = { focus() { focused = this; } };
+  const root = {
+    track_focus(handle) { this.handle = handle; return this; },
+    key_context(name) { context = name; return this; },
+    on_action(name, cb) { action = {name,cb}; return this; },
+    on_key_down(cb) { raw = cb; return this; },
+  };
+  v.bindConsoleFind(root);
+  assert.equal(context, "AgentConsoleView");
+  assert.equal(root.handle, v.consoleFocus);
+  const binding = find.find(b => b.context === context);
+  assert.equal(action.name, binding.action);
+  v.list = scrollHandle();
+  const log = v.renderLedger({}, 800, 16, false, cx);
+  log.props.on_mouse_down();
+  assert.equal(focused, root.handle);
+  raw({keystroke:"escape"}, cx);
+  raw({keystroke:"ctrl-shift-f"}, cx);
+  raw({key:"f",modifiers:{control:true,shift:true}}, cx);
+  raw({keystroke:"ctrl-f",composing:true}, cx);
+  assert.ok(!v.search);
+  action.cb({}, cx);
+  f.tick();
+  assert.ok(v.search);
+  f.search("草稿");
+  raw({keystroke:"ctrl-f"}, cx);
+  assert.deepEqual(f.query.selection, {start:0,end:2});
+  raw({keystroke:"escape"}, cx);
+  assert.equal(v.search, null);
+  raw({keystroke:"ctrl-f"}, cx);
+  assert.ok(v.search);
+  v.closeSearch(cx);
+  v.preview = {};
+  assert.equal(v.bindConsoleFind(null), null);
+  v.preview = null;
+  v.menu = {kind:"reading"};
+  assert.equal(v.bindConsoleFind(null), null);
+});

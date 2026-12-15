@@ -71,7 +71,12 @@ export async function findSession(pid, known = null, cwd = null) {
   };
   if (cwd && normalize(cwd) !== normalize(s.cwd)) return null;
   const id = s.sessionId, dir = root + "/projects/" + projectSlug(s.cwd);
-  const names = await readdir(dir).catch((error) => error?.code === "ENOENT" ? [] : null);
+  // The first prompt may predate the project folder. Native Herdr can return
+  // just the OS error (including a localized message), without Node's code.
+  const names = await readdir(dir).catch((error) => {
+    const missing = error?.code === "ENOENT" || (!error?.code && /\(os error (?:2|3)\)$/.test(error?.message ?? ""));
+    return missing ? [] : null;
+  });
   if (!Array.isArray(names)) return null;
   const path = names.includes(id + ".jsonl") ? dir + "/" + id + ".jsonl" : null;
   // A new Claude prompt can precede its first log. A known transcript disappearing

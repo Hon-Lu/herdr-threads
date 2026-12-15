@@ -379,6 +379,7 @@ function statusLine(view, t, w, ready) {
       .child(icon(modeIcon, 14, modeColor)).when(!compact && mode !== "default", (h) => h.child(div().text_color(modeColor).child(modeLabel))),
       ready && view.menu?.kind === "mode" ? modeMenu(view, t) : null, true))
     .child(withCard("ctx", usageButton, view.usageOpen ? usageCard(view, t, w, usage) : null, true))
+    .child(button("search", "Search this conversation (Ctrl+F)", cx => view.openSearch(cx), ready).child(icon("search", 14)))
     .child(button("quiet", view.quiet ? "Show tools" : "Hide tools", (cx) => view.toggleQuiet(cx))
       .when(view.quiet, (h) => h.bg(t.selected)).child(icon(view.quiet ? "eye-off" : "eye", 14, view.quiet ? t.accent : t.muted)))
     .child(withCard("reading", button("reading", "Reading settings", cx => openReading(view, cx))
@@ -387,13 +388,12 @@ function statusLine(view, t, w, ready) {
   const actions = h_flex().flex_none().gap(4).items_center()
     .when(selection, (h) => h.child(button("quote-selection", "Quote selection", (cx) => view.quoteSelection(cx))
       .bg("#a8c8ff").text_color("#141722").hover((s) => s.bg("#bdd5ff").text_color("#141722")).active((s) => s.bg("#93b9ff"))
-      .child(narrow ? "Quote" : "Quote selection")))
-    .when(!selection && w >= fs(880), (h) => h.child(div().pl(8).text_size(TS.tiny()).text_color(t.muted).child("Shift+Enter for a new line")));
+      .child(narrow ? "Quote" : "Quote selection")));
   const row = h_flex().w_full().min_h(24).px(5).gap(6).items_center();
   return narrow
     ? v_flex().w_full().pt(4).child(row.child(identity))
-      .child(h_flex().w_full().items_center().flex_wrap().justify_between().child(controls).child(actions))
-    : row.pt(6).child(identity).child(controls).child(actions);
+      .child(h_flex().w_full().items_center().flex_wrap().justify_between().child(controls).when(selection, h => h.child(actions)))
+    : row.pt(6).child(identity).child(controls).when(selection, h => h.child(actions));
 }
 
 // Keep motion out of the layout measurements. Start new controls together
@@ -622,7 +622,8 @@ export function queued(view, t, w, q = view.queue()) {
     .child(h_flex().w_full().gap(6).h(22).text_size(TS.meta()).text_color(t.muted)
       .child(icon("clock", 13, t.working)).child(div().font_weight(600).child("Queued · " + q.length))
       .child(div().flex_1().min_w(0).truncate().child(view.editing ? "Paused while editing"
-        : view.held() ? "Waiting for your answer" : view.queueFailed(q[0]) ? "Not sent · Edit to retry" : "After this turn"))
+        : view.held() ? "Waiting for your answer" : view.queueFailed(q[0]) ? "Not sent · Edit to retry"
+          : view.status !== "working" && view.awaitingReceipt() ? "Waiting for confirmation" : "After this turn"))
       .when(q.length > 2, h => h.child(action("queue-all", all ? "Show fewer" : "Show all", all ? "chevron-up" : "chevron-down", cx => {
         if (all) view.open.delete("queue:all"); else view.open.add("queue:all");
         cx.notify();
