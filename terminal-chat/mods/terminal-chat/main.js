@@ -643,6 +643,7 @@ export default class Chat extends View {
 
   /** Each change: the menus follow the text; a / at the start moves to the one-row line. */
   typed(cx) {
+    if (!this.slash) this.pastedImagePath(cx);
     const v = this.slash ? this.single.value() : this.input.value();
     // Emptied by a key (nothing is being composed then): the box says what fits now.
     if (!this.slash && v === "") this.switchInput(this.placeholderNow(), cx);
@@ -1211,6 +1212,24 @@ export default class Chat extends View {
       if (r?.stdout.trim() === "ok") this.addImage(file, cx); else this.note = "No picture on the clipboard";
       cx.notify();
     });
+  }
+
+  /** A picture file on the clipboard on the clipboard (Finder, Raycast) pastes as its path: that path becomes a picture chip. */
+  pastedImagePath(cx) {
+    const before = this.lastValue ?? "", now = this.input.value();
+    this.lastValue = now;
+    let head = 0;
+    while (head < before.length && before[head] === now[head]) head++;
+    let tail = 0;
+    while (tail < before.length - head && before[before.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+    const chunk = now.slice(head, now.length - tail);
+    let path = chunk.trim().replace(/^(['"])(.*)\1$/, "$2");
+    if (path.startsWith("file://")) path = decodeURIComponent(path.slice(7));
+    path = path.replace(/\\ /g, " ");
+    if (!path.startsWith("/") || path.includes("\n") || !IMAGE_EXT.test(path)) return;
+    this.input.set_selected_range({ start: head, end: now.length - tail });
+    this.addImage(path, cx);
+    this.lastValue = this.input.value();
   }
 
   /** macOS: osascript writes the clipboard as a PNG; it fails when the clipboard holds no picture. */
