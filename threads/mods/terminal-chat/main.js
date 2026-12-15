@@ -608,7 +608,11 @@ export default class Chat extends View {
   /** A picture put where the cursor is, as a token (pasted, dropped or picked). */
   addImage(path, cx) {
     if (this.slash) this.leaveSlash(cx, "");
-    this.input.replace_with_token({ id: `img-${++this.tokenN}`, text: String(path), label: `Image ${this.images.length + 1}` });
+    const id = `img-${++this.tokenN}`;
+    this.input.replace_with_token({ id, text: String(path), label: `Image ${this.images.length + 1}` });
+    // The cursor goes after the chip: an Enter at the chip's start breaks it into its path as text.
+    const end = (this.input.content().tokens ?? []).find((s) => s.token.id === id)?.range.end;
+    if (end != null) this.input.set_selected_range({ start: end, end });
     this.lastValue = this.input.value();
     this.syncImages();
   }
@@ -1215,7 +1219,7 @@ export default class Chat extends View {
     });
   }
 
-  /** A picture file on the clipboard on the clipboard (Finder, Raycast) pastes as its path: that path becomes a picture chip. */
+  /** A picture file on the clipboard (Finder, Raycast) pastes as its path: that path becomes a picture chip. */
   pastedImagePath(cx) {
     const before = this.lastValue ?? "", now = this.input.value();
     this.lastValue = now;
