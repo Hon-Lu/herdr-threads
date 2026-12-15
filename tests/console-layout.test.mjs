@@ -2,19 +2,20 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { LOOK } from "../threads/mods/agent-console/look.js";
 
 const source = (p) => readFileSync(new URL("../threads/" + p, import.meta.url), "utf8");
 const actions = source("shared/actions.js").replace(/^import .*$/gm, "").replace(/^export /gm, "");
 const layout = () => JSON.parse(source("layouts/threads.json"));
 const agent = (address, tab, focused = false) => ({ address, tab, focused, app: "claude-code", pane: "pane-" + address });
 function fixture() {
-  const state = {}, options = {}, tree = layout(), calls = [];
+  const state = {}, tree = layout(), calls = [];
   const space = { active: true, tabs: [{ id: "a", active: true }, { id: "b", active: false }] };
   const agents = [agent("t1", "a"), agent("t2", "a", true), agent("t3", "b")];
   const panes = agents.map((a) => ({ terminal: a.address, pane: a.pane, tab: a.tab }));
   const terminals = agents.map((a) => ({ address: a.address, state: "live" }));
   const host = {
-    layout: () => tree, layoutOptions: () => options, spaces: () => [space],
+    layout: () => tree, spaces: () => [space],
     agents: () => agents, panes: () => panes, terminals: () => terminals,
     shared: (k) => state[k], setShared: (k, v) => { state[k] = v; },
     run: (name, args) => {
@@ -23,30 +24,30 @@ function fixture() {
       if (name === "tab.select") for (const t of space.tabs) t.active = t.id === args.id;
     },
   };
-  const api = new Function(...Object.keys(host), actions + "\nreturn { find, toggleChat, showChat, showTerminal, chatOf, chatView, guardChat, jumpTo };")(...Object.values(host));
+  const api = new Function(...Object.keys(host), actions + "\nreturn { find, toggleChat, showChat, showTerminal, chatOf, isChatAgent, guardChat, jumpTo };")(...Object.values(host));
   const view = api.find(tree, "view");
-  return { ...api, view, calls, state, options, agents, terminals, panes, select: (id) => host.run("tab.select", { id }) };
+  return { ...api, view, calls, state, agents, terminals, panes, select: (id) => host.run("tab.select", { id }) };
 }
 
-test("Threads exposes Agent Console without the retired view or classic appearance preferences", () => {
+test("Threads has a terminal and Agent Console plus the opt-in usage relay", () => {
   const { view } = fixture();
   const { options } = layout();
   assert.equal(Object.hasOwn(options, "conversation_view"), false);
   assert.equal(Object.hasOwn(options, "chat_appearance"), false);
+  assert.equal(options.usage_limits.kind, "switch");
+  assert.equal(options.usage_limits.label, "Usage limits in Agent Console");
   assert.equal(options.usage_limits.default, false);
-  for (const [id, mod] of [["console", "agent-console"], ["chat", "terminal-chat"]]) {
-    const node = view.children.find((c) => c.id === id);
-    assert.equal(node.content.mod, mod);
-    assert.deepEqual(node.content.props, { follow: "threads.chat", stack: "view", child: id, back: "main" });
-  }
+  assert.deepEqual(view.children.map(c => c.id), ["main", "console"]);
+  assert.equal(view.active, "main");
+  assert.equal(view.children[0].content.tab, "active");
+  assert.deepEqual(view.children[1].content, {
+    mod: "agent-console", props: { follow: "threads.chat", stack: "view", child: "console", back: "main" },
+  });
   assert.equal(JSON.parse(source("keys.json"))["layout:threads"]["ctrl-shift-k"], "threads-header.chat");
 });
 
-test("the header and shortcut ignore saved classic preferences and return to the same pane", () => {
+test("the shortcut opens Agent Console for the focused Claude and returns to the same pane", () => {
   const w = fixture();
-  w.options.conversation_view = "terminal-chat";
-  w.options.chat_appearance = "terminal";
-  assert.equal(w.chatView(), "console");
   w.toggleChat();
   assert.equal(w.view.active, "console");
   assert.equal(w.chatOf("a"), "t2");
@@ -59,10 +60,8 @@ test("the header and shortcut ignore saved classic preferences and return to the
   assert.equal(w.chatOf("a"), null);
 });
 
-test("a restored classic stack migrates to Console without changing the selected Claude", () => {
+test("restoring a saved tab opens Console once without changing the selected Claude", () => {
   const w = fixture();
-  w.view.active = "chat";
-  w.options.conversation_view = "terminal-chat";
   w.state["threads.chat"] = { a: "t1", b: "t3" };
   w.guardChat();
   w.guardChat();
@@ -133,18 +132,57 @@ test("a tab restored before terminal discovery waits, but a closed or moved term
   assert.deepEqual(w.state["threads.chat"], { b: "t3" });
 });
 
-test("a layout from before Console still uses Chat", () => {
-  const w = fixture();
-  w.view.children = w.view.children.filter((x) => x.id !== "console");
-  w.options.conversation_view = "agent-console";
-  assert.equal(w.chatView(), "chat");
-  w.toggleChat();
-  w.guardChat();
-  assert.equal(w.view.active, "chat");
+test("the header switch and agent picker stay on this tab and use Console's switch dimensions", () => {
+  const w = fixture(), elements = new Map(), overlays = [];
+  const th = { id: "a", agents: w.agents.filter(a => a.tab === "a") };
+  let current = th;
+  const element = () => {
+    const props = {};
+    return new Proxy(props, { get: (target, key, api) => (...args) => {
+      if (key === "when") { if (args[0]) args[1](api); }
+      else {
+        target[key] = args[0];
+        if (key === "id") elements.set(args[0], target);
+      }
+      return api;
+    } });
+  };
+  const host = {
+    LOOK, View: class {}, div: element, h_flex: element, svg: element, ICON: name => name,
+    icon: element, programIcon: element, agentTitle: a => a.address,
+    threads: () => [th], currentThread: () => current, theme: () => ({}), props: () => overlays.at(-1)?.props,
+    openOverlay: p => overlays.push(p), closeOverlay: () => overlays.pop(),
+    chatOf: w.chatOf, isChatAgent: w.isChatAgent, showChat: w.showChat, showTerminal: w.showTerminal,
+  };
+  const code = source("mods/threads-header/main.js").replace(/^import .*$/gm, "").replace("export default class", "class");
+  const Header = new Function(...Object.keys(host), code + "\nreturn Header;")(...Object.values(host));
+  const header = new Header();
+  header.consoleSwitch({}, th);
+  const button = elements.get("chat-on");
+  assert.equal(button.tooltip, "Agent Console (Ctrl+Shift+K)");
+  assert.equal(button.w, LOOK.size.cellW);
+  assert.equal(button.h, LOOK.size.cellH);
+  button.on_click();
+  assert.equal(w.view.active, "console");
   assert.equal(w.chatOf("a"), "t2");
-  w.toggleChat();
+  header.consoleSwitch({}, th);
+  elements.get("chat-pick").on_click();
+  assert.equal(overlays[0].props.tab, "a");
+  header.picker();
+  assert.equal(elements.has("pick-t3"), false);
+  elements.get("pick-t1").on_click();
+  assert.equal(w.chatOf("a"), "t1");
+  assert.equal(w.chatOf("b"), null);
+  elements.get("chat-off").on_click();
   assert.equal(w.view.active, "main");
-  assert.deepEqual(w.calls.at(-1), ["pane.focus", { pane: "pane-t2" }]);
+  assert.deepEqual(w.calls.at(-1), ["pane.focus", { pane: "pane-t1" }]);
+  // A delayed picker click must not retarget a different tab after switching.
+  w.select("b");
+  current = { id: "b" };
+  elements.get("pick-t2").on_click();
+  assert.equal(w.view.active, "main");
+  assert.equal(w.chatOf("a"), null);
+  assert.equal(w.chatOf("b"), null);
 });
 
 test("a kept CLI whose foreground is now a shell releases its choice for the next agent", () => {
@@ -172,18 +210,15 @@ test("a focused local program without an OSC app is eligible, a remote or Codex 
   assert.equal(w.chatOf("a"), null);
 });
 
-test("stale preferences never open a conversation or transfer queued messages between views", () => {
+test("switching views leaves the Agent Console queue untouched", () => {
   const w = fixture();
   w.state["agent-console.queue"] = { t2: ["console"] };
-  w.state["terminal-chat.queue"] = { t2: ["chat"] };
   const before = structuredClone(w.state);
-  w.options.conversation_view = "terminal-chat";
   w.guardChat();
   assert.equal(w.view.active, "main");
   assert.deepEqual(w.state, before);
   w.toggleChat();
   assert.equal(w.view.active, "console");
-  w.options.conversation_view = "agent-console";
   w.guardChat();
   w.toggleChat();
   assert.deepEqual(w.state, { ...before, "threads.chat": {} });

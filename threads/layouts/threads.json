@@ -12,7 +12,7 @@
   "options": {
     "usage_limits": {
       "kind": "switch",
-      "label": "Usage limits in chat",
+      "label": "Usage limits in Agent Console",
       "description": "Shows Claude's available 5-hour and 7-day limits in Agent Console. Claude Code's statusLine setting runs a usage relay before your own status line. Turning this off restores the previous setting.",
       "default": false
     }
@@ -69,8 +69,7 @@
                     }
                   }
                 },
-                { "id": "console", "type": "block", "padding": [6, 8], "content": { "mod": "agent-console", "props": { "follow": "threads.chat", "stack": "view", "child": "console", "back": "main" } } },
-                { "id": "chat", "type": "block", "padding": [6, 8], "content": { "mod": "terminal-chat", "props": { "follow": "threads.chat", "stack": "view", "child": "chat", "back": "main" } } }
+                { "id": "console", "type": "block", "padding": [6, 8], "content": { "mod": "agent-console", "props": { "follow": "threads.chat", "stack": "view", "child": "console", "back": "main" } } }
               ]
             },
             {

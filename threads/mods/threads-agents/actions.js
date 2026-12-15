@@ -191,7 +191,7 @@ export const filesExpanded = () => Boolean(shared("threads.files.expanded"));
 /** Changes a copy of the layout and shows it: `edit(main, panel, body)`. */
 function relayout(edit) {
   const next = JSON.parse(JSON.stringify(layout()));
-  // The tab's area: the "view" stack (terminals or chat), or "main" in a layout from before it.
+  // The tab's area is the "view" stack (terminals or Agent Console), or "main" in an older layout.
   const main = find(next, "view") ?? find(next, "main"), panel = find(next, "panel"), body = find(next, "panel-body");
   if (!main || !panel) return;
   edit(main, panel, body);
@@ -305,10 +305,6 @@ export const chatOf = (tab) => (tab ? (shared(CHAT) ?? {})[tab] ?? null : null);
 export const isChatAgent = (a) => Boolean(a?.address && !a.address.includes("/") &&
   (a.app ? a.app === "claude-code" : a.program?.key === "claude"));
 
-// Ignore saved view preferences. Only older layouts without Console need the Chat fallback.
-export const chatView = (v = find(layout(), "view")) =>
-  v?.children?.some((c) => c.id === "console") ? "console" : "chat";
-
 function selectView(child, v = find(layout(), "view")) {
   if (!v) return;
   if (v.active === child) { viewAsked.child = null; return; }
@@ -323,7 +319,7 @@ export function showChat(address, tab = activeTab()) {
   if (!tab || !address || !agents().some((a) => a.tab === tab && a.address === address && isChatAgent(a))) return;
   if (filesExpanded()) collapseFiles();
   if (chatOf(tab) !== address) setShared(CHAT, { ...(shared(CHAT) ?? {}), [tab]: address });
-  selectView(chatView());
+  selectView("console");
 }
 
 /** Back to the tab's terminals, focusing its agent unless jumpTo already focused another pane. */
@@ -352,7 +348,7 @@ export function followChat(tab, address) {
   else showTerminal(tab, false);
 }
 
-/** From threads-header every 300 ms. Restore the tab's target in the available view.
+/** From threads-header every 300 ms. Restore the tab's Agent Console target.
  *  During startup wait for discovery before reading from a saved address. */
 export function guardChat() {
   const v = find(layout(), "view");
@@ -372,5 +368,5 @@ export function guardChat() {
       want = null;
     } else if (!k || !a) want = null;
   }
-  selectView(want ? chatView(v) : "main", v);
+  selectView(want ? "console" : "main", v);
 }

@@ -1,5 +1,5 @@
 // Chat mode: the composer's pictures as marks in a message's text. No imports, so
-// `node tests/chat.test.mjs` can load it.
+// `node tests/console-provider.test.mjs` can load it.
 
 // Pictures in the composer are tokens in its text, where they were pasted (the token's text is the
 // picture's path, its label "Image k"). Everywhere else a message is { text, images }, its text

@@ -1,5 +1,5 @@
 // Chat mode's text: how Markdown is prepared for Herdr's TextView and how big the text is.
-// No imports, so `node tests/chat.test.mjs` can load it. `mdChunks` is adapted from
+// No imports, so `node tests/console-provider.test.mjs` can load it. `mdChunks` is adapted from
 // ChmaraX/herdr-chat (MIT, herdr-app/mods/chat/rich.js).
 
 /**

@@ -471,7 +471,7 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   icon is `bot-message-square` for Agent Console. The second is `terminal`.
   The 15 px icons use `foreground` for the selection and `dim` otherwise. A rounded `raised`
   block springs under the selection (`left`, response 240, damping 0.86). The tooltips name
-  the views and show Ctrl+Shift+K. The switch uses `terminal-chat/look.js`, copied into
+  the views and show Ctrl+Shift+K. The switch uses `agent-console/look.js`, copied into
   `threads-header` by `install.ps1`.
 - **Target.** Ctrl+Shift+K (`threads-header.chat`) or the switch opens the conversation
   for the focused Claude agent, falling back to the first local Claude agent. With several,
@@ -480,14 +480,14 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   A jump to another Claude agent follows it. A jump to a shell or another program shows
   the chosen pane and leaves focus there.
 - **Persistence.** Shared `threads.chat` maps each tab in conversation mode to a terminal
-  address. Tabs keep their choice across restarts. The `view` stack
-  has three children, `main` for the tab's panes, `console` for `agent-console` and `chat` for
-  `terminal-chat`. Keep the latter for the optional usage relay. Both blocks have [6, 8] padding and props
-  `{follow: "threads.chat", stack: "view", child: "<child id>", back: "main"}`.
-  Only the active, visible child follows the selected terminal. The header runs
+  address. Tabs keep their choice across restarts. The `view` stack has two children,
+  `main` for the tab's panes and `console` for `agent-console`. The Console block has
+  [6, 8] padding and props
+  `{follow: "threads.chat", stack: "view", child: "console", back: "main"}`.
+  Only the visible Console follows the selected terminal. The header runs
   `guardChat` from `actions.js` every 300 ms to apply the active tab's choice and return to
   `main` when its agent ends. F11 hides the whole stack while Files is expanded.
-  The details card floats over all three views.
+  The details card floats over both views.
 
 ### Agent Console
 
@@ -539,349 +539,44 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   Refresh the chip and the open card together from a new status or successful command
   receipt. Ignore older screen data while the terminal catches up. A bare `/model` typed by the user still opens
   the native picker in the terminal.
-  Estimate context from the log and screen. Agent Console leaves Claude's settings and
-  status line alone. Read the optional Terminal Chat relay for this session only. Show
-  the 5-hour limit beside context, falling back to the 7-day limit if supplied alone.
-  Show available reset times in the card. Missing or expired values never count as zero.
+- **Context and usage.** Estimate context from the log and screen. Use the optional
+  `usage_limits` switch in Settings > Look, or the usage card in a standalone pane.
+  Agent Console owns the provider's relay. Apply changes even when the terminal is
+  visible. Skip writes during mod checks. A fresh install leaves collection off.
+  Show a 5-hour chip next to context, falling back to 7-day usage if supplied alone.
+  Missing or expired limits never count as zero. Show reset times, waiting states,
+  errors and a retry action in the card.
 - **Standalone.** The same `agent-console` mod works in any layout. **Open Agent Console**
   in the command palette targets a local Claude Code agent in the shown tab. With several
   agents, pick one. The console opens in a pane to its right with props `{terminal}`.
   Closing the pane leaves the original terminal running.
 
-### Chat mode
+#### Agent Console delivery and storage
 
-**Terminal Chat** keeps T3 Code's folding work cards and a centred reading column. Its
-`timeline.js` draws the rows and `composer.js` draws the input and controls. The following
-details apply to `terminal-chat`.
-
-- **Appearance.** Terminal Chat uses its own typography in Threads. Other layouts can
-  still provide `chat_appearance` to follow the terminal's font, size and weight.
-- **Text** starts at 14 px with a 1.6 line height and 14 px between paragraphs. Each native
-  TextView uses one family. English uses Segoe UI at weight 400. Chinese and mixed blocks
-  use Noto Sans TC at 400, leaving bold emphasis to the native Markdown renderer.
-  Missing fonts fall back to available local families. Code blocks
-  use 12 px Consolas. Tool output keeps JetBrains Mono. In Threads dark the chat uses `#f3f3f3`
-  message text on `#181818` and `#2f2f2f` bubbles. Other themes retain their own colours.
-  Controls scale up to a 16 px base. A change in reading style invalidates row measurements.
-  Inline code is TextView's own (design spec v1, option 1): its rounded background
-  and room, nothing painted over it or put inside. That background is the theme's `hover`, which
-  is why `hover` is 8% white (the owner's pick: a soft grey pill on canvas, cards and menus alike; every hover and the
-  few rows marked with it are that bright too). Its size is always 0.8 of the text, its colour
-  the text's (TextView's, not settable).
-  Design spec v1 (`look.js`): corners xs 4 (a small tag), sm 8 (a chip, button, menu or list
-  row), md 12 (a card, menu, code block, the permission / question / plan card), lg 16 (the box,
-  a message bubble), full (a round button, a pill, the switch); text body (the setting), ui ×0.93
-  (chips, menus, card rows, buttons), meta ×0.86 (times, notes, hints), tiny ×0.8 (small tags,
-  a menu's group titles), `timeline.js` `TS`; borders 9% white (`line`) or 16% (`lineStrong`, a
-  menu, a popped card, a permission or plan card); colours the theme's first (`working` for
-  "needs you" and 70%, `blocked` for 90%, `accent`). Pictures shown large keep their own dark
-  toolbar colours (they sit on a picture, not the theme). A reply is drawn one TextView per
-  paragraph, list, table or heading (`mdChunks`, from ChmaraX/herdr-chat), 14 px apart by default, 20 above a
-  heading and 6 under it (TextView's own gap is under half a line). TeX math (`$…$`, `$$…$$` on
-  one line) shows as inline code, its source (`mathCode`: TextView draws no math, and `_` inside
-  would turn italic); a `$$` block on lines of its own is TextView's code block; "$5 and $10"
-  stays text. Task lists, strikethrough, footnotes, nested lists and lists or code in a quote are
-  TextView's own (a footnote mark as an italic [1], a nested numbered list as A. B.).
-
-- **The mod, on its own** (`terminal-chat`, in any layout; Threads uses the same folder): a copy's
-  props say where it is. `{terminal}`: a pane beside that terminal, shown while its tab shows.
-  `{follow, stack, child, back}`: a layout block showing the terminal a shared map (`{tab:
-  address}`) names for the shown tab, shown while the stack's active child is `child`; its
-  terminal button drops the tab's entry and selects `back`. Neither (the palette's **Chat with
-  agent**, `mod.open`, a 280 x 220 overlay): the shown tab's agents a provider owns, the focused
-  first; one opens at once as a pane split right of its terminal (`pane.split {pane, mod, props:
-  {terminal}}`; an unnamed chat pane is renamed Chat), more list as 30 px rows (program icon, title, status dot) to pick, none says
-  "No agent in this tab to chat with". The UI says the provider's name ("Message Claude",
-  "Claude has exited in this terminal"); its own names are neutral: data in `data/terminal-chat`,
-  shared `terminal-chat.queue`, key actions `terminal-chat-up`…, flags `TerminalChatUp`.
-- **Providers** (`providers/index.js` lists them; `providerOf(agent, terminal)` picks the one
-  that `owns` it): a provider is everything the chat knows of one program. Claude Code's
-  (`providers/claude.js`, its files in `providers/claude/`): `findSession` and `Log`
-  (`reader.js`, `read.*`), `buildTimeline`, `askQuestions`, `modelLabel` (`parse.js`), `screen`
-  (`live.js`: question, spinner, status lines, prompt), `send` (`send.js`), `commands` (`ask`:
-  Claude Code's `initialize` via `probe.cjs`, with `--chrome` when Claude in Chrome is on by default,
-  asked again 8 s in for the MCP servers' prompts; `catalog.js` adds the built-ins only the
-  interactive app has and hides those its menu hides, so the list is the terminal's; `scan`: the
-  skill and command folders), `usage` (`relay.js`, `usage.js`, `usage-relay.*`). What any agent's chat uses
-  is outside: `text.js` (paths, durations, Markdown parts, code colours), `menus.js` (the / and
-  @ rows), `meter.js` (shares, token counts, times), `content.js` (pictures as `[Image k]`),
-  `sent.js` (what became of a message sent from here: by order and the terminal).
-- **The list** has an 8 px radius. The centred column is capped at 768 px including
-  16 px on each side, leaving up to 736 px for messages. Side insets shrink to 12 px in panes
-  under 520 px. The scrollbar runs along the pane edge. When reading older messages the bottom
-  fades into the composer.
-  - Your messages: right, a bubble at most 80% wide, radius 16, 12 px in, body text
-    as typed (no Markdown: `rich.js` `plainMd` escapes it, keeps leading spaces and blank lines;
-    a web address stays unescaped, a link as typed); a long path, address or word wraps inside the
-    bubble (a command's and a `!command`'s too), nothing cut off;
-    pictures as 168×112 thumbnails (radius 10), each where its "[Image k]" mark
-    is (sent from here), else over the text. A click on a picture (only on one: the list gives a
-    click no place, so the press's place, the scroll and each part's measured size tell which,
-    `pics.js` `picAt`) shows it large over the chat (`#000000d9`). At the top a 64 px bar fading
-    down from `#000000b3`: the name (15 px, 500, `#ededf0`) and "1 / 3" in `muted` 28 px in; on
-    the right Open in the default app (`external-link`, Windows) and ✕, 38 px round buttons
-    (`#232327e6`, 18 px icons). With more than one picture, ‹ › as 48 px round buttons 24 px in
-    from the sides, halfway down; the first's ‹ and the last's › stay, at 40%, and do nothing. At
-    the bottom, centred 20 px up, a 48 px pill (`#202024f0`, 1 px `#ffffff17`): − 100% + | Fit
-    (`fullscreen-off`). The picture fits in what the bars leave (84 px from the top, 96 from the
-    bottom, 96 from the sides with ‹ ›, else 40: `frameBox`), never enlarged; Ctrl+wheel zooms at
-    the pointer (10% to 800%, in steps), the percentage goes back to 100%; zoomed past that, it
-    moves under the bars with a drag or the wheel. The layer takes the keyboard: Esc closes, ← →
-    step (no wrapping), 0 is 100%, F fits. Esc or a click on the dark closes it (that click opens
-    nothing under it for 0.5 s), and the composer has the keyboard again. A message sent from
-    here appears with Sending… and can show Running… as soon as the prompt clears and the agent
-    works, even before a local command like `/compact` makes the log. Each new user record after
-    typing starts replaces one waiting bubble in order, including steers and expanded skills.
-    Loading earlier history leaves this position unchanged. Idle without a receipt shows
-    Not confirmed with Show the terminal and Dismiss. No timer discards the bubble.
-  - A slash command: a bubble with the command in 13 px mono (`sparkles` before a skill, 8 px
-    apart, centred on the first line when it wraps); a local
-    command's output (/context, /cost…) under it as a card (`surface`, 1 px `border`, radius 12,
-    12×10 px): `terminal`, its name, · Local command, then the output (Markdown at 13 px), cut to 8
-    lines (never inside a table) with "Show all n lines". A `!command`: its bubble, then its output
-    in a `#0c0c0e` box (20 lines at most).
-  - Another agent's message (`hc send`): right, 420 px, `popover`, radius 16: `message-circle`, its
-    name, its first line in `muted`, a chevron; a click opens the whole text. Herdr's own notes (an
-    `<hc>` with no from: "t42 gl-228 hit an error…", "… exited") are the same card, named by the
-    address and name they start with (the text goes on after them), else "Herdr".
-    A sub-agent's report uses the same fold. The delivery envelope stays out of the text,
-    input history and send receipts. A compaction boundary and summary share one divider.
-  - **Local files** appear below a message or reply once Chat can locate a single file.
-    A 30 px row shows its name and line, its folder in muted text, and the full path on hover.
-    Web links stay inline. Missing, ambiguous and remote references remain in the message.
-    `file-links.js` takes absolute paths directly. For relative ones it matches whole trailing
-    path components against successful reads and edits from that turn. An ordinary project
-    folder can supply a fallback. Bot folders, delegated work, failed or pending file calls
-    and work outside that folder disable the fallback. Chat checks visible rows in batches,
-    without searching the project tree. `open-link.js` checks the same path again on click,
-    then opens it in Threads' Files panel. Standalone Chat opens supported documents or
-    reveals other files locally.
-  - Claude's reply: Markdown in `#e3e3e6`, 4 px in, each paragraph block an item; under the final
-    one, at 75% until hovered, Interrupted (when stopped), copy (`check` for 1.5 s) and its time. A
-    code block: a 28 px band (the language, 12 px `dim`; Copy on the right, Copied for 1.5 s) over
-    the code on `#0c0c0e` (13 px mono on 20.8 px lines, 14×12 px in, keywords, strings, comments,
-    functions and numbers coloured; 80 lines drawn, Copy takes all), 1 px `border`, radius 8.
-    Long code lines wrap with indented continuations, including unbroken identifiers.
-    Large previews also have row, character and syntax run limits. A note flags shortened
-    previews and Copy always uses the original block.
-  - A mermaid block (closed; `mermaid.js`): the same card, its band saying mermaid (· drawing…, ·
-    shown as text) with Show source / Show diagram on the right (a click flips it), over the
-    diagram, 14 px in, at its own size or smaller (the column's width, 560 px tall at most); a
-    click shows it large over the chat ("Mermaid diagram"). Show source puts a Source band with
-    Copy and the text under the band. It is drawn only once on screen: `tick` (only while the chat
-    shows) runs `mermaid/render.cjs` with node, by its path, once for all waiting; the SVG and its
-    size stay in `data/terminal-chat/mermaid/<hash>.svg` / `.json` (the hash covers the colours:
-    the card's `#0c0c0e`, the code's `#d6d6dc`, the theme's accent, muted and border). render.cjs is
-    beautiful-mermaid (flowcharts, sequence, class, state, ER, XY charts) built into one file from
-    `threads/build/mermaid-entry.mjs` (licenses in `mermaid/LICENSES.txt`); its SVG is flattened
-    for Herdr (no CSS variables, color-mix or web fonts). One it can't draw (a pie, no Node.js) shows
-    "Not drawn: …" and its text (beautiful-mermaid's ASCII drawing when it has one).
-  - A turn's text always stays out (as the terminal shows it); its tool calls fold, each run
-    between texts into one 14 px `muted` line over a 1 px `#ffffff0d` rule: `chevron-right` and,
-    for the turn's first, Worked for 1m 12s (You stopped after…, Declined after… when a
-    permission was declined) with its start time on the right; a later one says what its tools did
-    ("Ran 1 command, edited 1 file"). Thinking alone gets no line. Copy and the time sit under the
-    turn's last text only. The running turn's is open (closed on a click): a spinner and Working
-    for 0:42 pulsing (1.2 s), ↓ n tokens, or Waiting for approval / Waiting for your answer while
-    Claude asks. A turn that ended with background work still running (a monitor, a shell; Herdr
-    may still say working) is over: its line says • 1 shell running (12 px `dim`) before its time,
-    and the box sends at once. Claude woken by that work is a new running turn. Open, calls in a row sit in one tool card drawn across their rows (2% white over the
-    background, 1 px #ffffff17 made opaque, radius 12, 4 px padding): each row stays a list item
-    of its own, drawing its piece (`flow.js` `edges`: first, mid, last), and every row's height is
-    rounded up to a step that lands on whole screen pixels (4 at zoom 1, `snapStep`), so the
-    pieces meet with no seam at 100–175 % scaling; each call a
-    32 px row (radius 8, `hover`): a 16 px mark (`circle-check` green when it worked, `circle-x`
-    red with "exit n" or its error's first line when it failed, a spinner while it runs, a 6 px
-    `dim` dot when the turn ended with no result, the same dot and "declined" when turned down),
-    the tool's name in mono 600 `foreground`, its target in mono `dim` truncated, +n −n for an
-    edit, how long it took on the right (0.3s), a chevron. A click on a row is the list's
-    `on_item_click` with that row's key: nothing is worked out from where the pointer was. Calls of one kind in a row group into one line ("Read 4 files"), its
-    calls under it 24 px in. Thinking pulses; while it works, its todo list (○ ◌ ✓). A click on a call opens it
-    in the card, 32 px in: an edit's diff (1 px `border`, radius 8, a `surface` band with the path and +n −n,
-    lines on green or red at 10%, 60 at most), a command and its first 12 output lines, a
-    question's answers, a plan, a sub-agent's task and result. Long lines there wrap inside the
-    column. Tool and diff previews mark shortened lines.
-  - Quiet 12 px `dim` lines: dividers between rules (Conversation compacted…), notes with
-    `circle-x`.
-  - What arrived since the last read fades in and rises 6 px (native transitions, 600 ms, a
-    reply's blocks 140 ms apart); not what the first read finds.
-  - Opening the chat shows the newest at once (Reading the conversation… until then). Items are
-    measured newest first, out of sight, and the list shows only a measured run down to the end
-    (`flow.js`); what is above it, or not read yet, stands as a still 168 px skeleton (a bubble and
-    four bars, 70%). Held at the end, the rows above join in unseen; scrolled up, they join when
-    the top is reached, and the list is put back so the row read stays where it was (within half a
-    row: the list can only centre a row), the new rows fading in. Near the top the log's older
-    part is read. The list stays at the newest unless scrolled up; then a 28 px pill at the bottom
-    centre, Scroll to end (· n new), goes back.
-  - Opening or closing a row (a fold, a tool, a group, a card, a mermaid source) leaves the
-    clicked row where it is (the list lets go of the end): rows from it down to the first
-    unchanged one ease from the currently displayed frame even when reversed mid-motion. New rows grow
-    from nothing and fade in, gone ones shrink and fade out. Nothing scrolls, during or after
-    (ChatGPT's rule): what opens grows below, off the bottom if it must, and the person scrolls to
-    see it. Once it's done the list follows what comes next only if its view's bottom is the
-    content's bottom (`flow.js` `atEnd`): opened at the end it doesn't; closed again it does.
-    Frames are drawn only while it runs, each asking for the next at once (the window's pace:
-    a 16 ms timer is two of Windows' 15.6 ms ticks, 30 frames a second).
-    Measuring wrappers carry a generation in their id (`forget`): when every height is measured
-    again (a new width or reading style), a wrapper keeping its id and size would report
-    nothing.
-- **Under the list**, the column's width, 16 px from the bottom:
-  - While Claude asks for a permission: the tool's line as in the list (its icon in `working`),
-    what it will run in a `#0c0c0e` box or the edit's first 14 diff lines, why, then
-    `shield-alert` Waiting for approval and one 28 px button per option Claude Code offers (radius
-    7, 1 px `input`, the first `accent` with white text; each with its number: Allow once, Allow
-    all edits, Decline, others as Claude says them) and a 28 px `terminal` button (Answer in the
-    terminal). The options are read off the screen; no key or click counts for 400 ms after a card
-    shows (a question's picks and answers, a plan's options and a declining message too), and a
-    press reads the screen again first and sends nothing when it asks something else (the card
-    then follows the screen, with The question changed: look again); Alt+digit presses one. Sending a message declines
-    and tells Claude what to do instead.
-  - A plan to approve (ExitPlanMode): a card (`surface`, 1 px 16% white, radius 12, 20×18 px),
-    `list-todo` Plan, the plan's Markdown (folded past 14 lines, Expand plan), then the options.
-    Sending a message picks "Tell Claude what to change" and types it there.
-  - Any other question on screen, reported blocked or not (Switch model?, a trust prompt; seen by
-    Claude Code's key line, enter to confirm · esc to cancel): the same card (md 12, 1 px strong
-    border), its title and words, one numbered button per option (the one under ❯ in `accent`) and
-    Cancel `Esc` (Esc in the box does it too). Options without numbers show the question's terminal
-    lines as drawn (mono, on `#0c0c0e`) with Answer in the terminal and Cancel. While any question
-    is up nothing is typed into the terminal: messages and commands (the model card's too) wait in
-    the queue and go once it closes. Long terminal questions scroll above their action buttons.
-  - Messages queued while Claude works: right-aligned bubbles, 1 px dashed 16% white, radius 12, no fill,
-    radius 16; under each a clock and "Queued · next" (#n), Steer now (the first), Edit (back into
-    the box) and Remove; past two, "Show all n queued". The first goes once Claude is free. Leaving
-    the chat with a queue hands it to Claude Code's own queue.
-  - Above the box, 12 px `muted`: Claude has exited in this terminal (Show the terminal), Can't
-    read new messages… (trying again), and a note (why a send was refused, `circle-alert`, ✕).
-  - The box (composer): `surface`, 1 px 9% white, radius 16. Pictures waiting to go as 24 px
-    chips (Image k, the file's name, ✕; a click shows it large); Editing a queued message · Cancel;
-    the text (14 px, 1 to 8 rows, 8 px over the chips; the textarea's own placeholder, which gives way to text being
-    composed with an input method, says what a message does now: Message Claude, Queue a message
-    for Claude · Ctrl+Enter to steer now while it works, or declining / keeping planning /
-    answering while it asks (`menus.js` `placeholders`). A placeholder can't change once made and
-    an editor state can't be made during render, so init makes one textarea per placeholder
-    (again in the timer's step when the agent's name changes) and the chat switches between them
-    while the box is empty: in render only while the box doesn't have the keyboard (an input
-    method may be composing, which a mod can't see), else when it takes the keyboard, when a
-    message is sent and when a key empties it. Nothing is said under the box, whose bottom never
-    moves),
-    each picture a token in it where it was pasted or dropped ("Image k" on `raised`, radius 5;
-    ✕ on a chip takes its token out, deleting a token takes its chip), each other file a token
-    too (`file` icon, its name, ✕; a click takes it out; sent as its @path); a 44 px row of 28 px
-    chips 6 px apart (13 px `muted`, radius 6): `paperclip` (Attach files or pictures), the model
-    and effort as one chip (Opus 5.5 · high ⌄, its menu below), the permission mode (Ask first,
-    Accept edits, Auto in `working`, Plan in #9fb4ff, Full access; a click opens its menu,
-    Shift+Tab in the box is the next one), the usage chips on the right; then Stop
-    (32 px round `blocked`, a white square) while it works, and Send (32 px round, 4 px further, `accent` when
-    there is something to send: `arrow-up`, `list-plus` while it works). Enter sends, Shift+Enter
-    is a new line; while Claude works Enter queues and Ctrl+Enter steers (the placeholder and Send's
-    tooltip say so). Esc or Stop interrupts immediately, independently of typing and command
-    checks. Esc before typing cancels the pending send. A return from working or a stop with a
-    receipt can restore the draft only after a fresh log read rules out a response or interruption.
-    The returned prompt must still match when checked again before Ctrl+C clears it. Pictures and
-    the original command spelling return above any newer draft. ↑ ↓ in an empty box bring
-    back the messages sent before. Pasting a picture (Windows) or dropping one puts it at the
-    cursor; sent, the pictures go first, each path on a line of its own (Claude Code takes a
-    picture only so, and puts them first anyway), and the text keeps "[Image k]" where each was.
-    Another dropped or picked file goes in as its chip. The textarea takes ↑ ↓ Tab Esc as its own actions, so
-    the chat binds them only while it wants them (`keys.js`: a menu open, the history in an empty
-    box, something for Esc to close or take back): the composer's key context gets a flag
-    (`TerminalChat TerminalChatUp`) and the binding's context is `TerminalChatUp > Input`. Otherwise
-    the textarea moves its cursor; an action handed back would go on to Herdr's commands
-    ("unknown command terminal-chat-up"). Each agent keeps its own draft (text, pictures and their
-    tokens, the selection) while the chat switches between them, until Herdr restarts.
-  - Usage (usage.js): on the right of the chip row, the context (an 18 px ring, 2.4 px stroke on
-    #34343a, filled clockwise from the top in `accent`, then the tokens used: 197K) and, with
-    "Usage limits in chat" on, the 5-hour limit (5h 24%). 70% turns a chip, number or bar amber
-    (`working`), 90% red (`blocked`). Either chip opens its chip card (below)
-    over that chip, its right edge on the chip's, 300 px, padding 10 / 12 inside: Context (197K / 1M · 20%, a
-    6 px bar on #2c2c31 in `accent`, a 2 px tick where auto-compact starts, Until auto-compact), then
-    5-hour limit (%, bar, Resets 19:30 (in 4 h 2 min)) and 7-day limit (%, bar, Resets Thu 09:00);
-    sections 12 px apart with a `border` line, titles 13 px `dim`, numbers 20 px semibold. The
-    tokens are the last reply's; the window is the status line's when saved, else 1M for Claude 5
-    models, [1m] or more than 200K used, else 200K; auto-compact starts 33K before the end (20K
-    for the summary, a 13K buffer, as /context's Autocompact buffer). With the switch off the card
-    says Turn on usage limits (opens Settings > Look where the layout has the
-    switch; else it turns the chat's own on, and Turn off usage limits shows under the limits) and
-    guesses no limits.
-  - "Usage limits in chat" (the layout's `usage_limits` switch, off by default; where a layout
-    has none, the chat's own in `data/terminal-chat/options.json`, set by the card's Turn on / Turn
-    off usage limits; a layout's value is kept as the chat's own so another layout doesn't turn
-    it off; relay.js): Claude Code hands the limits only to its status line command, so on puts
-    the chat's relay in front of that command in Claude's settings.json (CLAUDE_CONFIG_DIR's,
-    else ~/.claude's): `node ".../terminal-chat/providers/claude/usage-relay.cjs"
-    "<data>/terminal-chat/usage" | <their command>` (`--quiet` alone
-    when they had none; Python or PowerShell when there is no node). The relay passes the text on
-    unchanged, so their status line prints as before, and keeps rate_limits and the window in
-    `<session>.json`. Only statusLine changes; the file is backed up first; off writes the old
-    value back as it was (the whole file byte for byte when nothing else changed since) and leaves
-    a status line they changed since alone. Claude Code reloads its settings, so running sessions
-    follow. The chat reads the session's file with the screen (2 s while Claude works, 20 s
-    otherwise) and when the card opens.
-    TRANSITION(0.2): a relay turned on while the chat was `threads-chat` still runs
-    `mods/threads-chat/usage-relay.*` into `data/threads-chat/usage`; install.ps1 keeps those
-    files (terminal-chat's) while Claude's settings name them, the chat reads both folders (the
-    newer file) and that state, and turning the switch off and on moves the command over.
-  - Chip cards (ChatGPT's): what a chip opens pops up right over it, lined up with it (left edges
-    for the model and mode chips, right edges for context and 5h), 6 px above it, as wide as it
-    needs (300 px; the mode menu 320): `popover`, 1 px 16% white (`look.js` `lineStrong`), radius
-    12, 4 px padding, `shadow_lg`, the same fade and rise as drawers. It is gpui's `Popup`
-    anchored to the chip (`bottom_left` / `bottom_right`): drawn above everything, moved inside
-    the window when it would run out. A press outside or Esc closes it (a press on its own chip
-    then doesn't open it again); ↑ ↓ and Enter pick in a menu. Only one is open at a time.
-  - Drawers grow from the box's top edge, for what typing opens (22 px in, top corners 16,
-    `popover`, 1 px `input`, 17 px behind the box; 220 ms fade (a mock-up's 150 ms times 1.5:
-    Herdr's ease-out arrives sooner) and a sprung 6 px rise): the / menu (Commands, Skills, then those only
-    mentioned in the description, with a compact match count on narrow panes. Each 32 px row shows name with the match in `accent`, argument hint
-    in mono, what it does, its source, or Opens in terminal in `working`; ↑ ↓ choose and scroll
-    the list to the choice, Tab completes, Enter runs, Esc closes; a / after a space or line break
-    mid-sentence opens it with skills only, as Claude Code runs only those there, and Tab or a
-    click puts the name in; a / inside a word, https:// or C:/, opens nothing), the @ menu (the folder's
-    files, the same keys), and Claude's question (AskUserQuestion: its
-    header, 1/2 with arrows, fold, skip; radios or boxes in `accent`, each with Alt+n; the box is
-    the own-words field). Chip cards: the model card (270 px, 14 px inside; the mock-up's direction B): a
-    centred button (radius 8, `hover`) with the effort in `accent` 600 over "Opus 5.5 ›", which
-    turns the card to the model list (‹ Back, the models as 32 px rows, the current one ticked,
-    "it also becomes the default for new sessions"; a pick is typed as /model and the card goes
-    back, the effort kept or the nearest the model has, `menus.js` `effortAt`); then the effort
-    slider, drawn by the chat (not Herdr's Slider): a 30 px pill track in `raised`, the `accent`
-    fill up to a 24 px #ececef knob (`shadow_sm`), a 4 px dot per level the model has (from 12% to
-    88%, `stepX`), each level's name (tiny) centred under its dot, the current one lit (opacity,
-    faded). The fill's width and the knob's left spring natively (`look.js` thumb); a press on the
-    track, a drag (window-wide moves), a click on a name or ← → (Enter closes) moves it; nothing is
-    typed while it moves, /effort once when let go or 400 ms after the last arrow. The chip says
-    "Opus 5.5 · Medium". The pages fade and slide 6 px between them. Limits: a hover's fill comes
-    at once (Herdr animates no colour); during IME composition ← → move no caret on screen
-    (Herdr's Textarea draws none in the composing text and a mod can't see composition; we don't
-    take ← → then: they are ours only while the slider shows), asked of Herdr. The
-    permission mode menu (Ask first, Accept edits, Plan, Auto, Full access, each with what it
-    does, the current one ticked; a pick presses Shift+Tab and reads the screen after each press
-    until it shows that mode; once round without it, it stops back where it was and says This
-    session doesn't have that mode; Full access first asks "Skips every permission prompt.
-    Switch?" in the menu).
-- **Commands**: the / menu lists what Claude Code offers in that folder (one short `claude -p`,
-  kept 6 hours in `data/terminal-chat`), with the skill folders looked at again (20 s at most) so a
-  new skill shows at once. One that draws a screen in the terminal (/resume, /model with nothing
-  after it…) switches the tab there 0.7 s after it is sent; one Claude Code doesn't know (a skill
-  added after it started) says so.
-- **Sending** (`send.js` `sendText`): only while Claude is free, or steered; refused while it asks
-  (but an answer or a decline goes). A half-typed line in the terminal is set aside with Ctrl+S
-  first (Claude Code puts it back after the send), but not a second one. Claude Code's grey
-  suggestion in an empty prompt is typed over. A /clear or /resume that starts another session
-  shows it, with a note.
-- **Cost**: nothing until the chat shows: no reads, timers or watches, only the switch. While it
-  shows (and the window does): a 500 ms tick; the log is read when its folder's watch says it
-  changed (and every 3 s while Claude works or asks), only what was added, by a small helper (node,
-  Python, else PowerShell: `read.cjs`, `read.py`, `read.ps1`) that returns whole lines with pasted
-  images emptied; the newest 1 MiB first, 1 MiB more each time you scroll to the top. The screen is
-  read every second during delivery, every 2 s while Claude works, 1.5 s while it asks, 20 s otherwise. Hidden or the window
-  asleep, it stops. The list is virtual: each item is measured once at the column's width, 40 a
-  frame, where nothing shows (each measured under an id of letters and digits only: gpui sends
-  no size to one with `|` or `:`, and one without an id is matched by place). Large Markdown rows
-  wait for the native text to lay out before caching their height. Path discovery works backwards
-  from the newest messages in batches, with results kept for the current conversation.
-- **Empty**: the agent's icon, its name (26 px) and "Ask Claude anything in <folder>" in the
-  middle (Reading the conversation… while reading; This Claude's conversation log wasn't found when
-  Claude Code saves none; Can't read the conversation… when reading failed).
+- **Delivery.** Recheck the terminal, local process and session before each write.
+  Drafts are separate from pending messages. Identify queued messages by the verified
+  session and preserve them while hidden. A queue from a retired view has only an
+  address and must never be delivered automatically. A prompt appearing on the screen
+  is insufficient to confirm delivery. Wait for the matching transcript entry and
+  distinguish duplicate text, interruption and restored drafts.
+- **Files.** Only offer a file action after resolving a single matching local file.
+  Prefer evidence from the same turn. Keep an ambiguous relative path as text.
+  Keep previous data folders in place because a transcript can name an old image
+  by absolute path. Copy code from its source instead of the wrapped preview.
+  Mermaid rendering uses the bundled renderer in `mermaid/` and a local cache.
+- **Usage relay.** Read the layout's switch when available. A standalone pane can
+  set `data/agent-console/options.json` through its usage card. Resolve Claude's
+  settings using `CLAUDE_CONFIG_DIR` or `~/.claude`. Start with the installed
+  `providers/claude/usage-relay.cjs`, with Python and Windows PowerShell fallbacks.
+  The relay forwards the input to the user's command, or runs quietly when there
+  is no command. Save session context and rate limits under `data/agent-console/usage/`.
+  Read the newest matching snapshot, including snapshots from previous installations.
+  Keep the restoration record local and private. Change only a recognised managed
+  command during upgrade. Compare the settings with the last read before writing.
+  Preserve unrelated edits on disable. Do not overwrite a replacement command.
+- **Upgrade.** Install relay scripts before loading the view. Archive old mod folders
+  outside `mods/`. Existing processes may still call a previous relay path until they
+  reload settings. Keep those entry points available during the transition.
 
 ### Strays
 
@@ -1230,8 +925,8 @@ projects. It leans on what Claude Code does itself instead of doing it again.
   - `work` column: `header` (`threads-header`, 52 px, `window_drag`) and `work-body` row with
     the `view` stack of `main` (`tab: "active"`, padding [6, 8], pane frame radius 8, gap 8,
     `veil: 0.3`, header `threads-pane` 30 px, `lone: false`; floating `details` =
-    `threads-details` on the right edge, align start), `console` (`agent-console`) and
-    `chat` (`terminal-chat`), both conversation blocks with props `follow` and padding [6, 8],
+    `threads-details` on the right edge, align start), `console` (`agent-console`)
+    with props `follow` and padding [6, 8],
     and `panel` (hidden column: `panel-tabs` = `threads-panel` 44 px, stack
     `panel-body` of `agents` = `threads-agents`, `mentions` = `threads-mentions`,
     `files` = `threads-files`, `changes` = `threads-changes`, and the run-time `watch` column).
@@ -1246,9 +941,9 @@ projects. It leans on what Claude Code does itself instead of doing it again.
   `threads-agents`, `threads-new`, `threads-menu`, `threads-pane` (clone of `pane`),
   `threads-changes` (clone of `changes`), `threads-mentions`, `threads-files` (tree, preview,
   menu and dialogs, `link.js`; `lib/` from huntaway-files), `threads-goto`. `threads-new` has
-  `folders.js` (folder search, from huntaway-newspace). `agent-console` and `terminal-chat`
-  also work on their own. Neither imports from `shared/`. Test the switch with
-  `node tests/console-layout.test.mjs` and classic Chat with `node tests/chat.test.mjs`.
+  `folders.js` (folder search, from huntaway-newspace). `agent-console` also works on
+  its own and imports nothing from `shared/`. Run `node --test tests/console-*.test.mjs`
+  to check the view, controller, providers, usage relay and header switch.
   `shared/model.js` is the thread model, `shared/actions.js` what
   the mods do to the window (watch, jump, open a file, put text in a prompt), `shared/refs.js`
   finds references in text; `install.ps1` copies them into every mod (mods can't import across

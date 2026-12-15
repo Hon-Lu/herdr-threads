@@ -120,7 +120,7 @@ export function atMenu(view, t) {
 
 /** An effort's name as the chip and the card say it: "Medium", "Xhigh". */
 export const effortName = (l) => (l === "xhigh" ? "xHigh" : l ? l[0].toUpperCase() + l.slice(1) : "");
-// The same two-page card as classic Chat. Keep both pages local: opening
+// Keep both pages of the model picker local: opening
 // the list, moving through it and backing out never open a terminal picker.
 export function pickMenu(view, t) {
   const m = view.menu;
@@ -300,13 +300,21 @@ function usageCard(view, t, w, u) {
     .when(Number.isFinite(c.window), v => v.child(div().child(`${tokens(c.used)} of ${tokens(c.window)} tokens`))
       .child(div().child(c.left > 0 ? `About ${tokens(c.left)} until auto-compact` : "Auto-compact expected soon"))));
   const heading = "5-hour and 7-day limits";
-  if (!u.on) {
+  const action = (id, label, onClick, settings = false) => h_flex().id(id).flex_none().gap(5)
+    .text_color(t.accent).cursor_pointer().hover(s => s.underline()).on_click((_e, cx) => onClick(cx))
+    .when(settings, h => h.child(icon("settings", 13, t.accent))).child(label);
+  const error = view.usageError ?? view.p.usage.result?.()?.error;
+  const busy = Boolean(view.changingUsage);
+  if (error && !busy) {
+    body.child(section(heading).child(div().child(error))
+      .child(action("usage-retry", "Retry", cx => view.syncUsage(cx, { retry: true }))));
+  } else if (!u.on) {
     body.child(section(heading)
-      .when(u.inLayout, v => v.child(h_flex().id("usage-settings").gap(5).cursor_pointer().text_color(t.accent)
-        .hover(s => s.underline()).on_click((_e, cx) => view.openUsageSettings(cx))
-        .child(icon("settings", 13, t.accent)).child("Turn on usage limits")))
-      .child(div().child(u.inLayout ? "In Settings > Look. This changes Claude Code’s status line setting."
-        : "Turn on usage limits in Terminal Chat’s context card to share them here.")));
+      .when(busy, v => v.child(div().child("Checking usage settings…")))
+      .when(!busy, v => v.child(action("usage-settings", "Turn on usage limits",
+        cx => u.inLayout ? view.openUsageSettings(cx) : view.syncUsage(cx, { enable: true }), u.inLayout))
+        .child(div().child((u.inLayout ? "In Settings > Look. " : "") +
+          "This changes Claude Code’s status line setting and keeps your own command."))));
   } else if (!u.five && !u.seven) {
     const message = !u.saved ? "Waiting for Claude Code’s next status line update."
       : u.saved.five || u.saved.seven ? "Limits reset. Waiting for updated usage."
@@ -319,6 +327,9 @@ function usageCard(view, t, w, u) {
       body.child(section(title, limit.pct).when(!!until, v => v.child(div().child(
         `Resets ${clock(limit.resetsAt, weekly)} · ${until}`))));
     }
+  }
+  if (u.on && !u.inLayout && !busy) {
+    body.child(action("usage-turn-off", "Turn off usage limits", cx => view.syncUsage(cx, { enable: false })));
   }
   return popCard(t, "usage", Boolean(view.usageOn), Math.min(w, PW.pop), [body], cx => view.closeUsage(cx, true));
 }

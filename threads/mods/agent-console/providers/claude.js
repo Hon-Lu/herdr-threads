@@ -7,7 +7,7 @@ import * as send from "./claude/send.js";
 import { fallbackCatalog, withFound, frontmatter, opensInTerminal } from "./claude/catalog.js";
 import { Log, findSession } from "./claude/reader.js";
 import { contextWindow, contextInfo } from "./claude/usage.js";
-import { usageOption, readUsage } from "./claude/relay.js";
+import { usageOption, readUsage, syncRelay, relayResult, setOwnSwitch, loadOwnSwitch } from "./claude/relay.js";
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 
@@ -52,5 +52,6 @@ export const claude = {
   // The / menu: its commands and skills.
   commands: { scan: scanCommands, fallback: fallbackCatalog, withFound, opensInTerminal },
 
-  usage: { contextWindow, contextInfo, option: usageOption, read: readUsage },
+  usage: { contextWindow, contextInfo, option: usageOption, read: readUsage,
+    sync: syncRelay, result: relayResult, setOwn: setOwnSwitch, loadOwn: loadOwnSwitch },
 };

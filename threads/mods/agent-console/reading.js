@@ -1,5 +1,5 @@
 // One place for reading preferences, including in a standalone Console pane.
-// Never change the active terminal, the Classic Chat option, or the message draft.
+// Never change the active terminal or the message draft.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
 import { shared, setShared } from "herdr";

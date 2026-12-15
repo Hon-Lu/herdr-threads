@@ -1,5 +1,4 @@
-// Console typography, colours and native menus. Independent of the terminal
-// and of the optional classic Chat view.
+// Console typography, colours and native menus. The header uses the same switch styling.
 // Motion is native (.transition / .spring run in Herdr, none of it in JS). The times follow
 // herdr-claude-chat's motion.js (MIT License, Copyright (c) 2026 Adam Entwistle): Herdr's ease-out
 // is a cubic that arrives sooner than a browser's, so a mock-up's time is taken 1.5 times; a spring

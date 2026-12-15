@@ -1,12 +1,17 @@
 // node tests/console-usage.test.mjs
-// Only the source files below are real. Herdr, the relay folders, commands and
-// status line are simulated in memory. Never start Claude or touch its config.
+// Simulate Herdr and Claude's settings in memory. Only the flag checks launch
+// the shipped relay scripts, with temporary homes and synthetic input.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, dirname, basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import * as meter from "../threads/mods/agent-console/meter.js";
 import { LOOK } from "../threads/mods/agent-console/look.js";
-import { readSaved, limitOf, contextInfo, contextWindow } from "../threads/mods/agent-console/providers/claude/usage.js";
+import * as rules from "../threads/mods/agent-console/providers/claude/usage.js";
+const { limitOf, contextInfo, contextWindow, wrapSettings } = rules;
 
 function load(name, host, what) {
   const src = readFileSync(new URL("../threads/mods/agent-console/" + name, import.meta.url), "utf8")
@@ -14,8 +19,12 @@ function load(name, host, what) {
   return new Function(...Object.keys(host), src + "\nreturn " + what + ";")(...Object.values(host));
 }
 
+const current = "C:/demo/data/agent-console";
+const settings = "C:/config/settings.json";
+const record = current + "/usage/relay.json";
 const data = "C:/demo/data/terminal-chat";
 const old = "C:/demo/data/threads-chat";
+const earliest = "C:/demo/data/agent-chat";
 const file = dir => dir + "/usage/one.json";
 const sample = (rates, at = 1, session_id = "one") => JSON.stringify({
   at, session_id, rate_limits: rates, context_window: { context_window_size: 250000, used_percentage: 18 },
@@ -23,20 +32,36 @@ const sample = (rates, at = 1, session_id = "one") => JSON.stringify({
 const both = { five_hour: { used_percentage: 37 }, seven_day: { used_percentage: 72 } };
 
 function fixture(option = true) {
-  const f = { files: new Map(), reads: [], actions: [], option };
+  const f = { files: new Map(), dirs: new Set(), reads: [], writes: [], requests: [], actions: [], option };
   const relay = load("providers/claude/relay.js", {
-    appHome: () => "C:\\demo", readSaved,
+    ...rules, appHome: () => "C:\\demo", home: () => "C:/user",
+    checking: () => f.checking, window: () => ({ platform: "windows" }),
+    mkdir: async dir => { f.dirs.add(dir); },
+    exec: async (cmd, args) => {
+      f.requests.push([cmd, ...args]);
+      return { code: f.missing ? 1 : 0, stdout: "C:\\config" };
+    },
+    writeTextFile: async (path, text, expected) => {
+      if (!f.files.has(path) && path.startsWith(current + "/") && !f.dirs.has(path.slice(0, path.lastIndexOf("/")))) throw new Error("Missing data folder");
+      f.beforeWrite?.(path);
+      if (path === f.fail) throw new Error("Write failed");
+      if ((f.files.get(path) ?? null) !== expected) throw new Error("Stale settings");
+      f.writes.push(path);
+      f.files.set(path, text);
+    },
     layoutOptions: () => f.option == null ? {} : { usage_limits: f.option },
     readTextFile: async path => {
       f.reads.push(path);
       if (f.hold) await f.hold;
       return f.files.get(path) ?? null;
     },
-  }, "({ readUsage, usageOption })");
-  const usage = { read: relay.readUsage, option: relay.usageOption, contextWindow, contextInfo };
-  const Console = load("main.js", { View: class {}, run: (...args) => f.actions.push(args) }, "AgentConsole");
+  }, "({ readUsage, usageOption, syncRelay, relayResult, setOwnSwitch, loadOwnSwitch })");
+  const usage = f.usage = { read: relay.readUsage, option: relay.usageOption, contextWindow, contextInfo,
+    sync: relay.syncRelay, result: relay.relayResult, loadOwn: relay.loadOwnSwitch, setOwn: relay.setOwnSwitch };
+  const Console = load("main.js", { View: class {}, checking: () => f.checking, run: (...args) => f.actions.push(args) }, "AgentConsole");
   const tasks = [];
   f.cx = { notify() {}, timer: { after() {} }, spawn: fn => tasks.push(fn(f.cx)) };
+  f.drain = async () => { while (tasks.length) await tasks.shift(); };
   f.view = Object.assign(new Console(), {
     p: { name: "Claude", usage }, sess: { id: "one" }, addr: "t1", pinned: true, limitsAt: 0,
     modelState: () => ({}), modeNow: () => "default", currentTarget: () => () => !f.hidden,
@@ -98,20 +123,20 @@ test("The layout switch overrides standalone preferences. Disabling it immediate
   f.option = true;
   assert.equal((await f.read(false)).chip.pct, 37);
   await f.read(false);
-  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads.length, 4);
   f.option = false;
   assert.equal(meter.usageOf(f.view).chip, null);
   assert.equal((await f.read()).on, false);
   assert.equal(f.view.limits, null);
-  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads.length, 4);
 });
 
-test("Standalone reads only the chat preference and validated session files", async () => {
+test("Standalone follows current and legacy preferences and only reads validated session files", async () => {
   const f = fixture(null);
   f.files.set(old + "/options.json", '{"usage_limits":true}');
   f.files.set(file(old), sample(both));
   assert.equal((await f.read()).chip.pct, 37);
-  assert.deepEqual(f.reads, [data + "/options.json", old + "/options.json", file(data), file(old)]);
+  assert.deepEqual(f.reads, [current + "/options.json", data + "/options.json", old + "/options.json", file(current), file(data), file(old), file(earliest)]);
   f.files.set(data + "/options.json", '{"usage_limits":false}');
   assert.equal((await f.read()).on, false);
   f.view.sess.id = "../escape";
@@ -171,8 +196,14 @@ test("The usage popup remains reachable before the first context or limit. Setti
   f.option = null;
   await f.read();
   f.view.usageOpen = true;
-  assert.match(render(f).text, /Terminal Chat/);
-  assert.equal(render(f).buttons.has("usage-settings"), false);
+  const standalone = render(f);
+  assert.match(standalone.text, /Turn on usage limits/);
+  standalone.buttons.get("usage-settings").on_click({}, f.cx);
+  await f.drain();
+  assert.match(JSON.parse(f.files.get(settings)).statusLine.command, /agent-console.*--quiet$/);
+  render(f).buttons.get("usage-turn-off").on_click({}, f.cx);
+  await f.drain();
+  assert.equal(JSON.parse(f.files.get(settings)).statusLine, undefined);
 });
 
 test("Real status control prefers 5h, falls back to 7d and explains missing or reset reports", async () => {
@@ -197,4 +228,254 @@ test("Real status control prefers 5h, falls back to 7d and explains missing or r
   assert.match(summary, /5-hour limit.*Resets/);
   assert.match(summary, /7-day limit.*72%/);
   assert.doesNotMatch(summary, /7d 72%/);
+});
+
+test("Relay flags respect non-ASCII configuration paths and suppress quiet output", () => {
+  const root = mkdtempSync(join(tmpdir(), "console-relay-"));
+  const dir = join(root, "測試 config");
+  const env = { ...process.env, HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: dir };
+  const runners = [[process.execPath, "cjs"]];
+  if (process.platform === "win32") runners.push(["powershell", "ps1", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+  const python = ["python3", "python"].find(bin => spawnSync(bin, ["--version"], { env, windowsHide: true }).status === 0);
+  if (python) runners.push([python, "py"]);
+  try {
+    for (const [cmd, ext, ...flags] of runners) {
+      const script = fileURLToPath(new URL(`../threads/mods/agent-console/providers/claude/usage-relay.${ext}`, import.meta.url));
+      const run = (...args) => {
+        const r = spawnSync(cmd, [...flags, script, ...args], { env, cwd: root, encoding: "utf8",
+          input: "not JSON", windowsHide: true, timeout: 8000 });
+        assert.equal(r.status, 0, r.stderr || r.error?.message);
+        return r.stdout;
+      };
+      assert.equal(run("--config-dir"), dir);
+      if (ext === "ps1") assert.equal(run("-Folder", "--config-dir"), dir);
+      assert.equal(run(root, "--quiet"), "");
+    }
+  } finally {
+    // Windows PowerShell may create AppData/Roaming inside the fake home.
+    const dir = realpathSync(root);
+    assert.equal(dirname(dir), realpathSync(tmpdir()));
+    assert.ok(basename(dir).startsWith("console-relay-"));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const original = '\uFEFF{\r\n  "model": "opus",\r\n  "statusLine": { "type":"command", "command":"node hud.js && echo ok", "padding":2 }\r\n}\r\n';
+const config = text => JSON.parse(text.replace(/^\uFEFF/, ""));
+function legacy(f, dir, text = original) {
+  const folder = dir === data ? "terminal-chat/providers/claude" : dir.split("/").at(-1);
+  const relay = `node "C:/demo/mods/${folder}/usage-relay.cjs" "${dir}/usage"`;
+  const result = wrapSettings(text, relay);
+  f.files.set(dir + "/usage/relay.json", JSON.stringify({
+    settings, before: text, original: result.original, wrote: result.text,
+  }));
+  f.files.set(settings, result.text);
+  return result.text;
+}
+
+test("Old preferences and snapshots are read in place. First launch with the switch off restores the old command", async () => {
+  const f = fixture(null);
+  f.files.set(earliest + "/options.json", '{"usage_limits":true}');
+  f.files.set(file(earliest), sample(both));
+  assert.equal((await f.read()).chip.pct, 37);
+  const backup = legacy(f, old);
+  f.option = false;
+  assert.equal((await f.usage.sync()).restored, true);
+  assert.equal(f.files.get(settings), original);
+  assert.equal(JSON.parse(f.files.get(old + "/usage/relay.json")).wrote, backup);
+  assert.equal(JSON.parse(f.files.get(record)).disabled, true);
+  assert.ok(f.dirs.has(current + "/usage"));
+  assert.ok(f.writes.every(path => path.startsWith(current) || path === settings));
+});
+
+for (const dir of [old, data, earliest]) test("Upgrade and restore " + dir + " without reverting unrelated changes", async () => {
+  const f = fixture();
+  const updated = legacy(f, dir).replace('"opus"', '"sonnet"');
+  f.files.set(settings, updated);
+  assert.equal((await f.usage.sync()).ok, true);
+  const currentCommand = config(f.files.get(settings)).statusLine.command;
+  assert.equal(currentCommand, 'node "C:/demo/mods/agent-console/providers/claude/usage-relay.cjs" "C:/demo/data/agent-console/usage" | (node hud.js && echo ok)');
+  const saved = JSON.parse(f.files.get(record));
+  assert.equal(saved.before, original.replace('"opus"', '"sonnet"'));
+  assert.equal(saved.wrote, f.files.get(settings));
+  const calls = f.writes.length;
+  assert.equal(await f.usage.sync(), f.usage.result());
+  assert.equal(f.writes.length, calls);
+  f.files.set(settings, f.files.get(settings).replace('"sonnet"', '"haiku"'));
+  f.option = false;
+  assert.equal((await f.usage.sync()).restored, true);
+  assert.equal(f.files.get(settings), original.replace('"opus"', '"haiku"'));
+  f.option = true;
+  await f.usage.sync();
+  assert.equal((config(f.files.get(settings)).statusLine.command.match(/usage-relay/g) ?? []).length, 1);
+});
+
+test("An old quiet wrapper and a custom downstream --quiet are distinct, even without a backup", async () => {
+  for (const text of ['{}', '{"statusLine":{"type":"command","command":"node hud.js --quiet"}}']) {
+    const f = fixture();
+    legacy(f, data, text);
+    f.files.delete(data + "/usage/relay.json");
+    assert.equal((await f.usage.sync()).ok, true);
+    f.option = false;
+    assert.equal((await f.usage.sync()).restored, true);
+    assert.deepEqual(config(f.files.get(settings)), config(text));
+  }
+});
+
+test("Changing the downstream command or replacing the status line is respected", async () => {
+  const f = fixture();
+  f.files.set(settings, original);
+  await f.usage.sync();
+  const changed = f.files.get(settings).replace("(node hud.js && echo ok)", "custom --quiet").replace('"padding": 2', '"padding": 4');
+  f.files.set(settings, changed);
+  f.option = false;
+  await f.usage.sync();
+  assert.deepEqual(config(f.files.get(settings)).statusLine, { type: "command", command: "custom --quiet", padding: 4 });
+  f.option = true;
+  await f.usage.sync();
+  f.files.set(settings, original);
+  assert.match((await f.usage.sync(null, true)).error, /changed/);
+  assert.equal(f.files.get(settings), original);
+  f.option = false;
+  await f.usage.sync();
+  assert.equal(f.files.get(settings), original);
+});
+
+test("A failed backup or settings update leaves the original active. Retry migrates once", async () => {
+  for (const fail of [record, settings]) {
+    const f = fixture();
+    const text = legacy(f, old);
+    f.fail = fail;
+    assert.match((await f.usage.sync()).error, /Write failed/);
+    assert.equal(f.files.get(settings), text);
+    f.fail = null;
+    assert.equal((await f.usage.sync(null, true)).ok, true);
+    assert.equal(config(f.files.get(settings)).statusLine.command.match(/usage-relay/g).length, 1);
+    f.option = false;
+    await f.usage.sync();
+    assert.equal(f.files.get(settings), original);
+  }
+});
+
+test("A concurrent edit wins. A malformed file, missing runner or foreign relay is not overwritten", async () => {
+  const f = fixture();
+  const mine = legacy(f, old);
+  const edited = mine.replace('"opus"', '"sonnet"');
+  f.beforeWrite = path => { if (path === settings) f.files.set(path, edited); };
+  assert.match((await f.usage.sync()).error, /Stale/);
+  assert.equal(f.files.get(settings), edited);
+  f.beforeWrite = null;
+  for (const text of ['{"bad": [}', '{"statusLine": null, "statusLine": null}', mine.replaceAll("C:/demo/", "D:/other/")]) {
+    f.files.set(settings, text);
+    assert.ok((await f.usage.sync(null, true)).error);
+    assert.equal(f.files.get(settings), text);
+  }
+  f.missing = true;
+  f.files.set(settings, mine);
+  assert.ok((await f.usage.sync(null, true)).error);
+  assert.equal(f.files.get(settings), mine);
+});
+
+test("Standalone settings persist only on successful save and are refreshed on disk", async () => {
+  const f = fixture(null);
+  const opt = current + "/options.json";
+  f.files.set(opt, '{"other": 1, "usage_limits":false}');
+  f.fail = opt;
+  await assert.rejects(() => f.usage.setOwn(true), /Write failed/);
+  assert.equal(await f.usage.loadOwn(), false);
+  f.fail = null;
+  await f.usage.setOwn(true);
+  assert.deepEqual(JSON.parse(f.files.get(opt)), { other: 1, usage_limits: true });
+  f.files.set(opt, '{"usage_limits":false}');
+  assert.equal((await f.usage.read("one", null)).on, false);
+  f.files.set(opt, '{"usage_limits":true}');
+  assert.equal(await f.usage.loadOwn(true), true);
+});
+
+test("Default off and mod checks avoid helpers. In-flight switch changes converge on the final choice", async () => {
+  const f = fixture(false);
+  await f.usage.sync();
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.requests, []);
+  assert.ok(!f.reads.includes(settings));
+  f.option = true;
+  f.checking = true;
+  await f.usage.sync();
+  assert.deepEqual(f.requests, []);
+  f.checking = false;
+  f.files.set(settings, original);
+  let release;
+  f.hold = new Promise(r => { release = r; });
+  const on = f.usage.sync();
+  f.option = false;
+  const off = f.usage.sync();
+  release();
+  await Promise.all([on, off]);
+  assert.equal(f.usage.result().on, false);
+  assert.equal(f.files.get(settings), original);
+});
+
+test("A standalone retry repeats the failed switch change, unless a layout now owns it", async () => {
+  for (const takeover of [false, true]) {
+    const f = fixture(null);
+    f.fail = current + "/options.json";
+    f.view.usageOpen = true;
+    await f.read();
+    render(f).buttons.get("usage-settings").on_click({}, f.cx);
+    await f.drain();
+    assert.match(f.view.usageError, /Write failed/);
+    f.fail = null;
+    if (takeover) f.option = false;
+    render(f).buttons.get("usage-retry").on_click({}, f.cx);
+    await f.drain();
+    assert.equal(f.view.usageError, null);
+    assert.equal(await f.usage.loadOwn(), !takeover);
+    assert.equal(f.files.has(settings), !takeover);
+  }
+});
+
+test("Checks and duplicate renders never start a second usage task", async () => {
+  const f = fixture(true);
+  f.checking = true;
+  f.view.syncUsage(f.cx);
+  assert.deepEqual(f.reads, []);
+  f.checking = false;
+  f.view.syncUsage(f.cx);
+  const task = f.view.changingUsage;
+  assert.ok(task);
+  f.view.syncUsage(f.cx);
+  assert.equal(f.view.changingUsage, task);
+  await f.drain();
+  f.view.syncUsage(f.cx);
+  assert.equal(f.view.changingUsage, null);
+  assert.equal(f.requests.length, 1);
+});
+
+test("A cancelled layout cannot leave the next view waiting on a promise that will never resolve", async () => {
+  const f = fixture(true);
+  f.hold = new Promise(() => {});
+  let cancelled = false;
+  const first = f.usage.sync(null, false, () => cancelled);
+  assert.equal(f.usage.sync(), first);
+  cancelled = true;
+  f.hold = null;
+  const next = f.usage.sync();
+  assert.notEqual(next, first);
+  assert.equal((await next).ok, true);
+  assert.match(JSON.parse(f.files.get(settings)).statusLine.command, /agent-console/);
+});
+
+test("A layout change coalesces renders and reads the final switch on the next turn", async () => {
+  const f = fixture(true), scheduled = [];
+  f.cx.timer.after = (_, run) => scheduled.push(run);
+  f.view.scheduleUsage(f.cx);
+  f.view.scheduleUsage(f.cx);
+  assert.equal(scheduled.length, 1);
+  f.option = false;
+  scheduled.shift()(f.cx);
+  await f.drain();
+  assert.deepEqual(f.requests, []);
+  assert.equal(f.usage.result().on, false);
+  f.view.scheduleUsage(f.cx);
+  assert.equal(scheduled.length, 0);
 });

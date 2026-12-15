@@ -1,6 +1,6 @@
 // Chat mode: what became of a message sent from here, told by order and by the terminal, never by
 // its words (Claude Code logs /chrome-browser as /anthropic-skills:chrome-browser, a paste as a
-// placeholder, a file as its path…). No imports, so `node tests/chat.test.mjs` can load it.
+// placeholder, a file as its path…). No imports, so `node tests/console-provider.test.mjs` can load it.
 
 /** Rows a sent bubble can become: a message, a slash command or skill, a !command. */
 const SENT = new Set(["user", "command", "bash"]);

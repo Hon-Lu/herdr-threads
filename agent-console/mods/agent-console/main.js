@@ -77,6 +77,7 @@ export default class AgentConsole extends View {
     this.p = FIRST;
     this.addr = null;
     this.reset(null);
+    this.scheduleUsage(cx);
     initReading(this);
     this.list = ScrollHandle.new();
     this.menuScroll = ScrollHandle.new();   // the / and @ menus: kept on the chosen row
@@ -1122,6 +1123,61 @@ export default class AgentConsole extends View {
     });
   }
 
+  // During a layout switch Herdr can render the outgoing view with the new
+  // options. Wait for the next turn so only surviving views begin a sync.
+  scheduleUsage(cx) {
+    const usage = this.p?.usage;
+    if (!usage?.sync || checking() || this.usageScheduled) return;
+    if (this.usageSource === usage && this.usageOption === usage.option()) return;
+    this.usageScheduled = true;
+    cx.timer.after(0, cx => {
+      this.usageScheduled = false;
+      this.syncUsage(cx);
+    });
+  }
+
+  // The layout owns its switch even when the terminal is visible. Apply it once
+  // per change, without waiting for a Claude session or writing during mod check.
+  syncUsage(cx, { enable, retry = false } = {}) {
+    const usage = this.p?.usage;
+    if (!usage?.sync || checking()) return;
+    const option = usage.option();
+    if (retry && option == null) enable = this.retryUsage;
+    const standaloneChange = typeof enable === "boolean";
+    if (standaloneChange && (option != null || this.changingUsage)) return;
+    if (!standaloneChange && !retry && this.usageSource === usage && this.usageOption === option) return;
+    this.usageSource = usage;
+    this.usageOption = option;
+    this.usageError = null;
+    this.retryUsage = undefined;
+    const action = this.changingUsage = {};
+    if (standaloneChange || retry) cx.notify();
+    action.task = cx.spawn(async (task) => {
+      try {
+        if (standaloneChange) {
+          if (usage.option() != null) return;
+          await usage.setOwn(enable);
+        }
+        if (action !== this.changingUsage) return;
+        const result = await usage.sync(null, retry, () => action.task?.is_done?.());
+        if (action === this.changingUsage) this.usageError = result?.error ?? null;
+      } catch (e) {
+        if (action === this.changingUsage) {
+          if (standaloneChange) this.retryUsage = enable;
+          this.usageError = String(e?.message ?? e);
+        }
+      } finally {
+        if (action === this.changingUsage) {
+          this.changingUsage = null;
+          this.limitsAt = 0;
+          this.limitsRequest = null;
+          if (this.usageOpen) this.refreshUsage(task, true);
+          task.notify();
+        }
+      }
+    });
+  }
+
   // Read independently of the queue. A late read cannot repaint another
   // terminal, a resumed session or a view whose switch was just turned off.
   refreshUsage(cx, force = false) {
@@ -1895,6 +1951,7 @@ export default class AgentConsole extends View {
 
   render(cx) {
     if (this.launcher) return this.pickList(cx);
+    this.scheduleUsage(cx);
     this.fonts ??= new Set(fonts());
     const prefs = preferences(this);
     this.reading = resolveAppearance(settings(), null, this.fonts, this.W, prefs);
@@ -1981,11 +2038,16 @@ export default class AgentConsole extends View {
     cx.notify();
   }
 
-  /** The chat as a pane beside the agent's terminal (one already there takes the keyboard). */
+  /** A palette row may outlive its tab, the agent or the terminal pane. */
   openPane(a) {
     const tab = activeTab();
-    const there = panes().find(x => x.mod === "agent-console" && x.tab === tab && x.name === "Agent Console · " + a.address);
-    const term = panes().find((x) => x.terminal === a.address);
+    if (a.tab !== tab || !this.candidates().some(x => x.address === a.address)) {
+      closeOverlay(props()?.overlay);
+      return;
+    }
+    const here = panes().filter(x => x.tab === tab);
+    const there = here.find(x => x.mod === "agent-console" && x.name === "Agent Console · " + a.address);
+    const term = here.find(x => x.terminal === a.address);
     if (there) run("pane.focus", { pane: there.pane });
     else run("pane.split", { direction: "right", ...(term ? { pane: term.pane } : {}), mod: "agent-console", props: { terminal: a.address } });
     closeOverlay(props()?.overlay);

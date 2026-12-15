@@ -8,7 +8,7 @@ import { withFileRows } from "../threads/mods/agent-console/file-links.js";
 import { PAGE, failureLine, ledger, outputOf, pageOf, quoted } from "../threads/mods/agent-console/ledger.js";
 import { askAnswers, buildTimeline, parseLines } from "../threads/mods/agent-console/providers/claude/parse.js";
 
-const fixture = name => parseLines(readFileSync(new URL(`./fixtures/chat/${name}.jsonl`, import.meta.url), "utf8"));
+const fixture = name => parseLines(readFileSync(new URL(`./fixtures/console/${name}.jsonl`, import.meta.url), "utf8"));
 const user = (uuid, content) => ({ type: "user", uuid, message: { role: "user", content } });
 const reply = (uuid, ...blocks) => ({ type: "assistant", uuid, message: { role: "assistant",
   content: blocks.map(b => typeof b === "string" ? { type: "text", text: b } : b) } });

@@ -1,5 +1,5 @@
 // Chat mode: text helpers any agent's timeline uses (paths, durations, Markdown parts, code
-// colouring). No imports, so `node tests/chat.test.mjs` can load it.
+// colouring). No imports, so `node tests/console-provider.test.mjs` can load it.
 
 /** A path as the chat shows it: inside the folder, from there; else its last two parts. */
 export function shortPath(p, cwd) {

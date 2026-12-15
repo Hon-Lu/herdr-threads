@@ -915,7 +915,7 @@ test("Claude asking to confirm a switch dismisses the model card without choosin
   v.openPick("model", f.cx);
   v.chooseModelSetting(v.menu, "model", v.menu.items.findIndex(x => x.value === "sonnet"), f.cx);
   await f.finish();
-  f.screen = readFileSync(new URL("./fixtures/chat/screen-switch-model.txt", import.meta.url), "utf8");
+  f.screen = readFileSync(new URL("./fixtures/console/screen-switch-model.txt", import.meta.url), "utf8");
   await f.step();
   assert.ok(v.held());
   assert.equal(v.menu, null);
@@ -1236,7 +1236,7 @@ test("Font search uses a separate editor, handles no results and returns without
 test("A native question and a hidden pane both dismiss the reading picker without sending", async () => {
   const f = await readingPanel(), v = f.view;
   f.click("code");
-  f.screen = readFileSync(new URL("./fixtures/chat/screen-switch-model.txt", import.meta.url), "utf8");
+  f.screen = readFileSync(new URL("./fixtures/console/screen-switch-model.txt", import.meta.url), "utf8");
   await f.step();
   assert.ok(v.held());
   assert.equal(v.menu, null);
@@ -1246,4 +1246,34 @@ test("A native question and a hidden pane both dismiss the reading picker withou
   assert.equal(v.menu, null);
   assert.equal(v.text(), "unfinished draft");
   assert.deepEqual(f.writes, []);
+});
+
+test("Delayed picker clicks cannot follow an agent into another tab or split beside a foreign pane", () => {
+  const agent = { address: "t1", tab: "here" };
+  let tab = "away", list = [agent];
+  const calls = [], closed = [];
+  const panes = [
+    { tab: "away", terminal: "t1", pane: "wrong" },
+    { tab: "away", mod: "agent-console", name: "Agent Console · t1", pane: "other" },
+    { tab: "here", terminal: "t1", pane: "terminal" },
+  ];
+  const Console = load("main.js", {
+    View: class {}, activeTab: () => tab, agents: () => list, providerOf: () => true, panes: () => panes,
+    run: (...args) => calls.push(args), props: () => ({ overlay: "picker" }), closeOverlay: id => closed.push(id),
+  }, "AgentConsole");
+  const view = new Console();
+  view.openPane(agent);
+  tab = "here";
+  list = [];
+  view.openPane(agent);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(closed, ["picker", "picker"]);
+  list = [agent];
+  view.openPane(agent);
+  panes.push({ tab, mod: "agent-console", name: "Agent Console · t1", pane: "console" });
+  view.openPane(agent);
+  assert.deepEqual(calls, [
+    ["pane.split", { direction: "right", pane: "terminal", mod: "agent-console", props: { terminal: "t1" } }],
+    ["pane.focus", { pane: "console" }],
+  ]);
 });

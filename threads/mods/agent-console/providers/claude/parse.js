@@ -2,7 +2,7 @@
 // lays one out (design and numbers only; no code from it): a finished turn folds into one
 // "Worked for 1m 12s" row with its final answer outside; each tool is one line with its own icon,
 // and runs of reading or searching group into one; a tool still waiting for an answer is the
-// pending approval, question or plan. No imports but text.js, so `node tests/chat.test.mjs` can load it.
+// pending approval, question or plan. No imports but text.js, so `node tests/console-provider.test.mjs` can load it.
 import { shortPath, baseName, duration, splitMarkdown, colorLine } from "../../text.js";
 
 // ---------------------------------------------------------------------------------------------

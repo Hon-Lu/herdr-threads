@@ -1,4 +1,4 @@
-// The source of threads-chat's mermaid/render.cjs: turns mermaid blocks into SVG files the chat shows
+// The source of Agent Console's mermaid/render.cjs: turns mermaid blocks into SVG files the chat shows
 // with image(). Herdr draws SVG without a browser, so the SVG has no CSS variables, color-mix() or web
 // fonts (flattenSvg). Built into one file, with beautiful-mermaid (MIT) and what it uses (elkjs
 // EPL-2.0, entities BSD-2-Clause; their licenses are in mermaid/LICENSES.txt):

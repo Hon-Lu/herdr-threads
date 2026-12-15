@@ -1,5 +1,5 @@
 // Chat mode: the / and @ menus' rows, for any agent's command list (a catalog: { commands })
-// and the folder's files. No imports, so `node tests/chat.test.mjs` can load it.
+// and the folder's files. No imports, so `node tests/console-provider.test.mjs` can load it.
 
 /**
  * The / menu's rows for what is typed after "/": commands first, then skills; a name that starts
