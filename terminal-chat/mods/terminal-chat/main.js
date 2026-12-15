@@ -1203,10 +1203,23 @@ export default class Chat extends View {
 
   /** A picture on the clipboard (a paste with no text): saved beside Herdr, sent as its path. */
   pasteImage(cx) {
+    if (window()?.platform === "macos") return this.pasteImageMac(cx);
     if (window()?.platform !== "windows") { this.note = "Pasting a picture doesn't work on this computer yet: drop the file in"; cx.notify(); return; }
     const file = `${dataDir()}/paste-${Date.now()}.png`.replace(/\//g, "\\");
     cx.spawn(async (cx) => {
       const r = await exec("powershell", ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", `${modDir()}/paste-image.ps1`, file]).catch(() => null);
+      if (r?.stdout.trim() === "ok") this.addImage(file, cx); else this.note = "No picture on the clipboard";
+      cx.notify();
+    });
+  }
+
+  /** macOS: osascript writes the clipboard as a PNG; it fails when the clipboard holds no picture. */
+  pasteImageMac(cx) {
+    const file = `${dataDir()}/paste-${Date.now()}.png`;
+    cx.spawn(async (cx) => {
+      await mkdir(dataDir(), { recursive: true }).catch(() => null);
+      const r = await exec("osascript", ["-e", "on run argv", "-e", "set f to open for access (POSIX file (item 1 of argv)) with write permission",
+        "-e", "write (the clipboard as «class PNGf») to f", "-e", "close access f", "-e", "return \"ok\"", "-e", "end run", file]).catch(() => null);
       if (r?.stdout.trim() === "ok") this.addImage(file, cx); else this.note = "No picture on the clipboard";
       cx.notify();
     });
