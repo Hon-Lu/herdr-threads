@@ -1,0 +1,131 @@
+// Reading a Claude Code session log a piece at a time. A log can pass 100 MB, and Herdr can only
+// read a whole file (readTextFile stops at 1 MiB), so a small helper program reads a byte range:
+// node, else Python, else PowerShell on Windows (found once, at the first read). It returns whole
+// lines only, with pasted images' data emptied out (the chat shows a chip for them). The view
+// keeps where the loaded part starts and ends, reads only what was added at the end, and reads
+// earlier parts when the person scrolls up.
+import { exec, readTextFile, appHome, home, window } from "herdr";
+import { readdir } from "fs/promises";
+import { projectSlug, parseLines } from "./parse.js";
+
+const CHUNK = 1 << 20;          // 1 MiB a read
+const MOST = 6 << 20;           // a single line longer than this is skipped (exec output stops at 8 MiB)
+// The helpers are files beside this one (read.cjs, read.py, read.ps1), run by their path: a long
+// program passed inline (node -e) is the kind of command virus scanners flag.
+const HERE = () => `${appHome().replace(/\\/g, "/")}/mods/agent-console/providers/claude`;
+
+// Found once and kept; only a found helper is kept: a search still running when the mod reloads
+// belongs to the stopped build and never ends, and this module can outlive that build.
+let tool = null;          // { name, run(args) }
+
+async function works(cmd, args, want = "ok") {
+  try { const r = await exec(cmd, args, { timeout: 8000 }); return r.code === 0 && r.stdout.trim() === want; } catch { return false; }
+}
+
+/** The helper to read with, found once: node, python3, python, then PowerShell on Windows. */
+async function helper() {
+  if (tool) return tool;
+  return (async () => {
+    const dir = HERE();
+    if ((await exec("node", ["--version"], { timeout: 8000 }).catch(() => null))?.code === 0) return (tool = { name: "node", run: (a) => exec("node", [`${dir}/read.cjs`, ...a], { timeout: 20000 }) });
+    for (const py of ["python3", "python"]) {
+      if (await works(py, ["-c", "print('ok')"])) return (tool = { name: py, run: (a) => exec(py, [`${dir}/read.py`, ...a], { timeout: 20000 }) });
+    }
+    if (window()?.platform === "windows") {
+      return (tool = { name: "powershell", run: (a) => exec("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", `${dir}/read.ps1`, ...a], { timeout: 20000 }) });
+    }
+    return { name: null, run: async () => ({ code: 1, stdout: "", stderr: "no helper" }) };
+  })();
+}
+
+/** One range read: { size, from, to, records } (from/to: the bytes of the whole lines read). */
+async function readRange(path, mode, a, b) {
+  const h = await helper();
+  for (let max = CHUNK; max <= MOST; max *= 2) {
+    const r = await h.run([path, mode, String(a), String(b), String(max)]).catch(() => null);
+    if (r?.code !== 0) return null;
+    const nl = r.stdout.indexOf("\n");
+    const [size, from, to] = r.stdout.slice(0, nl).trim().split(" ").map(Number);
+    if (!Number.isFinite(size)) return null;
+    // A part with no whole line (one long line): read more, unless there is nothing more.
+    const atEdge = mode === "after" ? to > from || a + max >= size : to > from || (mode === "tail" ? size <= max : b <= max);
+    if (atEdge || max * 2 > MOST) return { size, from, to, records: parseLines(r.stdout.slice(nl + 1)) };
+  }
+  return null;
+}
+
+// A terminal address and a cwd can both be reused. Only the foreground process's own
+// registration identifies a running session. Never infer one from other files in that folder.
+const observed = new Map();
+export async function findSession(pid, known = null, cwd = null) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const root = home() + "/.claude";
+  let s;
+  try { s = JSON.parse(await readTextFile(root + "/sessions/" + pid + ".json")); } catch { return null; }
+  if (!s || (s.pid != null && s.pid !== pid) || (s.kind && s.kind !== "interactive")) return null;
+  if (typeof s.sessionId !== "string" || !/^[\w-]{1,128}$/.test(s.sessionId)) return null;
+  if (typeof s.cwd !== "string" || !/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(s.cwd)) return null;
+  const normalize = (x) => {
+    const path = String(x).replace(/\\/g, "/").replace(/\/+$/, "");
+    return /^[A-Za-z]:/.test(path) ? path.toLowerCase() : path;
+  };
+  if (cwd && normalize(cwd) !== normalize(s.cwd)) return null;
+  const id = s.sessionId, dir = root + "/projects/" + projectSlug(s.cwd);
+  const names = await readdir(dir).catch((error) => error?.code === "ENOENT" ? [] : null);
+  if (!Array.isArray(names)) return null;
+  const path = names.includes(id + ".jsonl") ? dir + "/" + id + ".jsonl" : null;
+  // A new Claude prompt can precede its first log. A known transcript disappearing
+  // or changing folders is different: keep it unavailable until the file is back.
+  const key = pid + ":" + id;
+  const previous = known?.pid === pid && known.id === id && known.path ? known.path : observed.get(key);
+  if (previous && previous !== path) return null;
+  if (path) observed.set(key, path);
+  return { id, pid, cwd: s.cwd, name: s.name ?? null, dir, path };
+}
+
+/** One session's log as loaded so far. */
+export class Log {
+  constructor(path) {
+    this.path = path;
+    this.records = [];
+    this.start = null;    // byte where the loaded part starts (0: the whole log is in)
+    this.end = null;      // byte after its last whole line
+    this.size = 0;
+    this.prepended = 0;   // loading history leaves the cursor at the tail unchanged
+  }
+
+  /** The last part of the log, the first time. */
+  async open() {
+    const r = await readRange(this.path, "tail", 0, 0);
+    if (!r) throw new Error("Couldn't open the conversation log");
+    Object.assign(this, { prepended: 0, records: r.records, start: r.from, end: r.to, size: r.size });
+    return true;
+  }
+
+  /** What was added since the last read; true when something was. */
+  async more() {
+    if (this.end == null) return this.open();
+    const r = await readRange(this.path, "after", this.end, 0);
+    if (!r) throw new Error("Couldn't read the conversation log");
+    // A smaller file is a new one (rewritten): start over.
+    if (r.size < this.end) return this.open();
+    this.size = r.size;
+    if (r.to <= this.end) return false;
+    this.records.push(...r.records);
+    this.end = r.to;
+    return true;
+  }
+
+  /** The part before what is loaded; the number of records added at the front. */
+  async older() {
+    if (!this.start) return 0;
+    const r = await readRange(this.path, "before", 0, this.start);
+    if (!r) return 0;
+    this.records.unshift(...r.records);
+    this.prepended += r.records.length;
+    this.start = r.from;
+    return r.records.length;
+  }
+}
+
+export const helperName = () => tool?.name ?? null;

@@ -1,0 +1,252 @@
+// node --test tests/console-reading.test.mjs
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { LOOK } from "../threads/mods/agent-console/look.js";
+import assert from "node:assert/strict";
+import { inlineInk } from "../threads/mods/agent-console/inline.js";
+import { messageFont, turnLayout, readingColumn, resolveAppearance, normalizeReading, consoleTheme, presentPage } from "../threads/mods/agent-console/appearance.js";
+import { baseName, toolState, toolTime } from "../threads/mods/agent-console/text.js";
+import { fontFrom, scaled, mathCode, plainMd } from "../threads/mods/agent-console/rich.js";
+import { ledger, pageOf, outputOf } from "../threads/mods/agent-console/ledger.js";
+
+const mark = s => '<mark color="#18181b01">' + s + "</mark>";
+const strip = s => s.replaceAll('<mark color="#18181b01">', "").replaceAll("</mark>", "");
+
+test("The approved rail leaves equal prose widths in wide and narrow panes", () => {
+  for (const [width, inset, gutter, text, line] of [[871, 17, 46, 761, 24], [410, 10, 33, 338, 24]]) {
+    const col = readingColumn(width);
+    assert.equal(col.inset, inset);
+    const g = turnLayout(col.w);
+    assert.equal(g.left, gutter);
+    assert.equal(col.w - g.left - g.pad - g.right, text);
+    const style = resolveAppearance({}, null, new Set(["Noto Sans TC"]), width);
+    assert.equal(style.line, line);
+    assert.equal(style.cjkWeight, 400);
+    assert.equal(style.weight, 400);
+  }
+  assert.equal(consoleTheme({canvas:"#111113"}).inlineInk, "#8bd5e2");
+  assert.equal(consoleTheme({canvas:"#ffffff"}).inlineInk, undefined);
+});
+
+test("Reading overrides allow installed families and valid steps only", () => {
+  const fonts = new Set(["Latin", "Han", "Mono"]);
+  const prefs = Object.freeze({ latin:"Latin", cjk:"Han", code:"Mono", size:19, weight:600, leading:1.759, follow:true, extra:1 });
+  assert.deepEqual(normalizeReading(prefs, fonts),
+    { latin:"Latin", cjk:"Han", code:"Mono", size:19, weight:600, leading:1.76, follow:true });
+  for (const bad of [null, [], "Human", false, {follow:"true", size:"20", weight:"600", leading:"1.6"},
+    {latin:"Missing", cjk:"han", code:"", size:11.2, weight:450, leading:Infinity},
+    {size:10, weight:200, leading:1.299, follow:false}, {size:25, weight:800, leading:2.201}]) {
+    assert.deepEqual(normalizeReading(bad, fonts), {});
+  }
+  for (const valid of [{size:11, weight:300, leading:1.3}, {size:24, weight:700, leading:2.2}]) {
+    assert.deepEqual(normalizeReading(valid, fonts), valid);
+  }
+  assert.deepEqual(normalizeReading(prefs, new Set()), {size:19, weight:600, leading:1.76, follow:true});
+});
+
+test("Restore matches a manual 14 px setting at every width and leaves controls unchanged", () => {
+  const fonts = new Set(["JetBrains Mono", "Noto Sans TC", "Consolas", "Latin", "Han", "Mono"]);
+  const prefs = { latin:"Latin", cjk:"Han", code:"Mono", size:20, weight:500, leading:1.78 };
+  for (const [width,uiSize] of [[410,14], [809,14], [810,15], [1400,15]]) {
+    const read = overrides => resolveAppearance({}, null, fonts, width, overrides);
+    const base = read();
+    const custom = read(prefs);
+    assert.deepEqual([base.size, base.line], [14,24]);
+    assert.deepEqual(read({size:14}), base);
+    assert.deepEqual([read({size:15}).size, read({size:15}).line], [15,26]);
+    assert.deepEqual(messageFont("中文", custom), {family:"Han", weight:500});
+    assert.deepEqual(messageFont("Hello", custom), {family:"Latin", weight:500});
+    assert.deepEqual([custom.code, custom.size, custom.line], ["Mono",20,35.6]);
+    assert.deepEqual([custom.tool, custom.uiSize, custom.uiWeight], [base.tool, uiSize, 400]);
+    assert.ok(read({size:24}).line > base.line && read({size:11}).line < base.line);
+    assert.notEqual(read({leading:1.6}).key, base.key);
+    assert.deepEqual(read({}), base);
+    assert.deepEqual(read({size:30, latin:"Missing", code:"Missing", weight:425, leading:0.9}), base);
+  }
+});
+
+test("Follow terminal overrides typography only while enabled, preserving custom settings", () => {
+  const fonts = new Set(["Han", "Latin", "Mono"]);
+  const terminal = { font_family:"Terminal", font_size:17.5, font_weight:550 };
+  const prefs = Object.freeze({ follow:true, latin:"Latin", cjk:"Han", code:"Mono", size:22, weight:700, leading:1.9 });
+  const style = resolveAppearance(terminal, null, fonts, 900, prefs);
+  assert.deepEqual(style, resolveAppearance(terminal, "terminal", fonts, 900));
+  assert.deepEqual([style.size, style.weight, style.cjkWeight, style.line], [17.5,550,550,28]);
+  assert.deepEqual([style.latin, style.cjk, style.code, style.tool], Array(4).fill("Terminal"));
+  const custom = resolveAppearance(terminal, null, fonts, 900, {...prefs, follow:false});
+  assert.deepEqual([custom.latin, custom.cjk, custom.code, custom.weight, custom.size, custom.line], ["Latin","Han","Mono",700,22,41.8]);
+});
+
+test("One Markdown document keeps prose, emphasis and links around colored literals", () => {
+  const s = inlineInk("請看 **兩份** `client/issue.md`，以及 `server/issue.md` [來源](https://example.org)");
+  assert.equal(s, mark("請看 **兩份**") + " client/issue\\.md" + mark("，以及") +
+    " server/issue\\.md " + mark("[來源](https://example.org)"));
+  assert.equal(inlineInk("正文沒有行內片段"), null);
+  assert.equal(inlineInk("``檔名`示例``"), "檔名\\`示例");
+});
+
+test("Table bars, numbering and indentation stay outside the prose marks", () => {
+  const text = inlineInk("### 說明\n\n1. 跑 `npm test`\n- `run`\n\n| 名稱 | 行號 |\n| --- | --- |\n| `a.md` | **12** |");
+  assert.match(text, /^### <mark /);
+  assert.ok(text.includes("\n1. " + mark("跑") + " npm test\n- run"));
+  assert.ok(text.includes("| --- | --- |\n| a\\.md | " + mark("**12**") + " |"));
+});
+
+test("Untrusted tags never enter enabled HTML and inline syntax remains literal", () => {
+  for (const s of ["<a> `file`", "`a` <script>", "<mark color='red'>x</mark> `x`", "`a`\n<img src='path'>",
+    "```js\n`a`\n```", "`a` and `unfinished", "    `a`", "`x` ".repeat(260), "[`text`](path)", "`unfinished",
+    "`a` " + "x".repeat(65536), "escaped \\`name\\`"]) assert.equal(inlineInk(s), null);
+  const md = inlineInk("文字 `<a href='#'>**hi**</a>` 和 `[link](url)`，以及 `a & b`");
+  assert.equal(strip(md).includes("<"), false);
+  assert.match(md, /&lt;a/);
+  assert.ok(md.includes("\\*\\*hi\\*\\*"));
+  assert.ok(md.includes("\\[link\\]\\(url\\)"));
+  assert.ok(md.includes("a &amp; b"));
+});
+
+test("Files continue the rail, while terminal events end a reply and cannot enter its copy text", () => {
+  const rows = ledger([
+    {kind:"user",key:"u",text:"Which?"},
+    {kind:"reply",key:"r",text:"`file.md`"},
+    {kind:"command",key:"m",name:"/model",args:"sonnet"},
+    {kind:"reply",key:"a",text:"Next answer"}
+  ]);
+  const input = pageOf(rows).rows;
+  const original = structuredClone(input);
+  const result = presentPage([input[0], input[1], {kind:"file",key:"f"}, ...input.slice(2)]);
+  assert.deepEqual(input, original);
+  assert.ok(result[1].connectDown);
+  assert.ok(result[2].connectUp);
+  assert.equal(result[2].connectDown, false);
+  assert.deepEqual(result.map(row => row.turnKey), ["u", "u", "u", null, null]);
+  const pages = presentPage([input[0], input[1], {kind:"file",key:"f"}, {kind:"file-page",key:"p"}]);
+  assert.equal(pages.at(-1).turnKey, "u");
+  assert.equal(pages.at(-1).connectDown, false);
+  assert.deepEqual(result[1].reply.parts, ["`file.md`"]);
+  assert.equal(result[3].role, "event");
+  assert.equal(result[3].reply, undefined);
+  assert.ok(result[4].first);
+  assert.deepEqual(result[4].reply.parts, ["Next answer"]);
+});
+
+test("Pending terminal commands have their own author before the transcript confirms them", () => {
+  const rows = ["/model sonnet", "/effort low", "!pwd", "請說明 /model", "> /model"].map(text=>({kind:"pending",r:{text}}));
+  assert.deepEqual(presentPage(rows).map(r => r.role === "event"), [true,true,true,false,false]);
+});
+
+test("An answer has one set of controls across text, tools and code", () => {
+  const items = ledger([
+    { kind:"user", key:"u", text:"ask" },
+    { kind:"turn", key:"t", items:[{ kind:"text", key:"first", text:"Checking…" },
+      { kind:"tool", tool:{status:"ok",id:"op"} }] },
+    { kind:"reply", key:"r", parts:[{md:"First `file`"},{code:"abc"},{md:"Last"}] }
+  ]);
+  const page = presentPage(pageOf(items).rows);
+  assert.deepEqual(page[1].reply.parts, ["Checking…", "First `file`", "abc", "Last"]);
+  assert.equal(page[1].reply, page.at(-1).reply);
+  assert.equal(page.filter(x=>x.first).length,1);
+});
+
+// Exercise the native targets and callbacks with a recorded GPUI surface.
+function timeline() {
+  const nodes = new Map(), timers = [];
+  const el = () => {
+    const props = {};
+    return new Proxy(props, { get: (_, op, api) => (...args) => {
+      if (op === "when") { if (args[0]) args[1](api); }
+      else {
+        props[op] = args[0];
+        if (op === "id") nodes.set(args[0], props);
+      }
+      return api;
+    } });
+  };
+  const host = { LOOK, messageFont, turnLayout, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf,
+    div: el, h_flex: el, v_flex: el, icon: el, svg: el, TextView: {markdown: el} };
+  const source = readFileSync(new URL("../threads/mods/agent-console/timeline.js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  const { draw, prepareMotion } = new Function(...Object.keys(host), source + "\nreturn {draw, prepareMotion}")(...Object.values(host));
+  const view = { pinned:true, folded:new Set(), open:new Set(), fileGroups:new Map(), scope:{}, p:{name:"Claude"} };
+  const cx = { notify() { cx.calls++; }, calls:0, timer:{ after(_ms, fn) { timers.push(() => fn(cx)); } } };
+  const render = (records, visible = true) => {
+    const rows = presentPage(ledger(records, view));
+    prepareMotion(view, rows, visible, cx);
+    nodes.clear();
+    for (const row of rows) draw(view, row, {}, 760);
+  };
+  return { render, view, cx, nodes, timers };
+}
+
+test("Only new rows fade, with a single wake-up per batch and none when reading history", () => {
+  const {render, view, cx, nodes, timers} = timeline();
+  const prompt = {kind:"user", key:"u", text:"Ask"};
+  const first = [prompt, {kind:"reply", key:"r", text:"Checking"}];
+  const answer = [...first, {kind:"reply", key:"a", text:"Done"}, {kind:"reply", key:"b", text:"Details"}];
+  render(first);
+  assert.equal(timers.length, 0);
+  render(answer);
+  const body = () => nodes.get("reveal-log-md_a_0");
+  assert.equal(body().transition, "opacity");
+  assert.ok(body().opacity > 0 && body().opacity < 1);
+  assert.equal(body().top, undefined);
+  assert.equal(nodes.get("reveal-log-user_u")?.transition, undefined);
+  assert.equal(timers.length, 1);
+  timers.shift()();
+  render(answer);
+  assert.equal(body().opacity, 1);
+  view.pinned = false;
+  render(first);
+  render(answer);
+  view.pinned = true;
+  render(answer);
+  render(first, false);
+  render(answer);
+  assert.equal(timers.length, 0);
+  view.folded = new Set(["u"]);
+  render(answer);
+  assert.equal(timers.length, 0);
+  view.folded = new Set();
+  render(answer);
+  assert.equal(timers.length, 1);
+  assert.ok(body().opacity < 1);
+  const before = cx.calls;
+  view.scope = {};
+  render(first);
+  timers.shift()();
+  assert.equal(cx.calls, before, "old animation does not notify a new session");
+});
+
+test("Disclosures keep their target while fading and Quote still prefers a selected excerpt", () => {
+  const {render, view, cx, nodes, timers} = timeline();
+  const records = [
+    {kind:"user",key:"u",text:"Ask"},
+    {kind:"reply",key:"r",text:"Full reply"},
+    {kind:"turn",key:"t",items:[{kind:"group",tools:["a","b"].map(id=>({id,status:"ok",name:"Read"}))}]},
+    {kind:"command",key:"m",name:"/model",output:{text:"Sonnet"}},
+  ];
+  render(records);
+  const quote = nodes.get("quote-log-md_r_0");
+  assert.equal(quote.tooltip, "Quote in draft");
+  const quoted = [];
+  view.insertQuote = (_source, text) => quoted.push(text);
+  view.quoteSelection = () => quoted.push(view.selection.text);
+  quote.on_click({}, cx);
+  view.selection = {id:"log-md_r_0",text:"excerpt"};
+  quote.on_click({}, cx);
+  assert.deepEqual(quoted, ["Full reply", "excerpt"]);
+  for (const id of ["ops_a", "op-a", "log-command_m"]) {
+    assert.equal(nodes.get("right-" + id).opacity, 1);
+    nodes.get(id).on_click({}, cx);
+    render(records);
+    assert.equal(nodes.get("down-" + id).opacity, 1);
+    assert.equal(nodes.get("reveal-detail-" + id).transition, "opacity");
+    assert.equal(timers.length, 1);
+    timers.shift()();
+    render(records);
+    assert.equal(nodes.get("reveal-detail-" + id).opacity, 1);
+  }
+  nodes.get("ops_a").on_click({}, cx);
+  render(records);
+  assert.equal(nodes.get("op-a"), undefined);
+  assert.equal(nodes.get("right-ops_a").opacity, 1);
+});

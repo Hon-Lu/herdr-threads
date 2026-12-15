@@ -10,20 +10,10 @@
   "preview": "layouts/threads.svg",
   "link_handlers": ["threads-files"],
   "options": {
-    "chat_appearance": {
-      "kind": "choice",
-      "label": "Chat appearance",
-      "description": "Use chat’s own typography or match the terminal’s font, size and weight.",
-      "default": "default",
-      "choices": [
-        { "value": "default", "label": "Default" },
-        { "value": "terminal", "label": "Follow terminal" }
-      ]
-    },
     "usage_limits": {
       "kind": "switch",
       "label": "Usage limits in chat",
-      "description": "Shows Claude's 5-hour and 7-day limits in chat mode. This changes Claude Code's status line setting (statusLine in ~/.claude/settings.json): the chat saves what Claude sends there, then runs your own status line as before. Turning it off puts your setting back.",
+      "description": "Shows Claude's available 5-hour and 7-day limits in Agent Console. Claude Code's statusLine setting runs a usage relay before your own status line. Turning this off restores the previous setting.",
       "default": false
     }
   },
@@ -79,6 +69,7 @@
                     }
                   }
                 },
+                { "id": "console", "type": "block", "padding": [6, 8], "content": { "mod": "agent-console", "props": { "follow": "threads.chat", "stack": "view", "child": "console", "back": "main" } } },
                 { "id": "chat", "type": "block", "padding": [6, 8], "content": { "mod": "terminal-chat", "props": { "follow": "threads.chat", "stack": "view", "child": "chat", "back": "main" } } }
               ]
             },

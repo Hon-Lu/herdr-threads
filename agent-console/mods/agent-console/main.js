@@ -1,0 +1,2006 @@
+// Agent Console follows one terminal, either in its own pane or in a layout's
+// shared view stack. The provider reads the existing session while visible.
+// With no target, the palette command opens a pane and closes the launcher.
+import { View, div, image, PathBuilder, Background } from "gpui-kit";
+import { v_flex, h_flex, TextareaState, InputState, ScrollHandle } from "gpui-base";
+import { theme, layout, shared, setShared, props, terminals, agents, panes, window, hc, exec, run, appHome, home, watchFolder, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
+import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
+import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
+import { providerOf, FIRST } from "./providers/index.js";
+import { menuItems, menuOf, fileItems, modelReceipts, modelChoices, stepAt, MODE_LIST, placeholders } from "./menus.js";
+import { contentToMessage, messageToContent, isFileToken } from "./content.js";
+import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
+import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
+import { draw, idOf, prepareMotion, setFont, font, fs, TS } from "./timeline.js";
+import { ledger, pageOf, quoted } from "./ledger.js";
+import { Diagrams } from "./mermaid.js";
+import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
+import { LOOK } from "./look.js";
+import { fileProbe } from "./open-link.js";
+import { checkFileBatch, withFileRows } from "./file-links.js";
+import { localImage, imageSize, fitScale, stepFrom, clampPan, zoomAt, frameBox, pageTo } from "./pics.js";
+import { initReading, preferences, readingKey } from "./reading.js";
+import { composer, preparePanels, endButton, slashMenu, atMenu, askDrawer, approval, planCard, queued, otherDialog } from "./composer.js";
+
+const QUEUE = "agent-console.queue";
+const QUEUE_ERROR = "Not sent. Edit the queued message to retry, or remove it.";
+const STEER_ERROR = "Not steered. The message is still queued.";
+// Herdr shared values are serialized. Keep stable row ids in the queue and session-scoped
+// handles in memory, separate from the message text and images sent to Claude.
+const queueRows = new WeakMap();
+let queueSerial = 0;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
+const zoom = () => settings().zoom ?? 1;
+const dataDir = () => `${appHome().replace(/\\/g, "/")}/data/agent-console`;
+const modDir = () => `${appHome().replace(/\\/g, "/")}/mods/agent-console`;
+// Mermaid diagrams, made once each for every chat (mermaid.js).
+let diagrams = null;
+const diagramsOf = () => diagrams ??= new Diagrams({
+  dir: `${dataDir()}/mermaid`, script: `${modDir()}/mermaid/render.cjs`, exec,
+  readText: (p) => readFile(p, "utf8"), writeText: (p, s) => writeFile(p, s),
+  mkdir: (p) => mkdir(p, { recursive: true }), unlink: (p) => unlink(p),
+});
+const asMessage = (m) => (typeof m === "string" ? { text: m, images: [] } : { text: m?.text ?? "", images: m?.images ?? [] });
+
+/** The agent this copy shows: its pane's terminal, or the follow map's for the shown tab; else null. */
+function wanted(p) {
+  if (p?.terminal) return p.terminal;
+  if (!p?.follow) return null;
+  const tab = activeTab();
+  return tab ? (shared(p.follow) ?? {})[tab] ?? null : null;
+}
+/** Only the selected stack child or the corresponding visible pane may poll. */
+function shownNow(p) {
+  if (window()?.visible === false) return false;
+  if (p?.follow) { const v = findNode(layout(), p.stack); return v?.active === p.child && !v.hidden; }
+  if (!p?.terminal) return false;
+  const tab = activeTab();
+  const owner = panes().find(x => x.terminal === p.terminal);
+  if (owner && owner.tab !== tab) return false;
+  return panes().some(x => x.mod === "agent-console" && x.tab === tab && (!p.pane || p.pane === x.pane));
+}
+
+// Kept for the module's life (a copy per window may run; each reads for itself).
+const catalogs = new Map();     // cwd -> { at, catalog }
+const fileLists = new Map();    // cwd -> { at, files }
+const thumbs = new Map();       // picture path -> app-relative copy, or null while copying
+
+// Each agent's unsent message, by terminal address, process and session.
+const drafts = new Map();
+
+export default class AgentConsole extends View {
+  init(p, cx) {
+    this.where = { ...(props() ?? {}), ...(p ?? {}) };
+    // An overlay with no agent named (the palette's): it opens the chat as a pane, then closes.
+    this.launcher = !this.where.terminal && !this.where.follow;
+    if (this.launcher) { if (!checking()) cx.timer.after(0, (cx) => this.launch(cx)); return; }
+    this.p = FIRST;
+    this.addr = null;
+    this.reset(null);
+    initReading(this);
+    this.list = ScrollHandle.new();
+    this.menuScroll = ScrollHandle.new();   // the / and @ menus: kept on the chosen row
+    // What the empty box says follows the chat's state (placeholderNow). It is the textarea's own
+    // placeholder, which gives way to text being composed with an input method (a mod can't see a
+    // composition). A placeholder can't change once made and a state can't be made during render,
+    // so one textarea per placeholder is made here (makeInputs, again in an event when the agent's
+    // name changes), and render only switches between them (pickInput) while the box is empty.
+    // Nothing is ever said under the box: its bottom edge never moves.
+    this.makeInputs(FIRST.name);
+    // The / menu's line: one row, whose ↑ ↓ Tab Esc reach the composer's key handler.
+    this.single = InputState.new({ placeholder: "" });
+    this.single.on("submit", (e, cx) => { if (e.shift) this.leaveSlash(cx, "\n"); else this.submit(cx, { steer: Boolean(e.secondary) }); });
+    this.single.on("change", (_e, cx) => this.typed(cx));
+    this.slash = false; this.tokenN = 0;
+    // The textarea takes ↑ ↓ Tab Esc as its own actions before any key handler hears them (GPUI
+    // matches bindings first), so in the composer they are bound to ours, live only while render
+    // flags the key as wanted (keys.js says why it can't be handed back).
+    try { cx.bind_keys(keyBindings()); } catch (e) { this.keysError = String(e?.message ?? e); }
+    this.W = 0; this.H = 0;
+    this.pvFocus = cx.focus_handle();
+  }
+
+  /** Forget the shown session (another agent, or none). */
+  reset(addr) {
+    this.addr = addr;
+    this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the local Claude Code session…";
+    this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
+    this.askPending = false; this.askSubmitting = false; this.verifiedPid = null;
+    this.selection = null; this.excerpt = null; this.folded = new Set(); this.hoverRail = null; this.pageRows = [];
+    this.histDraft = null; this.histRows = null; this.histText = null;
+    this.rows = []; this.tl = null; this.dirty = true; this.readAt = 0;
+    this.modelWatch = null; this.modelReadUntil = 0; this.staleModel = null; this.staleEffort = null;
+    this.model = null; this.receipts = null; this.usage = null; this.todos = null; this.pendingTool = null;
+    this.screenAt = 0; this.dialog = null; this.dialogAt = 0; this.dialogKind = null; this.line = {}; this.spin = null; this.bg = null;
+    this.sendJob = null; this.interrupting = false; this.lane = null;
+    this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
+    this.open = new Set(); this.mw = 0; this.diagrams = diagramsOf();
+    this.pageAnchor = null; this.seek = "end"; this.tail = null;
+    this.ledgerCache = null; this.fileGroups = new Map();
+    this.pinned = true; this.older = false; this.copied = null; this.images = []; this.seen = null;
+    this.preview = null; this.withdrawn = new Set(); this.takingBack = false; this.claimed = new Set(); this.lastSent = null; this.sendSeq = 0;
+    this.fileIndex = new Map();
+    this.localFiles = addr && !addr.includes("/") ? { home: home(), platform: window()?.platform } : null;
+    this.checkingLinks = false;
+    this.watching = null;
+    this.usageOpen = false; this.usageOn = false; this.usageClosedAt = 0;
+    this.limits = null; this.limitsRequest = null; this.limitsAt = 0;
+    this.menu = null; this.drawerOn = null; this.drawerWant = null; this.asks = new Map(); this.histAt = -1; this.editing = null; this.fresh = 0;
+    this.watchHandle?.cancel(); this.watchHandle = null;
+  }
+
+  // ------------------------------------------------------------------ running only while shown
+
+  start(cx) {
+    if (this.loop) return;
+    this.paused = false;
+    this.loop = cx.timer.every(500, (cx) => { this.tick(cx); });
+    const loop = this.loop;
+    cx.timer.after(0, (cx) => {
+      if (loop !== this.loop || !shownNow(this.where)) return;
+      this.tick(cx); this.focusInput();
+    });
+  }
+
+  stop() {
+    this.keepDraft();
+    if (this.menu?.kind === "reading") this.menu = this.drawerOn = this.drawerWant = null;
+    this.paused = true; this.ticking = 0;
+    this.sourceIssue = "Checking the local Claude Code session…";
+    this.loop?.cancel(); this.loop = null;
+    this.watchHandle?.cancel(); this.watchHandle = null; this.watching = null;
+    // The queue stays with its session. Hiding a pane must never paste into the terminal.
+  }
+
+  /** The active local process, never a stale agent report, a remote address or a shell. */
+  terminalProvider(k) {
+    if (!k || k.address !== this.addr || !/^t[\w-]+$/.test(k.address) || k.machine || k.state !== "live") return null;
+    const app = k.report?.app ?? k.status?.app ?? k.app;
+    if (app && app !== "claude-code") return null;
+    if (k.foreground?.name && !/(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(k.foreground.name)) return null;
+    return providerOf(k, k.report);
+  }
+
+  terminalPid(k, confirmed = null) {
+    if (!this.terminalProvider(k)) return null;
+    const pid = k.foreground?.pid ?? k.pid ?? confirmed;
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+  }
+
+  async terminalDetails(addr) {
+    try {
+      const r = await hc(["get", "--json", addr]);
+      return r.code === 0 ? JSON.parse(r.stdout) : null;
+    } catch { return null; }
+  }
+
+  sourceReady() {
+    if (this.paused || this.sourceIssue || this.readError || !this.sess?.id || wanted(this.where) !== this.addr) return false;
+    return this.terminalPid(terminals().find((x) => x.address === this.addr), this.verifiedPid) === this.sess.pid;
+  }
+
+  /** Every asynchronous result belongs to exactly one visible session, even A → B → A. */
+  currentTarget() {
+    const { scope, loop } = this;
+    return () => this.scope === scope && this.loop === loop && this.sourceReady() && (!loop || shownNow(this.where));
+  }
+
+  bindSource(addr, s, issue, cx) {
+    const key = s ? JSON.stringify([addr, s.pid, s.id, s.cwd]) : null;
+    const changed = addr !== this.addr || this.sessionKey !== key;
+    if (changed) {
+      this.keepDraft();
+      this.reset(addr);
+      this.sessionKey = key;
+    }
+    this.sess = s; this.sourceIssue = issue;
+    this.gone = !s && !terminals().some((k) => k.address === addr && k.state === "live");
+    if (s?.path && this.log?.path !== s.path) {
+      this.log = new this.p.Log(s.path); this.dirty = true; this.screenAt = 0;
+    }
+    if (changed) {
+      if (s) this.scanDisk(cx);
+      this.takeDraft(cx);
+      if (s && this.queueFailed(this.queue()[0])) this.note = QUEUE_ERROR;
+      if (s) this.focusInput();
+    }
+    cx.notify();
+  }
+
+  watch(cx) {
+    const dir = this.sess?.dir, path = this.log?.path, loop = this.loop, scope = this.scope;
+    if (!dir || this.watching === dir) return;
+    this.watchHandle?.cancel();
+    this.watching = dir;
+    const norm = (s) => String(s).replace(/\\/g, "/").toLowerCase();
+    cx.spawn(async (cx) => {
+      while (loop && this.loop === loop && this.scope === scope && this.watching === dir && this.log?.path === path) {
+        this.watchHandle = watchFolder(dir);
+        const paths = await this.watchHandle;
+        if (this.loop !== loop || this.scope !== scope || this.watching !== dir || this.log?.path !== path) break;
+        if (!paths.length) { await cx.sleep(1000); continue; }
+        if (paths.some((x) => norm(x) === norm(path) || norm(x) === norm(dir))) { this.dirty = true; this.tick(cx); }
+      }
+    });
+  }
+
+  async tick(cx) {
+    // One step at a time; one that never ends (its program hung) is given up after 30 s.
+    if (this.ticking && Date.now() - this.ticking < 30000) return;
+    if (!shownNow(this.where)) { this.stop(); return; }
+    const mine = this.ticking = Date.now();
+    try { await this.step(cx); } finally { if (this.ticking === mine) this.ticking = 0; }
+  }
+
+  async step(cx) {
+    const now = Date.now();
+    const addr = wanted(this.where), loop = this.loop, tick = this.ticking;
+    if (addr !== this.addr) this.bindSource(addr, null, "Checking the local Claude Code session…", cx);
+    let k = terminals().find((x) => x.address === addr);
+    // Some terminal lists omit process details. A live local Claude still needs an
+    // authoritative PID from hc get before it can be matched to a log.
+    const needDetails = this.terminalProvider(k) && k.foreground?.pid == null && k.pid == null;
+    if (needDetails) {
+      k = await this.terminalDetails(addr);
+      if (this.loop !== loop || this.ticking !== tick || this.paused || wanted(this.where) !== addr) return;
+    }
+    const pid = this.terminalPid(k);
+    if (!pid) {
+      const issue = "Select a running local Claude Code terminal.";
+      if (this.sourceIssue !== issue) this.bindSource(addr, null, issue, cx);
+      return;
+    }
+    if (this.where.terminal && !this.where.pane) {
+      // Standalone mod panes may not receive their pane id. Never rename a
+      // different terminal's pane or overwrite a custom title.
+      const candidates = panes().filter(x => x.tab === activeTab() && x.mod === "agent-console");
+      const title = "Agent Console · " + addr;
+      const unnamed = candidates.filter(x => !x.name);
+      const pane = candidates.find(x => x.name === title) ?? (unnamed.length === 1 && unnamed[0].focused ? unnamed[0] : null);
+      if (pane) {
+        this.where.pane = pane.pane;
+        if (!pane.name) run("pane.rename", { pane: pane.pane, name: title });
+      }
+    }
+    this.p = providerOf(k, k.report);
+    if (this.p.name !== this.inputsFor) this.makeInputs(this.p.name);
+    // /clear and /resume may change sessions without changing the terminal or even the PID.
+    const s = await this.p.findSession(pid, this.sess, k.foreground?.cwd ?? k.cwd).catch(() => null);
+    if (this.loop !== loop || this.ticking !== tick || this.paused || wanted(this.where) !== addr) return;
+    const verifiedPid = needDetails ? pid : null;
+    if (!s || s.pid !== pid || !s.id || this.terminalPid(terminals().find((x) => x.address === addr), verifiedPid) !== pid) {
+      const issue = "Could not verify this terminal’s local Claude Code session.";
+      if (this.sourceIssue !== issue) this.bindSource(addr, null, issue, cx);
+      return;
+    }
+    if (this.sourceIssue || s.id !== this.sess?.id || s.pid !== this.sess?.pid || s.cwd !== this.sess?.cwd || s.path !== this.sess?.path) {
+      this.bindSource(addr, s, null, cx);
+    }
+    this.verifiedPid = verifiedPid;
+    const current = this.currentTarget();
+    if (!current()) return;
+    const a = agents().find((x) => x.address === addr);
+    // Herdr can say working after the turn ended while background work runs (a monitor): the
+    // screen says which (live.js background), and then the chat is free, with a quiet mark.
+    const raw = a?.status ?? k.report?.state ?? k.status?.state ?? (typeof k.status === "string" ? k.status : null);
+    if (raw !== "working") this.bg = null;
+    let status = raw === "working" && this.bg ? "idle" : raw;
+    const moved = status !== this.status;
+    this.status = status;
+    let changed = moved;
+    // A hidden view drops its watch. On return the session can be identical but the log newer.
+    if (this.loop && this.log && !this.watching) { this.watch(cx); this.dirty = true; this.screenAt = 0; }
+    // The log: when the folder watch says it changed, and now and then while Claude works.
+    // /model and /effort can finish without a working state or a folder event.
+    // Keep a bounded fast poll even if the first idle read retires the send.
+    const checkingModel = Boolean(this.modelWatch) || now < this.modelReadUntil;
+    if (this.log && (this.dirty || moved || (checkingModel && now - this.readAt >= 750) || ((status === "working" || status === "blocked") && now - this.readAt > 3000))) {
+      if (await this.readLog(cx, moved)) changed = true;
+      if (!current()) return;
+    }
+    // The screen: the question while it asks, the spinner while it works, the status lines.
+    // Until delivery is resolved, keep checking even when the initial hc send is still pending.
+    const every = checkingModel ? 500 : this.activeSend() ? 1000 : raw === "working" ? 2000 : status === "blocked" || this.dialog ? 1500 : 20000;
+    if (moved || now - this.screenAt >= every) {
+      this.screenAt = now;
+      const screen = await this.p.send.readScreen(this.sourceIO(cx), addr);
+      if (!current()) return;
+      if (raw === "working") {
+        const bg = this.p.screen.background(screen);
+        if ((bg?.label ?? null) !== (this.bg?.label ?? null)) { this.bg = bg; changed = true; }
+        const now2 = bg ? "idle" : "working";
+        if (now2 !== status) { status = now2; this.status = status; if (this.log) this.rebuild(cx); }
+      }
+      // A question on screen, reported blocked or not (a confirm like "Switch model?" isn't).
+      const d = status === "working" ? null : this.p.screen.dialogOn(screen, status === "blocked");
+      if ((d?.sig ?? null) !== (this.dialog?.sig ?? null)) {
+        // A native confirmation must not leave an invisible picker eating its keys.
+        if (d && (this.menu?.kind === "model" || this.menu?.kind === "reading")) {
+          this.closeMenu(cx);
+          this.focusInput();
+        }
+        this.dialog = d; this.dialogAt = Date.now();
+        if (!this.menu) { this.drawerOn = null; this.drawerWant = null; }
+      }
+      this.dialogKind = this.p.screen.dialogKind(this.dialog, this.pendingTool);
+      this.spin = status === "working" ? this.p.screen.spinner(screen) : null;
+      // A question covers the status lines: keep the last ones read.
+      // (its own words, like "Switching to Sonnet 5.5", aren't the status line).
+      this.acceptStatusLine(d ? {} : this.p.screen.statusLine(screen));
+      if (!this.held()) await this.checkDelivery(screen, cx);
+      if (!current()) return;
+      changed = true;
+    }
+    this.refreshUsage(cx, moved);
+    // The queue: the next message once Claude is free.
+    const q = this.queue();
+    if (q.length && !this.queueFailed(q[0]) && this.queueIdle()) {
+      this.sendNow(q[0], cx, false, { queueIndex: 0 });
+      changed = true;
+    }
+    // A running turn's clock: a frame a second while it shows. A picture copied for its thumbnail.
+    if (status === "working" || status === "blocked" || this.redraw) { changed = true; this.redraw = false; }
+    // Diagrams scrolled into view and not made yet (mermaid.js): made now, the chat redrawn after.
+    if (this.diagrams.waiting) cx.spawn(async (cx) => { if (await this.diagrams.run()) cx.notify(); });
+    if (changed) cx.notify();
+  }
+
+  async readLog(cx, moved = false) {
+    this.dirty = false; this.readAt = Date.now();
+    const log = this.log, first = log.end == null;
+    if (first) { this.loading = true; cx.notify(); }
+    try {
+      const more = await log.more();
+      if (log !== this.log) return false;
+      if (more || first || moved) this.rebuild(cx);
+      const recovered = this.readError != null;
+      this.readError = null;
+      return more || first || moved || recovered;
+    } catch (e) {
+      if (log !== this.log) return false;
+      const error = String(e?.message ?? e);
+      this.bindSource(this.addr, null, "Could not read the conversation log.", cx);
+      this.readError = error;
+      return true;
+    } finally { if (log === this.log) this.loading = false; }
+  }
+
+  rebuild(cx) {
+    if (!this.log) return;
+    const live = this.status === "working" || this.status === "blocked";
+    const tl = this.p.buildTimeline(this.log.records, { live, cwd: this.sess?.cwd });
+    const previousModel = this.modelState();
+    this.tl = tl; this.rows = tl.rows.filter((r) => !this.withdrawn.has(r.key)); this.model = tl.model; this.usage = tl.usage; this.todos = tl.todos;
+    this.acceptModelReceipts(modelReceipts(this.rows, this.log.records, this.log.prepended), previousModel);
+    this.pendingTool = tl.pending;
+    this.askPending = tl.pending?.name === "AskUserQuestion";
+    this.dialogKind = this.p.screen.dialogKind(this.dialog, this.pendingTool);
+    this.claimSent();
+    const keys = new Set(this.rows.map((r) => r.key));
+    if (this.seen && !this.pinned) for (const key of keys) if (!this.seen.has(key)) this.fresh++;
+    this.seen = keys;
+  }
+
+  dropPending(p) { this.pending_sends = this.pending_sends.filter((x) => x !== p); }
+  dismissPending(p, cx) { this.dropPending(p); cx.notify(); }
+
+  /** The most recent typed message, including one logged before the terminal replied.
+   *  A dismissed or unconfirmed bubble never keeps Esc bound or the fast poll running. */
+  activeSend() {
+    return this.pending_sends.findLast((p) => p.position != null && p.state !== "unconfirmed") ?? this.lastSent;
+  }
+
+  claimSent() {
+    const above = this.log.prepended ?? 0;
+    for (const { row, bubble } of claimRows(this.rows, this.pending_sends, this.claimed, above)) {
+      this.claimed.add(row.key);
+      this.dropPending(bubble);
+      bubble.state = "recorded";
+      bubble.key = row.key;
+      bubble.recordIndex = row.recordIndex - above;
+      this.lastSent = bubble;
+    }
+    if (this.lastSent && (this.tl.lastResponse - above >= this.lastSent.recordIndex ||
+        !this.rows.some((r) => r.key === this.lastSent.key))) this.lastSent = null;
+  }
+
+  /** Observe the prompt while a message is in flight. A local command may be working well
+   *  before it's logged. Once idle, read the transcript AFTER the screen: a fast reply can
+   *  already have left a grey suggestion in the box before the folder watch fires. */
+  async checkDelivery(screen, cx) {
+    const p = this.activeSend() ?? this.pending_sends.findLast((x) => x.state === "unconfirmed" && !x.retired);
+    if (!p) return;
+    const prompt = this.p.screen.promptBody(screen)?.text;
+    const working = this.status === "working" || Boolean(this.p.screen.spinner(screen));
+    // A delivery acknowledgement can precede the first working status, especially for local commands.
+    if (!working && p.state === "unconfirmed") return;
+    if (working) p.sawWork = true;
+    if (working || !p.submitted || prompt == null) {
+      p.state = deliveryState(p, { working, prompt });
+      return;
+    }
+    if (this.log) {
+      await this.readLog(cx);
+      if (!this.log || this.readError || this.dirty || this.log.end !== this.log.size || p !== this.activeSend()) return;
+    }
+    if (this.interrupting) return;
+    if (this.log && takenBack({ candidate: p, prompt, working, lastResponse: this.tl.lastResponse - (this.log.prepended ?? 0) }) &&
+        this.p.send.returnedPrompt(p, prompt)) {
+      await this.takeBack(p, prompt, cx);
+      return;
+    }
+    for (const waiting of this.pending_sends) waiting.state = deliveryState(waiting, { working, prompt });
+    if (p === this.lastSent) this.lastSent = null;
+  }
+
+  finishTracking(p) {
+    if (p === this.lastSent) this.lastSent = null;
+    else { p.state = "unconfirmed"; p.retired = true; }
+  }
+
+  restore(p, cx) {
+    const draft = prependDraft(p, { text: this.text(), images: this.images });
+    this.setText(draft.text, cx, draft.images);
+    this.focusInput();
+  }
+
+  /** A take-back is inferred, so leave a different/newly edited prompt alone. No key is
+   *  delivered to another terminal, a question or a turn that has started in the meantime. */
+  async takeBack(p, prompt, cx) {
+    if (this.editing) return;
+    const io = this.sourceIO(cx), addr = this.addr, scope = this.scope, current = this.currentTarget();
+    this.takingBack = true;
+    try {
+      const now = await this.p.send.stateOf(io, addr);
+      if (!now.live || now.status === "working" || now.status === "blocked") return;
+      const again = this.p.screen.promptBody(await this.p.send.readScreen(io, addr));
+      if (!current() || p !== this.activeSend()) return;
+      // Do not let a later poll turn a newly typed draft into our returned message.
+      if (again?.text !== prompt) { this.finishTracking(p); return; }
+      if (this.dirty || this.sending) return;
+      const cleared = await io.hc(["keys", addr, "ctrl+c"]).catch(() => null);
+      if (!current() || p !== this.activeSend()) return;
+      if (cleared?.code !== 0) {
+        this.finishTracking(p);
+        this.note = "Couldn't clear the returned text. Check the terminal.";
+        return;
+      }
+      this.dropPending(p);
+      if (p.key) {
+        this.withdrawn.add(p.key);
+        this.rows = this.rows.filter((r) => r.key !== p.key);
+        this.lastSent = null;
+      }
+      const typed = this.text().trim();
+      this.restore(p, cx);
+      this.note = typed ? "Taken back: the message is in the box again, above what you were typing" : "Taken back: the message is in the box again";
+    } finally { if (scope === this.scope) { this.takingBack = false; this.screenAt = 0; } }
+  }
+
+  queue(key = this.sessionKey) {
+    if (!key) return [];
+    return ((shared(QUEUE) ?? {})[key] ?? []).map((row, i) => {
+      const message = asMessage(row);
+      queueRows.set(message, { scope: this.scope, id: row?.id ?? "legacy-" + i, failed: !!row?.failed });
+      return message;
+    });
+  }
+
+  setQueue(list, key = this.sessionKey) {
+    if (!key) return;
+    const all = { ...(shared(QUEUE) ?? {}) };
+    if (!list.length) delete all[key];
+    else all[key] = list.map(m => {
+      const row = queueRows.get(m);
+      return { ...asMessage(m), id: row?.id ?? (Date.now() + "-" + (++queueSerial)), failed: !!row?.failed };
+    });
+    setShared(QUEUE, all);
+    if (key === this.sessionKey) {
+      if (all[key]?.[0]?.failed) this.note = QUEUE_ERROR;
+      else if (this.note === QUEUE_ERROR) this.note = null;
+    }
+  }
+
+  /** Never apply a delayed click to a replacement, including a duplicate with identical text. */
+  sameQueued(message, expected) {
+    if (!message) return false;
+    if (!expected) return true;
+    const row = queueRows.get(expected);
+    return row?.scope === this.scope && queueRows.get(message)?.id === row.id &&
+      message.text === expected.text && message.images.length === expected.images.length &&
+      message.images.every((p, i) => p === expected.images[i]);
+  }
+
+  queueFailed(m) { return !!queueRows.get(m)?.failed; }
+
+  queueIdle() {
+    return (this.status === "idle" || this.status === "done") && !this.held() && !this.editing &&
+      !this.sending && !this.interrupting && !this.loading && !this.takingBack && this.sourceReady();
+  }
+
+  canSteer(m) {
+    const text = this.p.send.cleanText(m?.text);
+    return Boolean((text || m?.images?.length) && !/^[!/]/.test(text) && this.status === "working" &&
+      !this.held() && !this.editing && !this.sending && !this.interrupting &&
+      !this.loading && !this.takingBack && this.sourceReady());
+  }
+
+  // ------------------------------------------------------------------ the command list
+
+  /** Built-ins are available immediately. Only scan local skills and commands, never start a CLI. */
+  scanDisk(cx) {
+    const cwd = this.sess?.cwd, commands = this.p.commands;
+    if (!cwd || Date.now() - (catalogs.get(cwd)?.at ?? 0) < 20000) return;
+    const catalog = commands.fallback(), scope = this.scope;
+    catalogs.set(cwd, { at: Date.now(), catalog: catalogs.get(cwd)?.catalog ?? catalog });
+    cx.spawn(async (cx) => {
+      const found = await commands.scan(cwd).catch(() => []);
+      catalogs.set(cwd, { at: Date.now(), catalog: commands.withFound(catalog, found) });
+      if (scope !== this.scope || this.menu?.kind !== "slash") return;
+      this.updateMenu(); cx.notify();
+    });
+  }
+
+  /** The folder's files for the @ menu (git's list, else the top two levels), kept a minute. */
+  loadFiles(cx) {
+    const cwd = this.sess?.cwd;
+    if (!cwd || this.filesLoading) return;
+    const had = fileLists.get(cwd);
+    if (had && Date.now() - had.at < 60000) return;
+    const scope = this.scope;
+    this.filesLoading = true;
+    cx.spawn(async (cx) => {
+      let files = [];
+      const r = await exec("git", ["ls-files", "--cached", "--others", "--exclude-standard"], { cwd, timeout: 8000 }).catch(() => null);
+      if (r?.code === 0) files = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 20000);
+      else {
+        for (const n of (await readdir(cwd).catch(() => [])) ?? []) {
+          if (n.startsWith(".")) continue;
+          const sub = await readdir(`${cwd}/${n}`).catch(() => null);
+          if (sub) for (const m of sub.slice(0, 200)) files.push(`${n}/${m}`); else files.push(n);
+        }
+      }
+      fileLists.set(cwd, { at: Date.now(), files });
+      if (scope !== this.scope) return;
+      this.filesLoading = false;
+      if (this.menu?.kind === "at") this.updateMenu();
+      cx.notify();
+    });
+  }
+
+  // ------------------------------------------------------------------ the composer
+
+  /** The composer's message: its text with "[Image k]" where each picture sits (send.js). */
+  text() { return (this.slash ? this.single.value() : contentToMessage(this.input.content()).text).replace(/\n$/, ""); }
+  /** Puts a message in the composer; `images` are the pictures its marks point at. */
+  setText(v, cx, images = this.images) {
+    this.endHistory();
+    const slash = !this.excerpt && !images.length && (Boolean(menuOf(v)?.kind === "slash") || (/^\/\S*( [^\n]*)?$/.test(v) && this.slash));
+    const content = messageToContent(slash ? "" : v, slash ? [] : images, () => `img-${++this.tokenN}`);
+    this.input.set_value(content);
+    this.images = contentToMessage(content).images;
+    this.single.set_value(slash ? v : "");
+    this.slash = slash;
+    const end = slash ? v.length : content.text.length;
+    (slash ? this.single : this.input).set_selected_range({ start: end, end });
+    this.updateMenu();
+    cx?.notify();
+  }
+  focusInput() { (this.slash ? this.single : this.input).focus(); }
+
+  /** What the empty box says: what a message does now (queue, decline, answer, keep planning). */
+  placeholderNow() {
+    const short = this.mw > 0 && this.mw < fs(510);
+    if (this.status === "blocked" && this.dialog) {
+      if (this.askPending) return short ? "compactAsk" : "ask";
+      if (this.dialogKind === "permission") return short ? "compactPermission" : "permission";
+      if (this.dialogKind === "plan") return short ? "compactPlan" : "plan";
+    }
+    if (this.status === "working") {
+      return short ? "compactWorking" : "working";
+    }
+    return "idle";
+  }
+
+  /** A textarea for each placeholder (menus.js placeholders), for agent `name`. Never from render:
+   *  init, and the event that finds the agent's name changed. What is in the box stays. */
+  makeInputs(name) {
+    const was = this.input ?? null;
+    this.inputsFor = name;
+    this.inputs = new Map(Object.entries(placeholders(name)).map(([kind, placeholder]) => {
+      const s = TextareaState.new({ placeholder });
+      s.set_auto_grow(1, 8);            // one line to start, as tall as 8 before it scrolls
+      s.on("submit", (e, cx) => { if (!e.shift) this.submit(cx, { steer: Boolean(e.secondary) }); });
+      s.on("change", (_e, cx) => this.typed(cx));
+      s.on("paste_other", (_e, cx) => this.pasteImage(cx));
+      s.on("focus", (_e, cx) => { this.inputFocused = true; this.switchInput(this.placeholderNow(), cx); });
+      s.on("blur", () => { this.inputFocused = false; });
+      return [kind, s];
+    }));
+    this.input = this.inputs.get(this.placeholderNow?.() ?? "idle") ?? this.inputs.get("idle");
+    if (was) { try { this.input.set_value(was.content()); } catch {} if (this.inputFocused) this.input.focus(); }
+  }
+
+  /** To the textarea for placeholder `kind`, while the box is empty; it keeps the keyboard if the
+   *  box had it. Switches only (never makes one). */
+  switchInput(kind, cx) {
+    const want = this.inputs.get(kind);
+    if (!want || want === this.input || this.slash || this.input.value() !== "" || this.images.length) return;
+    const focused = this.inputFocused;
+    this.input = want;
+    if (focused) cx.timer.after(0, () => { if (this.input === want && !this.menu?.fontKey) want.focus(); });
+  }
+
+  /** Render: the placeholder that fits now, but only while the box doesn't have the keyboard: an
+   *  input method may be composing in it, which a mod can't see, and a switch would drop it. With
+   *  the keyboard it switches when the box takes it (focus) and when a message is sent. */
+  pickInput(cx) {
+    if (!this.inputFocused) this.switchInput(this.placeholderNow(), cx);
+  }
+
+
+  /** Preserve literal newlines, inline file/image chips and the native UTF-16 selection. */
+  snapshot() {
+    const editor = this.slash ? this.single : this.input;
+    return { slash: this.slash, content: editor.content(), range: editor.selected_range(), editing: this.editing, excerpt: this.excerpt };
+  }
+
+  restoreSnapshot(d, cx) {
+    this.endHistory();
+    this.slash = d.slash; this.editing = d.editing; this.excerpt = d.excerpt ?? null;
+    this.input.set_value(d.slash ? "" : d.content);
+    this.single.set_value(d.slash ? d.content : "");
+    this.images = contentToMessage(this.input.content()).images;
+    (d.slash ? this.single : this.input).set_selected_range(d.range);
+    this.updateMenu();
+    cx.notify();
+  }
+
+  keepDraft() {
+    if (!this.sessionKey) return;
+    const d = this.histDraft ?? this.snapshot();
+    // A preflight still waiting to dispatch will be refused after a switch. Keep its text too.
+    const typing = this.pending_sends.filter((p) => p.position == null && !p.fromQueue && !p.fromPicker);
+    if (this.sendJob && !this.sendJob.fromQueue && !this.sendJob.fromPicker && this.sendJob.position == null && !typing.includes(this.sendJob)) typing.push(this.sendJob);
+    if (typing.length) {
+      let draft = contentToMessage(d.content);
+      for (const p of typing.reverse()) draft = prependDraft(p, draft);
+      drafts.set(this.sessionKey, { ...draft, excerpt: d.excerpt });
+    } else if (d.content.text || d.editing != null || d.excerpt) drafts.set(this.sessionKey, d);
+    else drafts.delete(this.sessionKey);
+  }
+
+  takeDraft(cx) {
+    const d = drafts.get(this.sessionKey);
+    if (d?.content) this.restoreSnapshot(d, cx);
+    else { this.excerpt = d?.excerpt ?? null; this.setText(d?.text ?? "", cx, d?.images ?? []); }
+  }
+
+  endHistory() {
+    this.histAt = -1; this.histRows = null; this.histDraft = null; this.histText = null;
+  }
+
+  /** A stable history while new messages arrive. Recalling /commands does not open a menu. */
+  recall(key, cx) {
+    if (!this.histRows) {
+      this.histRows = [...this.tl.history];
+      this.histDraft = this.snapshot();
+    }
+    this.histAt = key === "up" ? Math.min(this.histRows.length - 1, this.histAt + 1) : this.histAt - 1;
+    if (this.histAt < 0) { this.restoreSnapshot(this.histDraft, cx); return; }
+    const text = this.histRows[this.histRows.length - 1 - this.histAt];
+    this.histText = text; this.excerpt = null;
+    this.images = []; this.input.set_value(text);
+    const end = key === "up" && text.includes("\n") ? text.indexOf("\n") : text.length;
+    this.input.set_selected_range({ start: end, end });
+    cx.notify();
+  }
+
+  /** After an edit: the pictures are the tokens left, numbered again in order. */
+  syncImages() {
+    const content = this.input.content();
+    this.images = contentToMessage(content).images;
+    const spans = [...(content.tokens ?? [])].sort((a, b) => a.range.start - b.range.start);
+    let k = 0;
+    const labels = spans.map((s) => (isFileToken(s.token) ? s.token.label : `Image ${++k}`));
+    if (spans.every((s, i) => s.token.label === labels[i])) return;
+    const sel = this.input.selected_range();
+    this.input.set_value({ text: content.text, tokens: spans.map((s, i) => ({ range: s.range, token: { ...s.token, label: labels[i] } })) });
+    this.input.set_selected_range(sel);
+  }
+
+  /** A picture put where the cursor is, as a token (pasted, dropped or picked). */
+  addImage(path, cx) {
+    if (this.slash) this.leaveSlash(cx, "");
+    this.input.replace_with_token({ id: `img-${++this.tokenN}`, text: String(path), label: `Image ${this.images.length + 1}` });
+    this.syncImages();
+  }
+
+  /** A file that isn't a picture, as a chip where the cursor is (its name; sent as "@path"). */
+  addFile(path, cx) {
+    if (this.slash) this.leaveSlash(cx, "");
+    this.input.replace_with_token({ id: `file-${++this.tokenN}`, text: `@${mentionText(path, this.sess?.cwd ?? null)}`, label: String(path).split(/[\\/]/).pop() });
+    this.input.replace(" ");
+  }
+
+  /** A file chip clicked (its ✕): the chip goes. */
+  removeFile(id, cx) {
+    const content = this.input.content();
+    const s = (content.tokens ?? []).find((x) => x.token.id === id);
+    if (!s) return;
+    const end = content.text[s.range.end] === " " ? s.range.end + 1 : s.range.end;
+    const cut = end - s.range.start;
+    this.input.set_value({ text: content.text.slice(0, s.range.start) + content.text.slice(end),
+      tokens: content.tokens.filter((x) => x !== s).map((x) => (x.range.start > s.range.start ? { ...x, range: { start: x.range.start - cut, end: x.range.end - cut } } : x)) });
+    this.input.set_selected_range({ start: s.range.start, end: s.range.start });
+    this.typed(cx);
+    this.focusInput();
+  }
+
+  /** A picture's ✕ in the composer: its token goes, and the marks after it count down. */
+  removeImage(i, cx) {
+    const m = contentToMessage(this.input.content());
+    const text = m.text.replace(`[Image ${i + 1}]`, "").replace(/\[Image (\d+)\]/g, (s, k) => (Number(k) > i + 1 ? `[Image ${Number(k) - 1}]` : s));
+    this.setText(text, cx, m.images.filter((_, j) => j !== i));
+    this.focusInput();
+  }
+
+  /** Each change: the menus follow the text; a / at the start moves to the one-row line. */
+  typed(cx) {
+    if (this.menu?.kind === "model" || this.menu?.kind === "reading") this.closeMenu(cx);
+    const v = this.slash ? this.single.value() : this.input.value();
+    if (this.histAt >= 0 && !this.slash && v === this.histText) return;
+    this.endHistory();
+    // Emptied by a key (nothing is being composed then): the box says what fits now.
+    if (!this.slash && v === "") this.switchInput(this.placeholderNow(), cx);
+    if (!this.excerpt && !this.slash && /^\/[^\s\n]*$/.test(v)) {
+      this.slash = true; this.single.set_value(v); this.single.set_selected_range({ start: v.length, end: v.length }); this.input.set_value("");
+      const current = this.currentTarget();
+      cx.timer.after(0, () => { if (current() && this.slash) this.single.focus(); });
+    } else if (this.slash && !v.startsWith("/")) this.leaveSlash(cx, "");
+    if (!this.slash) this.syncImages();
+    if (this.slash) this.scanDisk(cx);
+    this.updateMenu();
+    if (this.menu?.kind === "at") this.loadFiles(cx);
+    cx.notify();
+  }
+
+  leaveSlash(cx, add) {
+    const v = this.single.value() + add;
+    this.slash = false;
+    this.input.set_value(v); this.input.set_selected_range({ start: v.length, end: v.length }); this.single.set_value("");
+    const current = this.currentTarget();
+    cx.timer.after(0, () => { if (current() && !this.slash) this.input.focus(); });
+    this.updateMenu();
+    cx.notify();
+  }
+
+  updateMenu() {
+    const next = menuOf(this.text());
+    const m = this.excerpt && next?.kind === "slash" ? null : next;
+    if (this.menu && !["slash", "at"].includes(this.menu.kind) && !m) return;   // a chip's pick stays
+    if (!m) { this.menu = null; this.drawerOn = null; this.drawerWant = null; return; }
+    const cwd = this.sess?.cwd;
+    if (m.kind === "slash") {
+      const cat = catalogs.get(cwd)?.catalog ?? this.p.commands.fallback();
+      const list = menuItems(cat, m.query, 60, { inline: Boolean(m.inline) });
+      const total = m.inline ? (cat?.commands ?? []).filter((c) => c.skill && c.source !== "MCP").length : cat?.commands.length ?? 0;
+      this.menu = { kind: "slash", query: m.query, start: m.start, inline: Boolean(m.inline), items: list, at: Math.min(this.menu?.kind === "slash" ? this.menu.at : 0, Math.max(0, list.length - 1)), total };
+    } else {
+      const list = fileItems(fileLists.get(cwd)?.files ?? [], m.query, 40);
+      this.menu = { kind: "at", query: m.query, start: m.start, items: list, at: 0 };
+    }
+    this.showDrawer(this.menu.kind);
+  }
+
+  /** A drawer comes in: drawn at opacity 0, then 1 (150 ms; render turns it on a frame later). */
+  showDrawer(id) {
+    if (this.drawerOn === id) return;
+    this.drawerWant = id;
+  }
+
+  /** `outside`: a press outside a chip's card closed it, so that chip's own click right after
+   *  doesn't open it again. */
+  closeMenu(cx, outside = false) {
+    if (outside && this.menu) this.menuShut = { kind: this.menu.kind, at: Date.now() };
+    this.menu = null; this.drawerOn = null; this.drawerWant = null; cx.notify();
+  }
+  justShut(kind) { return this.menuShut?.kind === kind && Date.now() - this.menuShut.at < 300; }
+
+  pickMenu(i, cx, run = true) {
+    const m = this.menu;
+    if (!m) return;
+    const item = m.items[i];
+    if (item == null) return;
+    if (m.kind === "slash" && m.inline) {
+      // Mid-sentence: the skill's name goes in where the / is, as Claude Code's Tab puts it.
+      const cur = this.text();
+      this.menu = null; this.drawerOn = null; this.drawerWant = null;
+      this.setText(`${cur.slice(0, m.start)}/${item.name} `, cx);
+    } else if (m.kind === "slash") {
+      const v = `/${item.name} `;
+      this.menu = null; this.drawerOn = null; this.drawerWant = null;
+      if (run && !item.hint && !this.p.commands.opensInTerminal(item.name, "x")) { this.setText(`/${item.name}`, cx); this.submit(cx); return; }
+      this.setText(v, cx);
+    } else if (m.kind === "at") {
+      const cur = this.text();
+      const v = `${cur.slice(0, m.start)}@${item.includes(" ") ? `"${item}"` : item} `;
+      this.menu = null; this.drawerOn = null; this.drawerWant = null;
+      this.setText(v, cx);
+    } else if (m.kind === "mode") {
+      this.pickMode(item, cx);
+      return;
+    } else if (m.kind === "model") {
+      this.chooseModelSetting(m, "model", i, cx);
+      return;
+    }
+    this.focusInput();
+    cx.notify();
+  }
+
+  /** Which of ↑ ↓ Tab Esc keyDown would take now (keys.js). */
+  wantedKeys() {
+    if (this.menu?.kind === "reading") return new Set(["escape"]);
+    if (this.menu?.kind === "model") return new Set(["up", "down", "left", "right", "tab", "shift-tab", "escape"]);
+    const editor = this.slash ? this.single : this.input;
+    return wantedKeys({ menu: this.menu, slash: this.slash, text: editor.value(), range: editor.selected_range(), histAt: this.histAt,
+      history: this.histRows?.length ?? this.tl?.history?.length ?? 0, preview: this.preview,
+      usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing), working: this.status === "working", asking: this.dialogKind === "other",
+      pending: Boolean(this.activeSend()) });
+  }
+
+  /** The composer's keys: the menus' ↑ ↓ Tab Enter Esc, Alt+digit for a question's options,
+   *  ↑ ↓ at the first/last line for history, Esc to stop. */
+  keyDown(e, cx) {
+    if (e.isComposing || e.composing || e.keyCode === 229) return false;
+    const k = e.keystroke ?? e.key;
+    if (this.preview && k === "escape") { this.closePreview(cx); cx.stop_propagation(); return true; }
+    if (this.usageOpen && k === "escape") { this.closeUsage(cx); cx.stop_propagation(); return true; }
+    const m = this.menu;
+    if (m?.kind === "reading") return readingKey(this, k, cx);
+    if (m?.kind === "model" && k !== "escape" && this.wantedKeys().has(k)) return this.moveModelChoice(m, k, cx);
+    if (m && m.items.length && (k === "up" || k === "down")) {
+      m.at = (m.at + (k === "down" ? 1 : m.items.length - 1)) % m.items.length; this.menuJump = true; cx.stop_propagation(); cx.notify(); return true;
+    }
+    if (k === "shift-tab" && !this.slash) { this.cycleMode(cx); cx.stop_propagation(); return true; }
+    if (m && k === "tab") { this.pickMenu(m.at, cx, false); cx.stop_propagation(); return true; }
+    if (m && k === "escape") { this.closeMenu(cx); cx.stop_propagation(); return true; }
+    if (!m && k === "escape" && this.editing) { this.cancelEdit(cx); cx.stop_propagation(); return true; }
+    if (!m && k === "escape" && this.dialog && this.dialogKind === "other") { this.cancelDialog(cx); cx.stop_propagation(); return true; }
+    const digit = /^alt-([1-9])$/.exec(k);
+    if (digit) {
+      const n = Number(digit[1]);
+      if (this.askPending && this.status === "blocked") this.askPick(n - 1, cx);
+      else if (this.dialog && this.dialog.options.some((o) => o.n === n)) this.answerOption(n, cx);
+      cx.stop_propagation();
+      return true;
+    }
+    if (!m && (k === "up" || k === "down") && this.wantedKeys().has(k)) {
+      this.recall(k, cx);
+      cx.stop_propagation();
+      return true;
+    }
+    if (!m && k === "escape" && (this.sendJob || this.status === "working" || this.activeSend())) {
+      this.stopTurn(cx); cx.stop_propagation(); return true;
+    }
+    return false;
+  }
+
+  // ------------------------------------------------------------------ sending
+
+  /** Enter or Send: what it does depends on what Claude is doing. Working: queued (steer: typed
+   *  in now, read at Claude's next step). A question: the answer, or for a permission, "no, do
+   *  this instead". A command that draws in the terminal switches there. */
+  submit(cx, { steer = false } = {}) {
+    if (this.menu?.kind === "reading") { this.closeMenu(cx); return; }
+    if (!this.sourceReady() || (steer && this.held() && !this.editing)) return;
+    if (this.menu?.kind === "model") {
+      const m = this.menu;
+      if (!m.slider) this.chooseModelSetting(m, "model", m.at, cx);
+      else if (m.eff >= 0 && m.efforts[m.eff] !== m.effort) this.chooseModelSetting(m, "effort", m.eff, cx);
+      else this.closeMenu(cx);
+      return;
+    }
+    // Quotes are separate from the editor, so ordinary editing, history and
+    // image tokens cannot corrupt them. Serialize only on explicit submission.
+    if (this.excerpt && !this.editing && this.held()) {
+      this.note = "Answer in the terminal or remove the quote before answering this question.";
+      cx.notify(); return;
+    }
+    const message = () => this.p.send.cleanText((this.excerpt ? quoted(this.excerpt.source, this.excerpt.text) : "") + this.text());
+    // During an edit Enter saves the literal text, even if a dialog or suggestion appeared.
+    // Tab still completes a command or mention explicitly.
+    if (this.editing) {
+      const text = message();
+      if (text || this.images.length) this.finishEdit(cx, { text, images: [...this.images] });
+      return;
+    }
+    if (this.menu?.kind === "mode" && !this.text().trim()) {
+      this.pickMenu(this.menu.at, cx);
+      return;
+    }
+    if (!this.excerpt && this.menu && ["slash", "at"].includes(this.menu.kind) && this.menu.items.length && !/\s/.test(this.text().slice(1))) {
+      const it = this.menu.items[this.menu.at];
+      if (this.menu.kind === "at" || (it && `/${it.name}` !== this.text())) { this.pickMenu(this.menu.at, cx); return; }
+    }
+    const text = message();
+    const images = [...this.images];
+    if (images.length && this.status === "blocked" && (this.askPending || this.dialogKind === "permission" || this.dialogKind === "plan")) {
+      this.note = "This answer only takes text. Send pictures after the question closes.";
+      cx.notify(); return;
+    }
+    if (this.status === "blocked" && this.askPending) { this.askSubmit(text, cx); return; }
+    if (!text && !images.length) return;
+    const clear = () => {
+      this.excerpt = null; this.setText("", cx, []); this.note = null; this.histAt = -1; this.menu = null; this.drawerOn = null; this.drawerWant = null;
+      // Sent, with nothing composed yet: the box says what the next message does (Claude works now).
+      this.switchInput(this.status === "blocked" ? this.placeholderNow() : "working", cx);
+    };
+    if (this.status === "blocked" && this.dialog && (this.dialogKind === "permission" || this.dialogKind === "plan")) {
+      if (this.settling()) return;
+      clear();
+      this.sendNow({ text, images: [] }, cx, false, { decline: this.dialog.sig });
+      return;
+    }
+    if (text.startsWith("/") && !images.length) { clear(); this.sendCommand(text, cx); return; }
+    if (steer && this.canSteer({ text, images })) { clear(); this.sendNow({ text, images }, cx, true); return; }
+    if (!this.queueIdle() || this.queue().length) {
+      this.setQueue([...this.queue(), { text, images }]); clear(); this.pinned = true; cx.notify(); return;
+    }
+    clear();
+    this.sendNow({ text, images }, cx, false);
+  }
+
+  sendNow(m, cx, steer, { queueIndex = null, decline = null, fromPicker = false } = {}) {
+    if (!this.sourceReady()) return;
+    const fromQueue = queueIndex != null, key = this.sessionKey;
+    if (!decline && (this.loading || this.takingBack)) {
+      if (!fromQueue) this.setQueue([...this.queue(), m]);
+      cx.notify(); return;
+    }
+    const addr = this.addr, scope = this.scope, provider = this.p, current = this.currentTarget();
+    const command = !decline && !steer && m.text.startsWith("/") && !m.images.length;
+    const [name, ...args] = command ? m.text.slice(1).split(/\s+/) : [];
+    const term = command && provider.commands.opensInTerminal(name, args.join(" "));
+    const setting = command && !term && (name === "model" || name === "effort")
+      ? { name, target: args.join(" ").trim(), before: this.modelState()[name], key: this.receipts?.[name + "Key"] } : null;
+    const job = { ...m, steer, fromQueue, fromPicker, at: ++this.sendSeq, state: "sending" };
+    this.sendJob = job;
+    if (!term) this.pending_sends.push(job);
+    this.pinned = true;
+    this.busy(cx, async (io, task) => {
+      io.cancelled = () => job.cancelled || !current();
+      let removed = false, deferred = false;
+      io.beforeSend = (terminal) => {
+        if (!decline) {
+          // Recheck after the adapter's prompt reads. A new question must not receive
+          // text, and a steer must not jump the queue after the active turn ends.
+          const latest = terminals().find(t => t.address === addr);
+          const observed = latest?.report?.state ?? latest?.status?.state ??
+            (typeof latest?.status === "string" ? latest.status : null);
+          const states = [this.status, terminal.status?.state];
+          if (observed) states.push(observed);
+          const ready = states.every(status => steer ? status === "working" && !this.bg :
+            status === "idle" || status === "done" || (status === "working" && !!this.bg));
+          if (!ready || this.held() || this.editing || this.interrupting) {
+            deferred = true;
+            return false;
+          }
+        }
+        if (fromQueue) {
+          const q = this.queue();
+          if (!this.sameQueued(q[queueIndex], m)) { deferred = true; return false; }
+          q.splice(queueIndex, 1);
+          this.setQueue(q);
+          removed = true;
+        }
+        // Snapshot immediately before hc send, not on enqueue and not after its promise.
+        job.position = (this.log?.records.length ?? 0) - (this.log?.prepended ?? 0);
+        this.lastSent = null;
+        for (const p of this.pending_sends) if (p.state === "unconfirmed") p.retired = true;
+        this.screenAt = 0;
+      };
+      io.followUp = (check) => task.spawn(async (next) => {
+        if (!current()) return;
+        const result = await check(this.sourceIO(next));
+        if (!result.ok && current() && this.pending_sends.includes(job)) {
+          this.dropPending(job); this.note = result.note; next.notify();
+        }
+      });
+      let r;
+      try {
+        if (io.cancelled()) r = { ok: false, reason: "cancelled", note: provider.send.NOTES.cancelled };
+        else if (decline) r = await provider.send.declineWith(io, addr, decline, m.text);
+        else if (command && !term) r = await provider.send.sendCommand(io, addr, m.text);
+        else r = await provider.send.sendText(io, addr, m.text, { images: m.images, steer });
+      } catch (e) {
+        r = { ok: false, note: String(e?.message ?? e) };
+      }
+      // Until dispatch the queue still owns this row. Restore a failed paste to
+      // its original session even if a tab switch happened during hc send.
+      const waiting = deferred || r.reason === "working" || r.reason === "blocked";
+      if (!r.ok && fromQueue && !job.key) {
+        const q = this.queue(key);
+        if (removed) q.splice(Math.min(queueIndex, q.length), 0, m);
+        // Flag only definitive automatic failures. Do not paste the same row every
+        // poll or when its tab reopens. Saving an edit gives it a new identity.
+        const failed = !steer && !waiting && (removed || (current() && this.sameQueued(q[queueIndex], m)));
+        if (failed) queueRows.get(removed ? m : q[queueIndex]).failed = true;
+        if (removed || failed) this.setQueue(q, key);
+      }
+      if (scope !== this.scope) return r;
+      if (this.sendJob === job) this.sendJob = null;
+      if (setting) {
+        if (r.ok) {
+          this.modelWatch = { ...setting, until: Date.now() + 10000 };
+          if (setting.name === "model") this.modelReadUntil = this.modelWatch.until;
+        }
+        this.syncModelCard();
+      }
+      if (r.ok) {
+        job.submitted = true; job.aside = r.aside;
+        if (fromQueue && this.note === STEER_ERROR) this.note = null;
+        if (term && current()) this.toTerminal();
+      } else {
+        this.dropPending(job);
+        if (this.lastSent === job) this.lastSent = null;
+        if (fromQueue) {
+          if (waiting || !current() || job.key) return { ok: true };
+          return { ok: false, note: steer ? STEER_ERROR : QUEUE_ERROR };
+        }
+        if (waiting && !(fromPicker && r.reason === "blocked")) {
+          this.setQueue([...this.queue(), m]);
+          return { ok: true };
+        }
+        // The model card never removed anything from the composer.
+        if (!fromPicker) this.restore(job, task);
+      }
+      return r;
+    });
+  }
+
+  /** A question is on screen (reported blocked or not): what's sent waits in the queue. */
+  held() { return this.status === "blocked" || Boolean(this.dialog); }
+
+  /** Esc for the question on screen, if it's still the same one. */
+  cancelDialog(cx) {
+    const d = this.dialog;
+    if (!d || this.settling()) return;
+    this.dispatchStop(cx, (io, addr) => this.p.send.cancelDialog(io, addr, d.sig));
+  }
+
+  /** A slash command: sent like a message (queued while Claude works); one that draws a screen
+   *  in the terminal (/resume, /model with nothing after it) switches the tab there. */
+  sendCommand(command, cx, fromPicker = false) {
+    if (!this.sourceReady()) return;
+    const m = { text: command, images: [] };
+    if (!this.queueIdle() || this.queue().length) {
+      this.setQueue([...this.queue(), m]); cx.notify(); return;
+    }
+    this.sendNow(m, cx, false, { fromPicker });
+  }
+
+  /** Serializes typing steps. Esc and supplemental screen checks run outside this lane. */
+  busy(cx, step) {
+    if (!this.sourceReady()) return;
+    const scope = this.scope, current = this.currentTarget();
+    this.sending = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      if (scope !== this.scope) return;
+      const io = this.sourceIO(cx, current);
+      // One step at a time: a model then its effort, picked quickly, must not type over each other.
+      const prev = this.lane;
+      const run = (async () => {
+        await prev;
+        if (scope !== this.scope) return null;
+        try { return await step(io, cx); }
+        catch (e) { return { ok: false, note: String(e?.message ?? e) }; }
+      })();
+      this.lane = run;
+      const r = await run;
+      if (scope !== this.scope) return;
+      if (this.lane === run) { this.sending = false; this.lane = null; }
+      if (r && !r.ok && r.note) this.note = r.note;
+      this.dirty = true; this.screenAt = 0;
+      cx.notify();
+    });
+  }
+
+  /** A card that came up less than 400 ms ago takes no key or click: one meant for what was
+   *  there before must not answer it. (Each answer also reads the screen again first and sends
+   *  nothing when the question there is another: send.js `answer`.) */
+  settling() { return Date.now() - (this.dialogAt ?? 0) < 400; }
+
+  answerOption(n, cx) {
+    const d = this.dialog;
+    if (!d || this.settling()) return;
+    this.busy(cx, async (io) => {
+      const r = await this.p.send.answer(io, this.addr, d.sig, n);
+      if (this.dialog === d && r.ok) this.dialog = null;
+      return r;
+    });
+  }
+
+  // Read independently of the queue. A late read cannot repaint another
+  // terminal, a resumed session or a view whose switch was just turned off.
+  refreshUsage(cx, force = false) {
+    const usage = this.p.usage, session = this.sess?.id;
+    if (!usage?.read || !session) return;
+    const option = usage.option(), now = Date.now();
+    if (option === false) {
+      this.limitsRequest = null;
+      if (this.limits) { this.limits = null; this.limitsAt = 0; cx.notify(); }
+      return;
+    }
+    if (this.limitsRequest || (!force && this.limits?.option === option &&
+      now - this.limitsAt < (this.usageOpen || this.status === "working" ? 2000 : 10000))) return;
+    const current = this.currentTarget(), request = this.limitsRequest = {};
+    cx.spawn(async (cx) => {
+      const data = await usage.read(session, option).catch(() => null);
+      if (this.limitsRequest !== request) return;
+      this.limitsRequest = null;
+      if (!current() || this.sess?.id !== session || option !== usage.option()) return;
+      const next = { session, option, ...data };
+      const expired = [next.saved?.five, next.saved?.seven].some(x => x?.resetsAt > this.limitsAt && x.resetsAt <= now);
+      const changed = expired || this.usageOpen || JSON.stringify(this.limits) !== JSON.stringify(next);
+      this.limitsAt = now; this.limits = next;
+      if (changed) cx.notify();
+    });
+  }
+
+  openUsageSettings(cx) {
+    this.closeUsage(cx);
+    run("app.settings", { section: "look" });
+  }
+
+  /** The usage card: open it (fading in), or close it. A press outside closes it
+   *  first, so the chip's own click right after doesn't open it again. */
+  toggleUsage(cx, from = "ctx") {
+    if (this.usageOpen) return this.closeUsage(cx);
+    if (Date.now() - this.usageClosedAt < 300) return;
+    if (this.menu) this.closeMenu(cx);
+    this.usageFrom = from;
+    this.usageOpen = true; this.usageOn = false; cx.notify();
+    this.refreshUsage(cx, true);
+    cx.timer.after(16, (cx) => { if (this.usageOpen) { this.usageOn = true; cx.notify(); } });
+  }
+
+  closeUsage(cx, outside = false) {
+    if (!this.usageOpen) return;
+    this.usageOpen = false; this.usageOn = false;
+    if (outside) this.usageClosedAt = Date.now();
+    cx.notify();
+  }
+
+  /** All terminal writes, including each key of a multi-step answer, recheck the live
+   *  terminal and the PID registration. A stale shared address is never sufficient. */
+  sourceIO(cx, current = this.currentTarget()) {
+    const { addr, sess, p } = this;
+    const failed = { code: 1, stdout: "", stderr: "Claude Code session changed" };
+    const io = {
+      pause: (ms) => cx.sleep(ms),
+      cancelled: () => !current(),
+      hc: async (args) => {
+        if (!current()) return failed;
+        const op = args[0], target = op === "interrupt" || op === "get" ? args.at(-1) : args[1] === "--force" ? args[2] : args[1];
+        if (target !== addr) return failed;
+        if (op === "get" || op === "read") return hc(args);
+        if (!["send", "keys", "interrupt"].includes(op)) return failed;
+        const k = await this.terminalDetails(addr);
+        if (!current() || this.terminalPid(k) !== sess.pid) return failed;
+        const status = k.status?.state;
+        if (op === "interrupt" && status !== "working") return failed;
+        if ((io.stopping || (op === "keys" && args[2] === "ctrl+s")) && status === "blocked") return failed;
+        if (op === "keys" && args[2] === "ctrl+c" && (status === "working" || status === "blocked")) return failed;
+        const s = await p.findSession(sess.pid, sess, k.foreground?.cwd ?? k.cwd).catch(() => null);
+        if (!current() || s?.id !== sess.id || s.pid !== sess.pid || s.cwd !== sess.cwd) return failed;
+        if (op === "send") {
+          if (io.cancelled()) return failed;
+          if (io.beforeSend?.(k) === false) return failed;
+        }
+        return hc(args);
+      },
+    };
+    return io;
+  }
+
+  /** Esc and Stop do not wait on a paste, an unknown-command probe or a settings change. */
+  stopTurn(cx) {
+    const job = this.sendJob;
+    if (job && job.position == null) { job.cancelled = true; return; }
+    const pending = this.activeSend();
+    if (!pending && this.status !== "working") return;
+    this.dispatchStop(cx, async (io, addr) => {
+      io.stopping = true;
+      io.working = () => { if (pending) pending.sawWork = true; };
+      const r = await this.p.send.interrupt(io, addr, { pending: Boolean(pending && !pending.stopRequested) });
+      if (r.ok && pending) pending.stopRequested = true;
+      return r;
+    });
+  }
+
+  dispatchStop(cx, stop) {
+    if (this.interrupting) return;
+    const addr = this.addr, scope = this.scope, current = this.currentTarget();
+    if (!current()) return;
+    this.interrupting = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (!current()) return;
+        const r = await stop(this.sourceIO(cx), addr);
+        if (current() && !r.ok && r.note) this.note = r.note;
+      } finally {
+        if (scope === this.scope) {
+          this.interrupting = false; this.dirty = true; this.screenAt = 0;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  /** The permission mode chip's menu: each mode and what it does, the current one ticked.
+   *  Opening it changes nothing. */
+  openMode(cx) {
+    if (this.menu?.kind === "mode") { this.closeMenu(cx); return; }
+    if (this.justShut("mode")) return;
+    this.closeUsage(cx);
+    const now = this.modeNow();
+    const list = MODE_LIST.map((m) => ({ ...m, current: m.value === now }));
+    this.menu = { kind: "mode", title: "Permission mode", items: list, at: Math.max(0, list.findIndex((x) => x.current)), confirm: false };
+    this.drawerOn = null; this.drawerWant = null;
+    this.menuJump = true;
+    this.showDrawer("mode");
+    cx.notify();
+  }
+
+  /** A mode picked: Shift+Tab until the terminal shows it (send.js switchMode). Full access asks
+   *  once more in the menu first. */
+  pickMode(item, cx, sure = false) {
+    if (item.current) { this.closeMenu(cx); this.focusInput(); return; }
+    if (item.value === "bypassPermissions" && !sure) { this.menu.confirm = true; cx.notify(); return; }
+    this.closeMenu(cx);
+    this.focusInput();
+    this.busy(cx, (io) => this.p.send.switchMode(io, this.addr, item.value));
+  }
+
+  cycleMode(cx) {
+    this.busy(cx, async (io) => { const r = await this.p.send.pressKey(io, this.addr, "shift+tab"); await io.pause(400); return r; });
+  }
+
+  modeNow() { return this.line?.mode ?? this.tl?.mode ?? "default"; }
+
+  /** To the terminal: in a pane, its terminal's pane takes the keyboard; in a block that follows
+   *  a map, this tab's entry goes (the layout shows its terminals again) and its pane is focused. */
+  toTerminal() {
+    const w = this.where, addr = this.addr;
+    if (w.follow) {
+      const tab = activeTab(), map = { ...(shared(w.follow) ?? {}) };
+      if (tab && tab in map) { delete map[tab]; setShared(w.follow, map); }
+      if (w.stack && w.back) run("layout.select", { stack: w.stack, child: w.back });
+    }
+    const pane = addr && panes().find((x) => x.terminal === addr);
+    if (pane) run("pane.focus", { pane: pane.pane });
+  }
+
+  // ------------------------------------------------------------------ the queue
+
+  steerQueued(i, cx, expected) {
+    const m = this.queue()[i];
+    if (!this.sameQueued(m, expected) || !this.canSteer(m)) return;
+    this.sendNow(m, cx, true, { queueIndex: i });
+  }
+
+  /** Hold the original separately from both the working copy and the prior composer
+   *  snapshot. A switch away saves all three together under the same session key. */
+  editQueued(i, cx, expected) {
+    if (this.editing || this.sending || this.takingBack || !this.sourceReady()) return;
+    const q = this.queue(), original = q[i];
+    if (!this.sameQueued(original, expected)) return;
+    this.editing = { original, index: i, draft: this.histDraft ?? this.snapshot() };
+    this.closeMenu(cx);
+    this.excerpt = null;
+    this.setText(original.text, cx, [...original.images]);
+    this.setQueue(q.filter((_, j) => j !== i));
+    this.focusInput();
+  }
+
+  finishEdit(cx, replacement) {
+    if (!this.editing || !this.sourceReady()) return;
+    const { original, index, draft } = this.editing, q = this.queue();
+    q.splice(Math.min(index, q.length), 0, replacement ?? original);
+    this.setQueue(q);
+    this.closeMenu(cx);
+    this.restoreSnapshot(draft, cx);
+    this.focusInput();
+  }
+
+  cancelEdit(cx) { this.finishEdit(cx); }
+
+  removeQueued(i, cx, expected) {
+    if (this.editing || this.sending || !this.sourceReady()) return;
+    const q = this.queue();
+    if (!this.sameQueued(q[i], expected)) return;
+    this.setQueue(q.filter((_, j) => j !== i)); cx.notify();
+  }
+
+  // ------------------------------------------------------------------ Claude's question
+
+  askState() {
+    const id = this.pendingTool?.id ?? "-";
+    if (!this.asks.has(id)) this.asks.set(id, { q: 0, answers: this.p.askQuestions(this.pendingTool).map(() => ({ picks: [] })), closed: false });
+    return this.asks.get(id);
+  }
+
+  askPick(i, cx) {
+    if (this.settling()) return;
+    const qs = this.p.askQuestions(this.pendingTool), st = this.askState(), q = qs[st.q];
+    if (!q || i < 0 || i >= q.options.length) return;
+    const a = st.answers[st.q];
+    if (q.multiSelect) a.picks = a.picks.includes(i) ? a.picks.filter((x) => x !== i) : [...a.picks, i].sort((x, y) => x - y);
+    else { a.picks = [i]; if (st.q < qs.length - 1) st.q++; }
+    cx.notify();
+  }
+
+  askGo(d, cx) { const st = this.askState(), n = this.p.askQuestions(this.pendingTool).length; st.q = Math.max(0, Math.min(n - 1, st.q + d)); cx.notify(); }
+
+  /** Sends the answers: the picks, and what is typed as the shown question's own words. */
+  askSubmit(text, cx) {
+    if (this.editing || !this.sourceReady()) return;
+    const qs = this.p.askQuestions(this.pendingTool), st = this.askState(), d = this.dialog;
+    if (!qs.length || !d || this.settling() || this.askSubmitting) return;
+    const answers = st.answers.map((a, i) => ({ picks: a.picks, other: i === st.q ? text : "" }));
+    if (!answers.some((a) => a.picks.length || a.other)) { this.note = "Pick an option or type an answer"; cx.notify(); return; }
+    const scope = this.scope, draft = this.text();
+    this.askSubmitting = true;
+    this.busy(cx, async (io, task) => {
+      try {
+        const r = await this.p.send.answerAsk(io, this.addr, d.sig, qs, answers);
+        if (r.ok && scope === this.scope && this.text() === draft) this.setText("", task);
+        return r;
+      } finally { if (scope === this.scope) this.askSubmitting = false; }
+    });
+  }
+
+  askSkip(cx) { this.cancelDialog(cx); }
+
+  /** A successful local command may arrive before the status bar redraws. Ignore
+   *  the previous value until that bar catches up, including on subsequent polls. */
+  acceptModelReceipts(next, previous) {
+    if (this.receipts && next.modelKey && next.modelKey !== this.receipts.modelKey) {
+      const confirmed = next.model || this.p.modelLabel(this.model ?? "");
+      // The selected model often appears before its effort. Don't fall back
+      // to the ordinary 20 s idle interval in between these two updates.
+      this.modelReadUntil = Date.now() + 10000;
+      this.staleModel = previous.model !== confirmed ? previous.model || null : null;
+      this.staleEffort = null;
+      if (previous.model !== confirmed) { this.line.model = null; this.line.effort = null; }
+    }
+    if (this.receipts && next.effortKey && next.effortKey !== this.receipts.effortKey) {
+      this.staleEffort = previous.effort !== next.effort ? previous.effort : null;
+      this.line.effort = next.effort;
+    }
+    this.receipts = next;
+    this.syncModelCard();
+  }
+
+  acceptStatusLine(line) {
+    const fresh = Object.fromEntries(Object.entries(line).filter(([, value]) => value != null));
+    if (this.staleModel && fresh.model === this.staleModel) {
+      delete fresh.model; delete fresh.effort;
+    } else if (fresh.model) {
+      this.staleModel = null;
+      if (fresh.model !== this.modelState().model) {
+        this.line.effort = null;
+        this.staleEffort = null;
+      }
+    }
+    if (fresh.effort && fresh.effort === this.staleEffort) delete fresh.effort;
+    else if (fresh.effort) this.staleEffort = null;
+    this.line = { ...this.line, ...fresh };
+    this.syncModelCard();
+    if (!this.modelWatch && fresh.model && fresh.effort) this.modelReadUntil = 0;
+  }
+
+  /** Keep the chip and card in agreement without treating a click as a receipt. */
+  modelState() {
+    const confirmed = this.receipts?.model || this.p.modelLabel(this.model ?? "");
+    const model = this.line.model || confirmed;
+    const effort = this.line.effort ?? (model === confirmed ? this.receipts?.effort : null) ?? null;
+    return { model, effort };
+  }
+
+  syncModelCard() {
+    const watch = this.modelWatch, state = this.modelState();
+    if (watch) {
+      const now = state[watch.name]?.toLowerCase();
+      const target = this.p.modelLabel(watch.target).toLowerCase();
+      const matched = target === "default" ? now && state[watch.name] !== watch.before :
+        now === target || now?.startsWith(target + " ");
+      if (matched || Date.now() >= watch.until || this.receipts?.[watch.name + "Key"] !== watch.key) this.modelWatch = null;
+    }
+    const m = this.menu;
+    if (m?.kind !== "model") return;
+    const pending = Boolean(this.modelWatch || this.sendJob?.fromPicker);
+    if (m.model !== state.model || m.effort !== state.effort || m.pending !== pending) {
+      this.setModelCard(m.page);
+    }
+  }
+
+  setModelCard(page) {
+    const cat = catalogs.get(this.sess.cwd)?.catalog;
+    const { model, effort } = this.modelState();
+    const choices = modelChoices(cat?.models?.length ? cat : this.p.commands.fallback(),
+      this.log?.records ?? [], this.p.modelLabel, model, effort);
+    // Replace the snapshot so a click from the previous model cannot select a
+    // different item that has moved into the same position.
+    this.menu = { kind: "model", ...choices, page, pageOn: true, slider: page === "slider",
+      pending: Boolean(this.modelWatch || this.sendJob?.fromPicker) };
+    const preview = this.modelWatch?.name === "effort" ? this.modelWatch.target :
+      this.sendJob?.fromPicker ? /^\/effort (\w+)$/.exec(this.sendJob.text)?.[1] : null;
+    if (preview && choices.efforts.includes(preview)) this.menu.eff = choices.efforts.indexOf(preview);
+    this.menuJump = page === "list";
+  }
+
+  /** Opening this chip is local, even if the terminal has a native picker open. */
+  openPick(kind, cx) {
+    if (kind !== "model" || !this.sourceReady()) return;
+    if (this.menu?.kind === kind) { this.closeMenu(cx); return; }
+    if (this.justShut(kind)) return;
+    this.closeUsage(cx);
+    this.setModelCard("slider");
+    this.drawerOn = null; this.showDrawer("model");
+    this.focusInput();
+    cx.notify();
+  }
+
+  modelPage(page, cx) {
+    const m = this.menu;
+    if (m?.kind !== "model" || m.page === page) return;
+    const next = { ...m, page, pageOn: false, slider: page === "slider", drag: false,
+      eff: m.pending ? m.eff : m.efforts.indexOf(m.effort) };
+    this.menu = next;
+    this.menuJump = page === "list";
+    cx.notify();
+    cx.timer.after(16, (cx) => { if (this.menu === next) { next.pageOn = true; cx.notify(); } });
+  }
+
+  /** Preview during a drag. A page switch, new receipt or Esc discards the drag. */
+  effortDown(x, cx, width) {
+    const m = this.menu;
+    if (m?.kind !== "model" || !m.slider || m.pending || this.held() || this.editing) return;
+    const i = stepAt(x, m.efforts.length, width);
+    if (i < 0) return;
+    m.drag = true; m.eff = i; cx.notify();
+  }
+  effortMove(x, cx, width) {
+    const m = this.menu;
+    if (!m?.drag) return;
+    const i = stepAt(x, m.efforts.length, width);
+    if (i >= 0 && i !== m.eff) { m.eff = i; cx.notify(); }
+  }
+  effortUp(cx) {
+    const m = this.menu;
+    if (!m?.drag) return;
+    m.drag = false;
+    this.chooseModelSetting(m, "effort", m.eff, cx);
+  }
+
+  /** Arrow keys and Tab only preview. Enter is the editor's submit event. */
+  moveModelChoice(m, key, cx) {
+    if (key === "up" || key === "down") {
+      this.modelPage("list", cx);
+      m = this.menu;
+      const n = m.items.length;
+      if (n) m.at = m.at < 0 ? (key === "down" ? 0 : n - 1) : (m.at + (key === "down" ? 1 : n - 1)) % n;
+      this.menuJump = true;
+    } else if ((key === "left" || key === "right") && m.efforts.length && !m.pending && !this.held() && !this.editing) {
+      this.modelPage("slider", cx);
+      m = this.menu;
+      m.eff = Math.max(0, Math.min(m.efforts.length - 1, m.eff + (key === "right" ? 1 : -1)));
+    } else if (key === "tab" || key === "shift-tab") {
+      this.modelPage(m.slider ? "list" : "slider", cx);
+    }
+    cx.stop_propagation(); cx.notify();
+    return true;
+  }
+
+  /** Only explicit choices enter the normal, session-checked command lane. */
+  chooseModelSetting(m, section, i, cx) {
+    if (this.menu !== m || m?.kind !== "model" || m.pending || !this.sourceReady()) return;
+    const isModel = section === "model";
+    const value = isModel ? m.items[i]?.value : m.efforts[i];
+    if (!value) return;
+    if (this.held() || this.editing) {
+      this.note = this.editing ? "Finish editing before changing the model." : "Close the terminal prompt before changing the model.";
+      this.closeMenu(cx); return;
+    }
+    const { model, effort } = this.modelState();
+    if (m.model !== model || m.effort !== effort) {
+      this.syncModelCard(); cx.notify(); return;
+    }
+    this.modelPage("slider", cx);
+    this.focusInput();
+    if (isModel ? m.items[i].current : value === m.effort) return;
+    const prefix = isModel ? "/model " : "/effort ";
+    const command = prefix + value;
+    const pending = [...this.pending_sends.filter(p => !p.retired), ...this.queue()];
+    if (pending.findLast(p => p.text.startsWith(prefix))?.text === command) return;
+    this.sendCommand(command, cx, true);
+    if (this.sendJob?.fromPicker) { this.syncModelCard(); cx.notify(); }
+    else this.closeMenu(cx); // A queued change is visible in the queue.
+  }
+
+  // ------------------------------------------------------------------ pictures and files
+
+  /** A picture on the clipboard (a paste with no text): saved beside Herdr, sent as its path. */
+  pasteImage(cx) {
+    const current = this.currentTarget(), editing = this.editing;
+    if (!current()) return;
+    if (window()?.platform !== "windows") { this.note = "Pasting a picture doesn't work on this computer yet: drop the file in"; cx.notify(); return; }
+    const file = `${dataDir()}/paste-${Date.now()}.png`.replace(/\//g, "\\");
+    cx.spawn(async (cx) => {
+      const r = await exec("powershell", ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", `${modDir()}/paste-image.ps1`, file]).catch(() => null);
+      if (!current() || editing !== this.editing) return;
+      if (r?.stdout.trim() === "ok") this.addImage(file, cx); else this.note = "No picture on the clipboard";
+      cx.notify();
+    });
+  }
+
+  dropped(paths, cx) {
+    for (const p of paths ?? []) { if (IMAGE_EXT.test(p)) this.addImage(p, cx); else this.addFile(p, cx); }
+    this.focusInput();
+    cx.notify();
+  }
+
+  attach(cx) {
+    const current = this.currentTarget(), editing = this.editing;
+    if (!current()) return;
+    cx.spawn(async (cx) => {
+      const ps = await pickFiles({ prompt: "Attach", multiple: true });
+      if (current() && editing === this.editing && ps?.length) this.dropped(ps, cx);
+    });
+  }
+
+  /** A picture's app-relative copy for image() (it reads only under the app folder): pasted
+   *  ones are there already; others are copied once. undefined: not a picture to show. */
+  thumb(path) {
+    if (!localImage(path, window()?.platform, dataDir())) return undefined;
+    const p = String(path).replace(/\\/g, "/");
+    const home = dataDir();
+    if (p.toLowerCase().startsWith(home.toLowerCase() + "/")) return `data/agent-console/${p.slice(home.length + 1)}`;
+    if (!IMAGE_EXT.test(p)) return undefined;
+    if (thumbs.has(p)) return thumbs.get(p);
+    thumbs.set(p, null);
+    const name = `thumb-${[...p].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}${/\.\w+$/.exec(p)?.[0] ?? ".png"}`;
+    (async () => {
+      const bytes = await readFile(path);
+      await mkdir(`${home}/thumbs`, { recursive: true }).catch(() => null);
+      await writeFile(`${home}/thumbs/${name}`, bytes);
+      thumbs.set(p, `data/agent-console/thumbs/${name}`); this.redraw = true;
+    })().catch(() => null);
+    return null;
+  }
+
+  // ------------------------------------------------------------------ the list
+
+  /** Pictures shown large over the chat (Esc, a click outside or × closes; ‹ › between them;
+   *  Ctrl+wheel or − ＋ zoom, a drag or the wheel moves a zoomed one; keys in previewKey). `sizes`: known sizes by path. */
+  openPreview(paths, at, cx, label = null, sizes = null) {
+    const safe = p => localImage(p, window()?.platform, dataDir());
+    if (!safe(paths?.[at])) return;
+    const list = paths.filter(safe);
+    at = paths.slice(0, at).filter(safe).length;
+    this.preview = { paths: list, at: Math.min(at, list.length - 1), label, scale: null, dx: 0, dy: 0, sizes: new Map(Object.entries(sizes ?? {})), drag: null };
+    const pv = this.preview;
+    for (const p of list) if (!pv.sizes.has(p)) cx.spawn(async (cx) => {
+      const size = await readFile(p).then(imageSize).catch(() => null);
+      pv.sizes.set(p, size);
+      if (this.preview === pv) cx.notify();
+    });
+    // The view takes the keyboard (Esc, ← →, 0, F) once it's drawn.
+    cx.timer.after(0, () => { if (this.preview === pv) this.pvFocus.focus(); });
+    cx.notify();
+  }
+  closePreview(cx) { this.preview = null; this.previewShutAt = Date.now(); this.focusInput(); cx.notify(); }
+
+  previewLayer(t) {
+    const pv = this.preview;
+    const path = pv.paths[pv.at];
+    const rel = this.thumb(path);
+    const n = pv.paths.length, many = n > 1;
+    const z = this.z || 1, W = Math.max(160, this.W), H = Math.max(160, this.H);
+    const size = pv.sizes.get(path) ?? null;
+    // Fit keeps the picture clear of the bars (pics.js frameBox); zoomed, it moves under them.
+    const box = frameBox(W, H, many);
+    const fit = fitScale(size, box.w, box.h), s = pv.scale ?? fit;
+    const dw = size ? size.w * s : box.w, dh = size ? size.h * s : box.h;
+    const pan = clampPan(pv.dx, pv.dy, dw, dh, box.w, box.h);
+    pv.dx = pan.dx; pv.dy = pan.dy;
+    const cxm = box.x + box.w / 2, cym = box.y + box.h / 2;
+    const left = cxm - dw / 2 + pan.dx, top = cym - dh / 2 + pan.dy;
+    const zoomTo = (to, px = 0, py = 0) => { if (!size) return; const m = zoomAt(pv, s, to, px, py); pv.scale = to; pv.dx = m.dx; pv.dy = m.dy; };
+    const stop = (f) => (_e, cx) => { cx.stop_propagation(); f(cx); cx.notify(); };
+    // A click carries no place: the press before it does.
+    const onPic = (p) => { if (!p) return true; const x = p.x / z, y = p.y / z; return x >= left && x < left + dw && y >= top && y < top + dh; };
+    const big = dw > box.w + 0.5 || dh > box.h + 0.5;
+    const view = div().id("pv-view").absolute().top(0).left(0).w(W).h(H).overflow_hidden().when(big, (d) => d.cursor_grab())
+      .on_scroll_wheel((e, cx) => {
+        if (!size) return;
+        cx.stop_propagation();
+        if (e.modifiers?.control) {
+          const lp = e.local_position ?? { x: cxm * z, y: cym * z };
+          if (e.delta.y) zoomTo(stepFrom(s, e.delta.y > 0 ? 1 : -1), lp.x / z - cxm, lp.y / z - cym);
+        } else { pv.dx += e.delta.x / z; pv.dy += e.delta.y / z; }
+        cx.notify();
+      })
+      .on_mouse_down("left", (e) => { pv.drag = { x: e.position.x, y: e.position.y, at: e.local_position, dx: pv.dx, dy: pv.dy, moved: false }; })
+      .on_mouse_move((e, cx) => {
+        const d = pv.drag;
+        if (!d || e.pressed_button !== "left" || !big) return;
+        const mx = (e.position.x - d.x) / z, my = (e.position.y - d.y) / z;
+        if (!d.moved && Math.hypot(mx, my) < 4) return;
+        d.moved = true; pv.dx = d.dx + mx; pv.dy = d.dy + my; cx.notify();
+      })
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        const moved = pv.drag?.moved, at = pv.drag?.at; pv.drag = null;
+        // A click on the dark around the picture closes it, as anywhere else outside it.
+        if (!moved && !onPic(at)) this.closePreview(cx);
+      })
+      .child(rel && size ? image(rel).absolute().left(left).top(top).w(dw).h(dh)
+        : div().absolute().left(box.x).top(box.y).w(box.w).h(box.h).flex().items_center().justify_center()
+          .child(rel ? image(rel).size_full() : div().text_size(TS.ui()).text_color(t.dim).child(rel === null ? "Loading…" : "Can't show this picture")));
+    // Round buttons, dark enough to show over a bright picture; one that can't go further stays
+    // where it is, dimmed and dead.
+    const round = (id, name, d, f, tip, off = false) => div().id(id).size(d).rounded(LOOK.radius.full).flex_none().bg("#232327e6").flex().items_center().justify_center()
+      .when(off, (b) => b.opacity(0.4).on_click((_e, cx) => cx.stop_propagation()))
+      .when(!off, (b) => b.cursor_pointer().hover((x) => x.bg("#ffffff2e")).tooltip(tip).on_click(f))
+      .child(icon(name, 18, "#ededf0"));
+    const go = (d) => stop(() => { const to = pageTo(pv.at, n, d); if (to !== pv.at) { pv.at = to; pv.scale = null; pv.dx = pv.dy = 0; } });
+    const name = pv.label ?? String(path).split(/[\\/]/).pop();
+    const fade = globalThis.window.paint_path(PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build(),
+      Background.linear_gradient(180, "#000000b3", "#00000000")).absolute().top(0).left(0).size_full();
+    const topBar = h_flex().absolute().top(0).left(0).w(W).h(64).pl(28).pr(14).gap(12).items_center()
+      .child(fade)
+      .child(div().min_w(0).truncate().text_size(TS.body()).font_weight(500).text_color("#ededf0").child(name))
+      .when(many, (h) => h.child(div().flex_none().text_size(TS.body()).text_color(t.muted).child(`${pv.at + 1} / ${n}`)))
+      .child(div().flex_1())
+      .when(window()?.platform === "windows", (h) => h.child(round("pv-open", "external-link", 38, stop(() => { exec("explorer.exe", [String(path).replace(/\//g, "\\")]).catch(() => null); }), "Open in the default app")))
+      .child(round("pv-x", "x", 38, stop((cx) => this.closePreview(cx)), "Close (Esc)"));
+    const side = (id, name, d, x) => div().absolute().top(H / 2 - 24).left(x).child(round(id, name, 48, go(d), d < 0 ? "Previous (←)" : "Next (→)", pageTo(pv.at, n, d) === pv.at));
+    const pill = h_flex().absolute().bottom(20).left(0).w(W).justify_center().child(h_flex().id("pv-zoom").h(48).px(5).gap(4).items_center().rounded(LOOK.radius.full)
+      .bg("#202024f0").border_1().border_color(LOOK.color.line).on_click((_e, cx) => cx.stop_propagation())
+      .child(round("pv-out", "minus", 38, stop(() => zoomTo(stepFrom(s, -1))), "Zoom out (Ctrl+wheel)", !size))
+      .child(div().id("pv-pct").w(52).h(38).rounded(LOOK.radius.full).flex().items_center().justify_center().text_size(TS.body()).font_weight(500).text_color("#e6e6ea")
+        .when(Boolean(size), (d) => d.cursor_pointer().hover((x) => x.bg("#ffffff1a")).tooltip("Actual size (0)").on_click(stop(() => zoomTo(1))))
+        .child(size ? `${Math.round(s * 100)}%` : "–"))
+      .child(round("pv-in", "plus", 38, stop(() => zoomTo(stepFrom(s, 1))), "Zoom in (Ctrl+wheel)", !size))
+      .child(div().w(1).h(24).mx(4).bg("#ffffff24"))
+      .child(round("pv-fit", "fullscreen-off", 38, stop(() => { pv.scale = null; pv.dx = pv.dy = 0; }), "Fit to window (F)", !size)));
+    return div().id("preview").absolute().top(0).left(0).size_full().bg("#000000d9").track_focus(this.pvFocus)
+      .on_key_down((e, cx) => { if (this.previewKey(e.keystroke ?? e.key, cx)) cx.stop_propagation(); })
+      .on_click((_e, cx) => this.closePreview(cx))
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(view)
+      .child(topBar)
+      .when(many, (d) => d.child(side("pv-prev", "chevron-left", -1, 24)).child(side("pv-next", "chevron-right", 1, W - 72)))
+      .child(pill);
+  }
+
+  /** The large view's keys: Esc closes, ← → step (no wrapping), 0 is 100%, F fits. */
+  previewKey(k, cx) {
+    const pv = this.preview;
+    if (!pv) return false;
+    if (k === "escape") { this.closePreview(cx); return true; }
+    if (k === "left" || k === "right") {
+      const to = pageTo(pv.at, pv.paths.length, k === "right" ? 1 : -1);
+      if (to !== pv.at) { pv.at = to; pv.scale = null; pv.dx = pv.dy = 0; cx.notify(); }
+      return true;
+    }
+    if (k === "0" || k === "f") {
+      if (k === "f") { pv.scale = null; pv.dx = pv.dy = 0; }
+      else if (pv.sizes.get(pv.paths[pv.at])) {
+        // 100% about the middle of the picture as it shows now.
+        const box = frameBox(Math.max(160, this.W), Math.max(160, this.H), pv.paths.length > 1);
+        const size = pv.sizes.get(pv.paths[pv.at]);
+        const s = pv.scale ?? fitScale(size, box.w, box.h);
+        const m = zoomAt(pv, s, 1, 0, 0); pv.scale = 1; pv.dx = m.dx; pv.dy = m.dy;
+      }
+      cx.notify();
+      return true;
+    }
+    return false;
+  }
+
+  copy(id, text, cx) {
+    cx.write_to_clipboard(text);
+    this.copied = id;
+    cx.timer.after(1500, (cx) => { if (this.copied === id) { this.copied = null; cx.notify(); } });
+  }
+
+
+  insertQuote(source, text, cx) {
+    if (!this.sourceReady() || !text?.trim()) return;
+    this.excerpt = { source, text };
+    this.selection = null;
+    if (this.slash) this.setText(this.text(), cx);
+    this.closeMenu(cx);
+    this.endHistory();
+    this.focusInput();
+    cx.notify();
+  }
+
+  quoteSelection(cx) {
+    const sel = this.selection;
+    if (sel) this.insertQuote(sel.source, sel.text, cx);
+  }
+
+  toggleTurn(key, cx) {
+    if (key == null || !this.pageRows.some(it => it.turnKey === key)) return;
+    const prompt = "user|" + key;
+    const opening = this.folded.has(key);
+    this.folded = new Set(this.folded);
+    if (opening) this.folded.delete(key);
+    else this.folded.add(key);
+    this.selection = null;
+    this.hoverRail = null;
+    // A long answer may start on the previous page. Its current page anchor
+    // disappears on collapse, so return to the original prompt in that case.
+    if (!this.pageRows.some(it => it.key === prompt)) return this.showPage(prompt, cx);
+    const latest = this.pageRows.findLast(it => it.turnKey != null)?.turnKey === key;
+    if (this.pinned && (!opening || latest)) this.seek = "end";
+    else {
+      this.pinned = false;
+      this.pageAnchor = this.firstKey;
+      this.seek = prompt;
+    }
+    cx.notify();
+  }
+
+  toggleQuiet(cx) {
+    this.quiet = !this.quiet;
+    this.selection = null;
+    if (!this.pinned) this.pageAnchor = this.turnAnchor;
+    cx.notify();
+  }
+
+  goLatest(cx) {
+    this.pageAnchor = null; this.pinned = true; this.fresh = 0;
+    this.selection = null; this.seek = "end"; cx.notify();
+  }
+
+  showPage(anchor, cx) {
+    this.pageAnchor = anchor; this.pinned = false; this.selection = null;
+    this.seek = anchor.before ? "end" : "start";
+    cx.notify();
+  }
+
+  loadOlder(cx) {
+    if (this.older || !this.log?.start) return;
+    const log = this.log, first = this.firstKey;
+    this.older = true;
+    cx.spawn(async cx => {
+      try {
+        const n = await log.older();
+        if (log !== this.log || !n) return;
+        const fresh = this.fresh;
+        this.rebuild(cx);
+        this.fresh = fresh;
+        if (this.firstKey === first) this.showPage({ before: first }, cx);
+      } catch (e) {
+        if (log === this.log) this.note = "Could not load older messages. " + e.message;
+      } finally {
+        if (log === this.log) { this.older = false; cx.notify(); }
+      }
+    });
+  }
+
+  scrolled(cx) {
+    const scope = this.scope;
+    cx.timer.after(0, cx => {
+      if (this.scope !== scope || this.seek) return;
+      const list = this.list;
+      const bottom = !this.nextPage && list.offset().y + list.viewport_size().height >= list.content_size().height - 3;
+      if (bottom !== this.pinned) {
+        this.pinned = bottom; this.pageAnchor = bottom ? null : this.firstKey;
+        if (bottom) this.fresh = 0;
+        cx.notify();
+      }
+    });
+  }
+
+  renderLedger(t, w, inset, onScreen, cx) {
+    const blockedId = this.held() && this.dialog ? this.pendingTool?.id : null;
+    const cached = this.ledgerCache;
+    if (!cached || cached.rows !== this.rows ||
+        cached.folded !== this.folded || cached.blockedId !== blockedId || cached.quiet !== this.quiet) {
+      const options = { blockedId, quiet: this.quiet, folded: this.folded };
+      this.ledgerCache = { ...options, rows: this.rows, items: ledger(this.rows, options) };
+    }
+    const steps = this.pending_sends.length ? this.ledgerCache.items.slice() : this.ledgerCache.items;
+    for (const r of this.pending_sends) steps.push({ kind: "pending", key: "pending|" + r.at, r });
+    const page = pageOf(steps, this.pinned ? null : this.pageAnchor);
+    this.pageRows = page.rows;
+    this.firstKey = page.rows[0]?.key;
+    this.turnAnchor = page.rows.find(x => x.kind !== "ops")?.key;
+    this.nextPage = page.next;
+    const rows = presentPage(withFileRows(page.rows, this.fileIndex, page.rows.length, this.localFiles, this.fileGroups));
+    prepareMotion(this, rows, onScreen, cx);
+    if (onScreen) this.checkLinks(rows, cx);
+    const nav = (id, title, click) => h_flex().id(id).w_full().flex_none().h(30).justify_center()
+      .text_color(t.muted).text_size(TS.meta()).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_click((_e, cx) => click(cx)).child(title);
+    // GPUI excludes the scroller's own margin from its scroll range. Keep
+    // both insets inside the tracked children so the last line stays visible.
+    const gap = this.W <= 670 ? 13 : 17;
+    const elements = [div().h(gap).flex_none()];
+    if (page.previous || this.log?.start) elements.push(nav("older", this.older ? "Loading…" : "↑ Earlier messages",
+      cx => page.previous ? this.showPage(page.previous, cx) : this.loadOlder(cx)));
+    const firstRow = elements.length;
+    for (const it of rows) {
+      elements.push(div().id("row-" + idOf(it.key)).w(w).flex_none().min_w(0).child(draw(this, it, t, w))
+        .on_size_change((_size, cx) => {
+          // Markdown and pictures can gain height after their first layout.
+          if (this.pinned && this.lastIndex != null) this.list.scroll_to_item(this.lastIndex);
+        }));
+    }
+    if (page.next) elements.push(nav("newer", "More recent messages ↓", cx => this.showPage(page.next, cx)));
+    elements.push(div().h(gap - 5).flex_none()); // The composer adds 5 px above its border.
+    this.lastIndex = elements.length - 1;
+    const dest = this.seek || (this.pinned && this.tail !== rows.at(-1)?.key ? "end" : null);
+    this.tail = rows.at(-1)?.key;
+    this.seek = null;
+    if (dest === "end" || dest === "start") this.list.scroll_to_item(dest === "end" ? this.lastIndex : 0);
+    else if (dest) {
+      const i = rows.findIndex(it => it.key === dest);
+      if (i >= 0) this.list.scroll_to_item(firstRow + i);
+    }
+    return v_flex().w_full().flex_1().min_h(0).id("console-log").pl(inset)
+      .overflow_y_scrollbar().track_scroll(this.list)
+      .on_size_change((_size, cx) => { if (this.pinned) this.list.scroll_to_item(this.lastIndex); })
+      .on_scroll_wheel((_e, cx) => this.scrolled(cx))
+      .on_mouse_up("left", (_e, cx) => this.scrolled(cx))
+      .children(elements);
+  }
+
+  // Check bounded batches after layout. Sessions have separate indexes.
+  checkLinks(visible, cx) {
+    if (this.checkingLinks || !this.localFiles) return;
+    const hits = visible.filter(x => x.links?.pending).map(x => x.links);
+    if (!hits.length) return;
+    const index = this.fileIndex;
+    this.checkingLinks = true;
+    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
+      if (index !== this.fileIndex) return;
+      try { await checkFileBatch(hits.reverse(), fileProbe()); }
+      finally {
+        if (index === this.fileIndex) { this.checkingLinks = false; cx.notify(); }
+      }
+    }));
+  }
+
+  empty(t) {
+    const a = agents().find((x) => x.address === this.addr);
+    const k = terminals().find((x) => x.address === this.addr);
+    const pic = a ? programIcon(a.program, 28, t.muted) : null;
+    const msg = this.sourceIssue ? "Waiting for a verified local session" : this.readError ? `Can't read the conversation: ${this.readError}` : this.loading ? "Reading the conversation…" : this.sess?.missing ? `This ${this.p.name}'s conversation log wasn't found` : null;
+    return v_flex().flex_1().items_center().justify_center().gap(8)
+      .when(Boolean(pic), (v) => v.child(pic))
+      .child(div().text_size(TS.body()).font_weight(600).text_color(t.foreground).child(a ? agentTitle(a) : this.p.name))
+      .child(div().text_size(TS.body()).text_color(t.dim).child(msg ?? `Ask ${this.p.name} anything in ${folderLabel(this.sess?.cwd ?? k?.cwd ?? "")}`));
+  }
+
+  // ------------------------------------------------------------------ the view
+
+  render(cx) {
+    if (this.launcher) return this.pickList(cx);
+    this.fonts ??= new Set(fonts());
+    const prefs = preferences(this);
+    this.reading = resolveAppearance(settings(), null, this.fonts, this.W, prefs);
+    // Another pane can enable Follow terminal while a font search is open.
+    if (prefs.follow && this.menu?.fontKey) {
+      this.menu.fontKey = null;
+      this.menu.items = [];
+      if (shownNow(this.where)) this.focusInput();
+    }
+    setFont(this.reading);
+    const t = consoleTheme(theme());
+    const onScreen = shownNow(this.where);
+    if (onScreen && !this.loop && !checking()) this.start(cx);
+    if (!onScreen && this.loop) this.stop();
+    const W = this.W, H = this.H;
+    const { inset, w } = readingColumn(W);
+    this.mw = w;
+    const hasRows = this.rows.length || this.pending_sends.length;
+    const z = zoom();
+    const root = v_flex().size_full().bg(t.canvas).rounded(8).overflow_hidden().relative().font_weight(font().weight)
+      .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })
+      .on_drop((e, cx) => { if (this.sourceReady()) this.dropped(e.paths, cx); });
+    if (!this.addr) return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child(this.where.terminal ? "This agent's terminal has closed" : `No local Claude Code agent in this tab`));
+    // A tab switch can render before the next controller tick. Never flash the
+    // preceding terminal's transcript or its draft in the destination tab.
+    if (onScreen && (wanted(this.where) !== this.addr || (this.sessionKey && !this.readError && !this.sourceReady()))) {
+      return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.muted).child("Checking session…"));
+    }
+    if (this.sourceIssue || !this.sessionKey) {
+      return root.child(this.empty(t)).child(h_flex().w_full().py(10).px(inset).gap(8)
+        .text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 13))
+        .child(div().flex_1().min_w(0).child(this.sourceIssue ?? "Checking session…"))
+        .child(div().id("source-terminal").cursor_pointer().text_color(t.accent).on_click(() => this.toTerminal()).child("Terminal")));
+    }
+    this.z = z;
+    const list = hasRows ? this.renderLedger(t, w, inset, onScreen, cx) : null;
+    const blocked = this.held() && this.dialog;
+    const tail = blocked
+      ? (this.askPending ? null : this.dialogKind === "plan" ? planCard(this, t, w) : this.dialogKind === "permission" ? approval(this, t, w) : otherDialog(this, t, w))
+      : null;
+    // A chip's menu is its card over the chip (composer.js); the / and @ menus are drawers.
+    const drawer = this.menu?.kind === "slash" ? slashMenu(this, t) : this.menu?.kind === "at" ? atMenu(this, t)
+      : blocked && this.askPending && !this.menu ? askDrawer(this, t) : null;
+    if (blocked && this.askPending && !this.menu) this.showDrawer("ask");
+    if (this.drawerWant && this.drawerOn !== this.drawerWant) { const id = this.drawerWant; cx.timer.after(16, (cx) => { if (this.drawerWant === id) { this.drawerOn = id; cx.notify(); } }); }
+    this.pickInput(cx);
+    const q = this.queue();
+    preparePanels(this, cx, hasRows && !this.pinned, q.length);
+    const waiting = queued(this, t, w, q);
+    const foot = v_flex().id("console-foot").w_full().items_center().px(inset).pt(5).pb(4).flex_none()
+      .when(Boolean(tail), (v) => v.child(div().id("dialog-scroll").w(w).max_h(Math.max(96, H * 0.55))
+        .overflow_y_scrollbar().child(tail)))
+      .when(!!waiting, v => v.child(div().id("queue-scroll").w(w).max_h(Math.max(72, H * (tail ? 0.16 : 0.32)))
+        .overflow_y_scrollbar().child(waiting)))
+      .when(Boolean(this.readError) && hasRows, (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12))
+        .child(div().flex_1().min_w(0).truncate().child(`Can't read new messages: ${this.readError} · trying again`))))
+      .when(Boolean(this.note), (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12)).child(div().flex_1().min_w(0).child(this.note))
+        .child(div().id("note-x").cursor_pointer().text_color(t.dim).on_click((_e, cx) => { this.note = null; cx.notify(); }).child(icon("x", 12)))))
+      .child(KEYS.reduce((el, key) => el.on_action(`agent-console-${key}`, (_e, cx) => { this.keyDown({ keystroke: key }, cx); }),
+        v_flex().id("composer-keys").flex_none().key_context(keyContext(this.wantedKeys())).w(w).on_key_down((e, cx) => this.keyDown(e, cx)))
+        .when(Boolean(drawer), (v) => v.child(drawer))
+        .child(composer(this, t, w)));
+    // Position the return action inside the transcript. Its bottom edge
+    // follows the native editor, queue and any open question automatically.
+    const log = hasRows ? v_flex().w_full().flex_1().min_h(0).relative().overflow_hidden()
+      .child(list).when(!this.pinned, v => v.child(endButton(this, t, w))) : this.empty(t).min_h(0);
+    return root.child(log)
+      .child(foot)
+      .when(Boolean(this.preview), (r) => r.child(this.previewLayer(t)));
+  }
+
+  // ------------------------------------------------------------------ the launcher (an overlay)
+
+  /** The shown tab's agents the chat can show (the focused one first). */
+  candidates() {
+    const tab = activeTab();
+    return agents().filter((a) => a.tab === tab && a.address && !a.address.includes("/") && providerOf(a)).sort((x, y) => Number(y.focused) - Number(x.focused));
+  }
+
+  /** From the palette: one agent in the tab opens at once; more show a list to pick from. */
+  launch(cx) {
+    const list = this.candidates();
+    if (list.length === 1) { this.openPane(list[0]); return; }
+    cx.notify();
+  }
+
+  /** The chat as a pane beside the agent's terminal (one already there takes the keyboard). */
+  openPane(a) {
+    const tab = activeTab();
+    const there = panes().find(x => x.mod === "agent-console" && x.tab === tab && x.name === "Agent Console · " + a.address);
+    const term = panes().find((x) => x.terminal === a.address);
+    if (there) run("pane.focus", { pane: there.pane });
+    else run("pane.split", { direction: "right", ...(term ? { pane: term.pane } : {}), mod: "agent-console", props: { terminal: a.address } });
+    closeOverlay(props()?.overlay);
+  }
+
+  pickList() {
+    const t = theme();
+    const list = this.candidates();
+    const row = (a) => h_flex().id(`pick-${a.address}`).h(30).px(8).gap(8).items_center().rounded(LOOK.radius.sm).text_size(TS.ui())
+      .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click(() => this.openPane(a))
+      .child(programIcon(a.program, 14, t.muted) ?? div()).child(div().min_w(0).flex_1().truncate().child(agentTitle(a)))
+      .child(div().size(6).flex_none().rounded(LOOK.radius.full).bg(t[a.status] ?? t.idle));
+    return v_flex().size_full().p(4).gap(2).bg(t.popover).rounded(8).border_1().border_color(t.border)
+      .child(div().px(8).pt(4).pb(2).text_size(TS.meta()).text_color(t.dim).child(list.length ? "Open Agent Console" : "No local Claude Code agent in this tab"))
+      .children(list.map(row));
+  }
+}

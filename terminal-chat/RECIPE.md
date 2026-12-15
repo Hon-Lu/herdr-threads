@@ -4,8 +4,7 @@ Your terminal agent, as a chat — switch back any time. A Claude Code agent as 
 messages and its replies, the tool calls between them folded into lines you can open, a box with
 `/` commands, `@` files, pasted pictures, model, effort and permission chips, and how full the
 context is. The agent keeps running in its terminal: the chat reads its session log and its
-screen, and types into it. It is the Threads layout's chat mode; `threads/RECIPE.md` ("Chat mode")
-describes every part of the look and behaviour, which is the same here.
+screen, and types into it. See `threads/RECIPE.md` ("Chat mode") for its look and behaviour.
 
 ## Where it shows
 
@@ -21,10 +20,9 @@ describes every part of the look and behaviour, which is the same here.
 
 ## Reading and delivery
 
-In Threads, Settings > Look > Chat appearance offers Default and Follow terminal. Default uses
-14 px messages with separate English and Chinese fonts. Each Markdown block uses one family.
-Follow terminal uses the terminal's font, size and weight. Layouts without that choice use
-Default. Both modes centre the composer and messages in a column up to 736 px wide.
+Terminal Chat uses 14 px messages with separate English and Chinese fonts. Each Markdown
+block uses one family. Other layouts can opt into the terminal's font, size and weight.
+The composer and messages share a centred column up to 736 px wide.
 
 Long code lines wrap, and Copy keeps the source. A sub-agent report opens from its own collapsed
 card. File rows below a message open the local document or reveal its location. In Threads the

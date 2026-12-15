@@ -10,7 +10,8 @@ Herdr's words: spaces, tabs, agents and sub-agents.
 | | What it is |
 | --- | --- |
 | [**threads**](threads) | The layout: a thread list on the left, a header with the tab's state and sub-agents, a side panel for sub-agents, Files and Mentions, and a New tab dialog. Includes all its mods. |
-| [**terminal-chat**](terminal-chat) | Your terminal agent, as a chat — switch back any time. The layout's chat mode, as a mod for any layout: a Claude Code agent as a conversation in a pane beside its terminal (other agents to come). |
+| [**agent-console**](agent-console) | A full-width view of a local Claude Code session. Inspect tool output and quote a selection in your next message. Included in Threads and available as a pane in any layout. |
+| [**terminal-chat**](terminal-chat) | The classic Chat view for Claude Code, with a centred reading column. Also available as a pane in any layout. |
 | [**herdr-claude-bot**](herdr-claude-bot) | The layout's bots, as a mod for any layout: long-running Claude Code agents that hand work to sub-agents in your projects, check it and remember, with their Tasks and Memory. |
 | [**threads-files**](threads-files) | The layout's Files, as a mod for any layout: the tab's folder as a tree and the file you pick beside it. Ctrl+click a path an agent printed and it opens at its line. |
 | [**threads-new**](threads-new) | The layout's New tab and New space dialogs, as a mod for any layout: a Terminal or any agent (several at once), Code Mode or a worktree. |
@@ -38,31 +39,10 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   Recycle Bin).
 - **Header.** The space and its tabs as Herdr's tab bar (switch, rename, drag to reorder, close,
   +), the shown tab's state and the panel toggles.
-- **Chat mode** (`Ctrl+Shift+K`). A Claude Code tab can show as a conversation instead of its
-  terminal, laid out like T3 Code's chat: your messages and Claude's replies (all its text), the tool
-  calls between them in cards you can open (each with ✓ or ✗, how long it took, diffs, commands and
-  their output), code
-  blocks with Copy, local command output as cards, other agents' messages folded. Type in the box
-  below: `/` lists Claude Code's commands and skills, `@` the folder's files, the paperclip attaches files
-  or pictures; chips show and pick the model and effort (one menu) and the permission mode (a menu),
-  and how full the context is (a click shows how far auto-compact
-  is). Turn on **Usage limits in chat** in Settings > Look to see the 5-hour and 7-day limits there
-  too: it puts a small relay in front of the status line command in Claude Code's settings.json
-  (your status line looks the same), and turning it off puts your setting back. Turn it off before
-  removing Threads or its chat mod (`terminal-chat`): otherwise Claude Code's status line runs a file
-  that is gone and stops showing.
-  In **Settings > Look > Chat appearance**, **Default** gives messages their own 14 px type.
-  **Follow terminal** matches the terminal font, size and weight. Both keep the reading column centred.
-  Mermaid diagrams in a reply are drawn as pictures (a click shows one large, Show source its
-  text; drawing them needs Node.js), and math shows as its TeX source. Your own messages show as you typed them. A pasted or dropped picture sits where the cursor was, and
-  a click on one shows it large (Ctrl+wheel or − + zoom, drag to move); each agent keeps its own
-  unsent text when you switch between them; Esc right after sending takes the message back into the box, as in
-  the terminal. Messages sent while Claude works wait in a queue you can
-  edit, steer in now or remove. Permission questions, Claude's multiple-choice questions and plans
-  to approve show as buttons, and typing a reply declines with your own words. Commands that draw
-  in the terminal (`/resume`) switch to it. Claude keeps running in its terminal the whole time, so
-  switching back and forth costs nothing, and each tab remembers which it shows. It reads Claude
-  Code's session log (with `node`, Python or PowerShell) and screen only while the chat shows.
+- **Agent Console** (`Ctrl+Shift+K`). Switch between the terminal and a full-width view of a
+  local Claude Code session. Expand a tool call to inspect a command, its output or a diff.
+  The switch follows the focused Claude agent. If several share the tab, use the chevron to pick one.
+  Each tab remembers its choice. Switch back to use the same terminal at any time.
 - **Details card.** Machine, folder, branch ↑↓, changed lines, the pull request, sub-agents and
   time, with Open in VS Code and × at the top right.
 - **Sub-agents side panel.** The tab's agents as a tree: each sub-agent a two-line card on a
@@ -118,42 +98,111 @@ Copying by hand works too: `threads/mods/*` into `mods/`, `threads/layouts/*` in
 the update dialog gives you, or `git pull` and install again. Each release is tagged (`v0.1.0`)
 and listed under [Releases](https://github.com/Hon-Lu/herdr-threads/releases).
 
-Before removing Threads (or just `mods/terminal-chat`), turn off **Usage limits in chat** in
-Settings > Look while Threads still shows. It puts Claude Code's status line setting back; left
-on, the status line points at the removed relay and breaks.
+If you enabled **Usage limits in chat**, turn it off in **Settings > Look**
+before removing Threads or `mods/terminal-chat`. This restores Claude Code's status line command.
+Switching to the terminal leaves that setting in place.
+
+## Agent Console
+
+Agent Console currently supports local Claude Code sessions only. A numbered rail pairs
+each **You** prompt with the **Claude** response. Click anywhere along the left rail to
+fold the response and its tools. Click the number or the gutter beside the prompt to reopen it.
+Consecutive successful tools share an expandable line. Running and failed steps stay
+visible. Commands from the terminal have a separate **Terminal** row at the point they
+occurred. Expand repeated `/model` entries to inspect the individual receipts.
+
+To ask about a failed command, expand it, select the relevant output and
+choose **Quote selection**. The reply arrow next to Claude quotes the selected passage
+or the whole reply. Expand the quote above the draft to check the source or remove it
+with **×**. The quote is included only when you send the message.
+
+The eye in the footer hides or shows tool details. Open the **gear** beside it to
+choose installed fonts for Latin text, Chinese or mixed text, and code blocks. Adjust
+text size, weight and line spacing with a live preview. **Follow terminal** temporarily
+uses the terminal font settings. Turn it off to resume your choices. **Restore** clears
+your changes in all Agent Console panes and returns to 14 px text on a 24 px line.
+Terminal Chat and the terminal keep their own settings.
+
+When you scroll up, **Scroll to end** appears above the prompt. It counts new entries
+while you read and returns to the newest message when clicked.
+
+While Claude works, choose how to follow up.
+
+- **Queue** (Enter) holds a message locally until Claude finishes. Edit or remove queued
+  messages above the prompt. **Steer now** on a queued message sends just that message.
+- **Steer now** (Ctrl+Enter) submits a message to the existing terminal during the turn.
+  Claude decides when to read it. Slash commands wait for an idle terminal.
+- **Stop** (Esc) interrupts the current turn. While editing a queued message, Esc cancels
+  the edit and restores your draft.
+
+- **In Threads**, start Claude Code and press `Ctrl+Shift+K`, or use the header switch.
+- **In another layout**, copy `agent-console/mods/agent-console` into
+  `~/.config/herdr-app/mods/`. In the tab running Claude Code, choose **Open Agent Console**
+  in the command palette. Pick an agent if prompted. The pane opens beside its terminal.
+  Closing the pane leaves the terminal running.
+- **Commands**. Type `/` for built-ins and for commands and skills from your personal and project
+  `.claude` folders. Agent Console builds this list locally. It never launches Claude to discover
+  commands. Use Claude Code's terminal for the full list.
+- **Model and effort**. Click the model in the footer for the effort slider. Click the
+  model name inside the card or press Tab to open the list. Browse with the arrow keys,
+  confirm with Enter or a click, and close with Esc. The footer and the card update when
+  Claude confirms the change. Opening the card leaves the terminal and your draft
+  untouched. A confirmed change uses `/model <name>`
+  or `/effort <level>`, queued if Claude is working. The card uses common aliases and models
+  seen in this session. Claude Code determines which options your account can use. Type
+  `/model` without an argument to use the terminal's own picker.
+- **Session and settings**. Agent Console reads the existing session log and terminal screen.
+  It sends your input to that terminal. Opening the console starts no additional Claude Code
+  process or SDK session and sends no prompt. The console does not edit Claude's settings.
+  Its context estimate uses the information already available in the session and terminal.
+- **Usage limits**. In Threads, enable **Settings > Look > Usage limits in chat**.
+  This enables the status line relay shared with Terminal Chat. The footer shows
+  **5h** when available, or **7d** if Claude only reports weekly usage. Click the
+  percentage to see context, available limits and reset times. A standalone Console
+  reads the same data when you enable collection in Terminal Chat.
 
 ## Terminal Chat
 
 ![Terminal Chat](terminal-chat/preview.png)
 
-Your terminal agent, as a chat — switch back any time. The layout's chat mode, for whatever layout you use (`terminal-chat`): a Claude Code agent as a
-conversation, the same as Chat in Threads (see [threads](#threads)), in a pane beside its
-terminal. The agent keeps running in its terminal; the chat reads its session and types into it.
+Terminal Chat opens in a pane beside a running Claude Code terminal. It reads that
+session and types into the same terminal.
 
 - **Open it** from the command palette: **Chat with agent**. With one Claude Code agent in the
   tab, its chat opens right of its terminal; with several, you pick one. Close it like any pane.
-- **Appearance**. Layouts that offer **Chat appearance** in Settings > Look can switch between
-  **Default** and **Follow terminal**. Other layouts use Default.
+- **Appearance**. Terminal Chat defaults to 14 px text. Its typography is independent of
+  the reading settings in Agent Console.
 - **Reading**. Messages use a centred column, code wraps without changing what Copy takes, and
   sub-agent reports open from compact cards. Chat shows a file row when it can identify one
   local file. It uses paths from the same turn's file operations to resolve short names.
   Check the folder beside the name or hover for the full path. Click to open it in Threads'
   Files panel or, in a standalone chat, to open or locate it on this machine.
-- **Delivery**. Esc and Stop can interrupt a send. Commands such as `/compact` can show Running…
+- **Tools and media**. Open a work card to review tool calls, timings, commands, output
+  and diffs. Copy code from a block or view a Mermaid diagram as a picture (requires Node.js).
+  Choose **Show source** to read the diagram text. Math appears as TeX source. Paste or drop
+  a picture at the cursor and click to enlarge it. Zoom with Ctrl+wheel or − and +, drag to pan.
+- **Input**. Use `/` for commands and skills, `@` for files or the paperclip for attachments.
+  The controls below the box let you choose the model, effort and permission mode and check
+  context usage. Each agent keeps its own draft. You can answer questions and review permissions
+  and plans in the chat. Type a reply to decline in your own words. Commands such as `/resume`
+  take you back to the terminal.
+- **Delivery**. While Claude works, edit a queued message, send it immediately or remove it.
+  Esc and Stop can interrupt a send. Commands such as `/compact` can show Running…
   before a receipt arrives. If a message says Not confirmed, check the terminal or dismiss the
   bubble. Neither action resends it.
-- **Usage limits**: in a layout without the Settings switch, the context card has **Turn on usage
-  limits** (and Turn off once on). It changes Claude Code's status line setting the same way.
-- **Agents**: it works with Claude Code today. I plan to add Codex, Gemini and others, and pull
-  requests are welcome. Another agent is a provider in `providers/`, shaped like
-  `providers/claude.js` and `providers/claude/`: find its session log and read it as a timeline,
-  read its screen (a question, the spinner, the status line, the prompt), type into it, and list
-  its commands; then add it to `providers/index.js`.
+- **Usage limits**. To show Claude's 5-hour and 7-day limits, enable **Usage limits in chat**
+  in **Settings > Look**. In layouts without the switch, use **Turn on usage limits** in the
+  context card. This adds a relay to `statusLine` in Claude Code's `settings.json` and keeps
+  your existing status line command running. Turn the option off before uninstalling to
+  restore the original setting.
+
+Terminal Chat supports Claude Code only. Its provider (`providers/claude.js` and
+`providers/claude/`) reads the local session log with Node.js, Python or PowerShell and
+checks the terminal screen while the conversation is visible.
 
 Install: copy `terminal-chat/mods/terminal-chat` into `~/.config/herdr-app/mods/`, or ask your agent to
 "add this mod: https://github.com/Hon-Lu/herdr-threads/tree/main/terminal-chat". Inside the Threads
-layout it is already included (the header's Chat | Terminal switch shows it in place of the
-terminals).
+layout it is already included. Use **Chat with agent** in the command palette to open it.
 
 ## herdr-claude-bot
 
@@ -251,7 +300,7 @@ layout these two mods are already included.
 | `Ctrl+Shift+Up` / `Down` | Previous / next tab in the list |
 | `Ctrl+Shift+D` | Tab details card |
 | `Ctrl+Shift+J` | Side panel |
-| `Ctrl+Shift+K` | Chat or terminal for a Claude Code tab |
+| `Ctrl+Shift+K` | Switch a local Claude Code tab between its terminal and Agent Console |
 | `Ctrl+Shift+[` / `]` | Side panel tabs |
 | `Ctrl+Enter` in the dialog | Start (`Shift` too: stay where you are) |
 
@@ -270,7 +319,8 @@ layout these two mods are already included.
 - Git is optional. Without it, Files still browses and searches, just without Git marks.
 - `threads/shared/` holds the model the mods share. Herdr mods can't import across folders, so
   `install.ps1 -Sync` copies it into each mod; edit it there, not in the mods. It also copies
-  `terminal-chat`, `herdr-claude-bot`, `threads-files` and `threads-new` into their own folders at the top of the repository.
+  `agent-console`, `terminal-chat`, `herdr-claude-bot`, `threads-files` and `threads-new` into
+  their own folders at the top of the repository.
 - The update check asks GitHub's API for the latest release, with `curl`, at most every 6 hours:
   one anonymous request, nothing about you or your machine is sent.
 - `threads/RECIPE.md` describes exactly how the layout looks and behaves: an agent can rebuild it from it.

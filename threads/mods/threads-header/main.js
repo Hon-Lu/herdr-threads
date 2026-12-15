@@ -9,7 +9,7 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { run, theme, window, shared, setShared, layout, setWindowTitle, nextCommand, checking, openOverlay, closeOverlay, props } from "herdr";
 import { threads, currentThread, icon, programIcon, agentTitle, badge, elapsed, find, ICON, machineOf } from "./model.js";
 import { LOOK } from "./look.js";
-import { togglePanel, toggleFiles, guardFiles, flushPeek, guardChat, toggleChat, showChat, showTerminal, chatOf } from "./actions.js";
+import { togglePanel, toggleFiles, guardFiles, flushPeek, guardChat, toggleChat, showChat, showTerminal, chatOf, chatView, isChatAgent } from "./actions.js";
 
 const stop = (_e, cx) => cx.stop_propagation();
 // Tab dragging: the gap between tabs, how far the pointer moves before a press becomes a drag,
@@ -170,12 +170,13 @@ export default class Header extends View {
         .child(icon("x", 12))));
   }
 
-  /** Chat | Terminal: a tab with a Claude agent shows as a chat or as its terminals (terminal-chat).
-   *  With more than one Claude agent in the tab, a chevron picks which one the chat shows. */
+  /** A local Claude tab keeps its agent across changes of the conversation view. */
   chatSwitch(t, th) {
-    const claude = th.agents.filter((a) => a.app === "claude-code" || a.program?.key === "claude");
+    const claude = th.agents.filter(isChatAgent);
     if (!claude.length) return null;
     const on = chatOf(th.id);
+    const consoleView = chatView() === "console";
+    const label = consoleView ? "Agent Console" : "Chat";
     // An icon pill: a dark grey block (the selected grey) springs under the chosen icon. Sizes and
     // the spring: look.js (terminal-chat's, copied here by install.ps1).
     const { radius: R, size: S, space: SP, motion: M } = LOOK;
@@ -188,10 +189,10 @@ export default class Header extends View {
       .child(h_flex().relative().gap(SP.cellGap).p(SP.cellGap).rounded(R.pill).bg(t.surface).border_1().border_color(t.input)
         .child(div().id("chat-thumb").absolute().top(SP.cellGap).w(S.cellW).h(S.cellH).rounded(R.cell).bg(t.raised)
           .left(on ? SP.cellGap : 2 * SP.cellGap + S.cellW).spring("left", M.thumb))
-        .child(seg("chat-on", "chat", "Chat (Ctrl+Shift+K)", Boolean(on), () => showChat(focused.address, th.id)))
+        .child(seg("chat-on", consoleView ? "bot-message-square" : "chat", `${label} (Ctrl+Shift+K)`, Boolean(on), () => showChat(on ?? focused.address, th.id)))
         .child(seg("chat-off", "terminal", "Terminal (Ctrl+Shift+K)", !on, () => showTerminal(th.id))))
       .when(claude.length > 1 && Boolean(on), (el) => el.child(div().id("chat-pick").size(22).flex_none().flex().items_center().justify_center().rounded(6)
-        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Chat with another agent of this tab")
+        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`Choose an agent for ${label}`)
         .on_mouse_down("left", stop)
         .on_click(() => openOverlay({ mod: "threads-header", kind: "popup", width: 240, height: 8 + 32 * claude.length, props: { part: "pick", tab: th.id } }))
         .child(icon("chevron-down", 14))));
@@ -209,7 +210,7 @@ export default class Header extends View {
     const tab = props()?.tab;
     const th = threads().find((x) => x.id === tab);
     const on = chatOf(tab);
-    const list = (th?.agents ?? []).filter((a) => a.app === "claude-code" || a.program?.key === "claude");
+    const list = (th?.agents ?? []).filter(isChatAgent);
     return div().size_full().flex().flex_col().p(4).gap(2).bg(t.popover).rounded(8).border_1().border_color(t.border)
       .children(list.map((a) => h_flex().id(`pick-${a.address}`).h(30).px(8).gap(8).items_center().rounded(6).text_size(13)
         .text_color(on === a.address ? t.foreground : t.muted).when(on === a.address, (h) => h.bg(t.selected))

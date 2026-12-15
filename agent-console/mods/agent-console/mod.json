@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Agent Console",
+  "overlay": { "width": 280, "height": 220 },
+  "palette": [{ "title": "Open Agent Console", "command": "mod.open", "args": { "name": "agent-console" }, "words": "agent console claude terminal" }]
+}

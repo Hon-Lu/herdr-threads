@@ -1,0 +1,1249 @@
+// node tests/console-controller.test.mjs
+// Run the real controller and Claude adapter with deterministic Herdr, input and filesystem doubles.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { messageFont, turnLayout, presentPage, normalizeReading, resolveAppearance } from "../threads/mods/agent-console/appearance.js";
+import { LOOK } from "../threads/mods/agent-console/look.js";
+import { ledger, pageOf, quoted } from "../threads/mods/agent-console/ledger.js";
+import * as sent from "../threads/mods/agent-console/sent.js";
+import * as menus from "../threads/mods/agent-console/menus.js";
+import * as content from "../threads/mods/agent-console/content.js";
+import * as send from "../threads/mods/agent-console/providers/claude/send.js";
+import * as screen from "../threads/mods/agent-console/providers/claude/live.js";
+import { projectSlug, isClaude, buildTimeline, modelLabel } from "../threads/mods/agent-console/providers/claude/parse.js";
+import { fallbackCatalog, opensInTerminal, withFound } from "../threads/mods/agent-console/providers/claude/catalog.js";
+import { wantedKeys } from "../threads/mods/agent-console/keys.js";
+
+const source = (file) => readFileSync(new URL("../threads/mods/agent-console/" + file, import.meta.url), "utf8")
+  .replace(/^import .*$/gm, "").replace("export default class", "class").replace(/^export /gm, "");
+const load = (file, host, name) => new Function(...Object.keys(host), source(file) + "\nreturn " + name + ";")(...Object.values(host));
+const prompt = (text = "") => "─".repeat(40) + "\n❯ " + text + "\n" + "─".repeat(40);
+const user = (uuid, text) => ({ type: "user", uuid, message: { content: text } });
+const home = () => "C:/Users/demo";
+const cwd = "C:\\Demo";
+const registration = (pid, id) => ({ pid, sessionId: id, cwd, kind: "interactive" });
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+test("Only the foreground PID can identify a local session, even with several in one folder", async () => {
+  const a = registration(19, "one"), b = registration(20, "two");
+  const files = new Map([["19.json", a], ["20.json", b]]);
+  const logFiles = ["one.jsonl", "two.jsonl"];
+  const reads = [];
+  let readable = true;
+  const find = load("providers/claude/reader.js", {
+    home, projectSlug,
+    readTextFile: async (path) => { reads.push(path); return JSON.stringify(files.get(path.split("/").at(-1))); },
+    readdir: async (path) => { reads.push(path); if (!readable) throw new Error("permission denied"); return logFiles; },
+  }, "findSession");
+  assert.equal(await find("../19"), null);
+  assert.equal(reads.length, 0);
+  assert.equal(await find(21, null, cwd), null);
+  files.delete("20.json");
+  assert.equal(await find(21, null, cwd), null);
+  assert.deepEqual(reads, Array(2).fill(home() + "/.claude/sessions/21.json"));
+  files.set("20.json", b);
+  const session = await find(19, null, "c:/demo/");
+  assert.equal(session.pid, 19);
+  assert.equal(session.path, home() + "/.claude/projects/C--Demo/one.jsonl");
+  assert.equal(await find(19, session, "C:/another"), null);
+  logFiles.shift();
+  assert.equal(await find(19, session), null);
+  assert.equal(await find(19), null);
+  a.sessionId = "two";
+  assert.ok((await find(19)).path.endsWith("two.jsonl"));
+  a.sessionId = "one";
+  assert.equal(await find(19), null, "resuming an old session cannot turn a lost log into a new one");
+  a.sessionId = "fresh";
+  readable = false; assert.equal(await find(19), null); readable = true;
+  assert.equal((await find(19)).path, null);
+  for (const bad of [{ sessionId: "../../unsafe" }, { kind: "background" }, { pid: 20 }, { cwd: "\\\\remote\\share" }]) {
+    files.set("19.json", { ...a, ...bad });
+    assert.equal(await find(19), null);
+  }
+});
+
+function editor() {
+  let value = { text: "", tokens: [] }, range = { start: 0, end: 0 };
+  const handlers = new Map();
+  return {
+    set_auto_grow() {}, on(key, handler) { handlers.set(key, handler); }, fire(key, ...args) { handlers.get(key)(...args); },
+    focus() {}, value: () => value.text, content: () => structuredClone(value),
+    set_value(v) { value = typeof v === "string" ? { text: v, tokens: [] } : structuredClone(v); },
+    selected_range: () => ({ ...range }), set_selected_range(r) { range = { ...r }; },
+  };
+}
+
+async function fixture() {
+  const tasks = [], store = new Map();
+  const f = {
+    id: "one", status: "idle", screen: prompt(), writes: [], reads: [], notifications: [], scans: [], exposed: 0,
+    log: { one: [user("a", "first message")], two: [user("b", "second message")] },
+    term: { address: "t1", cwd, state: "live", foreground: { name: "claude.exe", cwd, pid: 19 }, program: { key: "claude" } },
+  };
+  const details = () => ({ ...f.term, status: { app: "claude-code", state: f.status }, ...f.override });
+  const cx = {
+    stop_propagation() {}, notify() {}, timer: { after() {} }, sleep: async () => {},
+    spawn(fn) { tasks.push(fn(cx)); },
+  };
+  const provider = {
+    name: "Claude", send, screen, buildTimeline, modelLabel,
+    commands: {
+      fallback: fallbackCatalog, withFound, opensInTerminal,
+      scan: async (dir) => { f.scans.push(dir); return [{ name: "local", skill: true, source: "Project" }]; },
+      ask: () => assert.fail("must never launch a separate Claude"),
+    },
+    findSession: async (pid) => {
+      f.reads.push("session");
+      if (f.preflight) await f.preflight;
+      if (pid !== 19 || !f.id) return null;
+      return { id: f.id, pid, cwd, dir: "logs", path: f.log[f.id] ? f.id : null };
+    },
+    Log: class {
+      constructor(path) { this.path = path; this.records = []; }
+      async more() {
+        if (f.readError) throw new Error("log unavailable");
+        const rows = f.log[this.path];
+        const changed = this.records.length !== rows.length;
+        this.records = [...rows]; this.end = this.size = rows.length;
+        return changed;
+      }
+    },
+  };
+  const host = {
+    ...sent, ...menus, ...content, quoted, wantedKeys, home, appHome: home, window: () => ({ platform: "windows" }),
+    View: class {}, TextareaState: { new: editor }, Diagrams: class {}, exec: () => assert.fail("unexpected helper"), notify: (n) => f.notifications.push(n),
+    terminals: () => f.missing ? [] : [{ ...f.term, status: f.status }], agents: () => [], panes: () => [],
+    shared: (key) => store.get(key), setShared: (key, value) => store.set(key, value),
+    providerOf: (...candidates) => candidates.some(isClaude) ? provider : null,
+    hc: async (args) => {
+      if (args[0] === "get") {
+        f.reads.push("get");
+        if (f.beforeGet) f.beforeGet();
+        return { code: 0, stdout: JSON.stringify(details()) };
+      }
+      if (args[0] === "read") { f.reads.push("read"); return { code: 0, stdout: f.screen }; }
+      f.writes.push(args);
+      if (args[0] === "send" && f.paste) await f.paste;
+      return { code: f.failSend && args[0] === "send" ? 1 : 0 };
+    },
+  };
+  const Console = load("main.js", host, "AgentConsole");
+  const view = new Console();
+  view.reset(null);
+  Object.assign(view, {
+    where: { terminal: "t1" }, inputsFor: "Claude", p: provider, input: editor(), single: editor(), tokenN: 0,
+    inputs: new Map(), toTerminal() { f.exposed++; },
+  });
+  f.finish = async () => { while (tasks.length) await tasks.shift(); };
+  f.step = async () => { view.screenAt = 0; await view.step(cx); };
+  f.key = (key, extra) => view.keyDown({ key, ...extra }, cx);
+  f.submit = (text) => { view.setText(text, cx); view.submit(cx); };
+  await f.step(); await f.finish();
+  assert.equal(view.sourceReady(), true);
+  return Object.assign(f, { view, cx });
+}
+
+test("Folding from the last reply and reopening beside its prompt retain follow mode", async () => {
+  const { view: v, cx, writes } = await fixture();
+  const rows = [{kind:"user",key:"u"}, {kind:"reply",key:"a",text:"hello"}, {kind:"command",key:"m",name:"/model"}];
+  v.pageRows = ledger(rows);
+  const initial = v.folded;
+  v.selection = { text:"hello" };
+  v.toggleTurn(v.pageRows[1].turnKey, cx);
+  assert.notEqual(v.folded, initial);
+  assert.equal(v.selection, null);
+  assert.ok(v.folded.has("u"));
+  v.pageRows = ledger(rows, {folded:v.folded});
+  assert.deepEqual(v.pageRows.map(x => x.kind), ["user", "command"]);
+  v.toggleTurn(v.pageRows[1].turnKey, cx);
+  assert.ok(v.folded.has("u"));
+  v.seek = null;
+  v.toggleTurn(v.pageRows[0].turnKey, cx);
+  assert.equal(v.folded.size, 0);
+  assert.equal(v.pinned, true);
+  assert.equal(v.seek, "end");
+  assert.deepEqual(writes, []);
+});
+
+test("Clicking a continued rail returns to the prompt, while folding an older turn keeps the page", async () => {
+  const { view: v, cx } = await fixture();
+  const rows = [{kind:"user",key:"u"}, {kind:"reply",key:"a",text:"hello"},
+    {kind:"user",key:"v"}, {kind:"reply",key:"b",text:"world"}];
+  v.pageRows = pageOf(ledger(rows), null, 3).rows;
+  v.firstKey = v.pageRows[0].key;
+  v.toggleTurn(v.pageRows[0].turnKey, cx);
+  assert.equal(v.pageAnchor, "user|u");
+  assert.equal(v.seek, "start");
+  assert.equal(v.pinned, false);
+  v.pageRows = pageOf(ledger(rows, {folded:v.folded}), v.pageAnchor).rows;
+  v.firstKey = v.pageRows[0].key;
+  v.toggleTurn("v", cx);
+  assert.equal(v.pageAnchor, "user|u");
+  assert.equal(v.seek, "user|v");
+  assert.equal(v.pinned, false);
+  assert.deepEqual([...v.folded], ["u", "v"]);
+});
+
+test("Initial load is read-only, only local and fallback commands are listed", async () => {
+  const f = await fixture(), v = f.view;
+  assert.deepEqual(f.scans, [cwd]);
+  assert.deepEqual(v.tl.history, ["first message"]);
+  v.setText("/", f.cx);
+  assert.ok(v.menu.items.some((x) => x.name === "compact"));
+  v.setText("/loc", f.cx);
+  assert.equal(v.menu.items[0].name, "local");
+  assert.deepEqual(f.writes, []);
+});
+
+test("Losing the terminal, session registration or transcript clears history and blocks writes", async () => {
+  for (const lose of [
+    (f) => { f.missing = true; }, (f) => { f.id = null; }, (f) => { f.readError = true; f.view.dirty = true; },
+    (f) => { f.term.foreground.name = "powershell.exe"; }, (f) => { f.term.machine = "remote"; },
+    (f) => { f.term.address = f.view.where.terminal = "remote/t1"; }, (f) => { f.term.state = "finished"; },
+  ]) {
+    const f = await fixture(), v = f.view;
+    lose(f); await f.step();
+    assert.equal(v.sourceReady(), false);
+    assert.ok(v.sourceIssue);
+    assert.deepEqual(v.rows, []);
+    f.submit("must not leave"); v.stopTurn(f.cx); v.cycleMode(f.cx); await f.finish();
+    assert.deepEqual(f.writes, []);
+    assert.equal(v.text(), "must not leave");
+  }
+});
+
+test("Switching sessions in one process isolates drafts, queue, selection, pending and history", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  f.submit("queued");
+  v.setText("draft\n", f.cx);
+  v.selection = "old"; v.folded.add("abc"); v.pending_sends.push({ text: "old", position: 0 });
+  v.stop();
+  assert.equal(v.input.value(), "draft\n");
+  assert.equal(v.sourceReady(), false);
+  assert.deepEqual(f.writes, []);
+  f.id = "two"; v.paused = false; await f.step();
+  assert.equal(v.input.value(), "");
+  assert.equal(v.selection, null); assert.equal(v.folded.size, 0);
+  assert.deepEqual(v.tl.history, ["second message"]);
+  assert.deepEqual(v.queue(), []); assert.deepEqual(v.pending_sends, []);
+  v.setText("other", f.cx);
+  f.id = "one"; await f.step();
+  assert.equal(v.input.value(), "draft\n");
+  assert.deepEqual(v.queue(), [{ text: "queued", images: [] }]);
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "queued"]]);
+  assert.equal(v.input.value(), "draft\n");
+});
+
+test("The first log can appear after the first message without resetting a new draft", async () => {
+  const f = await fixture(), v = f.view;
+  f.id = "fresh"; await f.step();
+  assert.equal(v.sourceReady(), true); assert.equal(v.log, null);
+  f.submit("hello"); await f.finish(); v.setText("next", f.cx);
+  f.log.fresh = [user("new", "hello")]; await f.step();
+  assert.deepEqual(v.tl.history, ["hello"]);
+  assert.equal(v.pending_sends.length, 0); assert.equal(v.text(), "next");
+  assert.deepEqual(f.writes, [["send", "t1", "hello"]]);
+});
+
+test("Writes recheck both live process and session, including the last Esc decision", async () => {
+  for (const change of [
+    (f) => { f.id = "two"; },
+    (f) => { f.override = { address: "t2" }; },
+    (f) => { f.override = { foreground: { name: "claude.exe", pid: 20 } }; },
+    (f) => { f.override = { foreground: { name: "cmd.exe", pid: 19 } }; },
+    (f) => { f.override = { machine: "remote" }; },
+  ]) {
+    const f = await fixture(), v = f.view;
+    change(f);
+    f.submit("private"); await f.finish();
+    assert.deepEqual(f.writes, []); assert.equal(v.text(), "private");
+    f.status = v.status = "working";
+    v.stopTurn(f.cx); await f.finish();
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("Esc before final dispatch restores text, Esc while working interrupts exactly once", async () => {
+  const f = await fixture(), v = f.view;
+  let resume;
+  f.preflight = new Promise((r) => { resume = r; });
+  f.submit("unsent"); await turn();
+  assert.equal(f.key("escape"), true);
+  resume(); await f.finish();
+  assert.deepEqual(f.writes, []); assert.equal(v.text(), "unsent");
+  f.status = "working"; await f.step();
+  f.key("escape"); f.key("escape"); await f.finish();
+  assert.deepEqual(f.writes, [["interrupt", "--json", "--timeout", "2", "t1"]]);
+});
+
+test("An in-flight send cannot act on or overwrite a newly bound session", async () => {
+  const f = await fixture(), v = f.view;
+  let resume;
+  f.preflight = new Promise((r) => { resume = r; });
+  f.submit("unsent"); await turn();
+  f.preflight = null; f.id = "two"; await f.step();
+  v.setText("other draft", f.cx);
+  resume(); await f.finish();
+  assert.deepEqual(f.writes, []); assert.equal(v.text(), "other draft");
+  f.id = "one"; await f.step();
+  assert.equal(v.text(), "unsent");
+});
+
+test("History navigation respects multiline selections, menu ownership and IME", async () => {
+  const f = await fixture(), v = f.view;
+  const draft = content.messageToContent("草稿🌱 [Image 1]\n第二行\n", ["C:/photo.png"]);
+  v.input.set_value(draft); v.images = ["C:/photo.png"];
+  v.input.set_selected_range({ start: 0, end: 1 });
+  assert.equal(f.key("up"), false);
+  v.input.set_selected_range({ start: draft.text.length, end: draft.text.length });
+  assert.equal(f.key("up"), false);
+  v.input.set_selected_range({ start: 2, end: 2 });
+  assert.equal(f.key("up", { isComposing: true }), false);
+  assert.equal(f.key("up", { keyCode: 229 }), false);
+  v.tl.history = ["old", "/compact"];
+  assert.equal(f.key("up"), true);
+  assert.equal(v.text(), "/compact"); assert.equal(v.menu, null);
+  v.tl.history.push("arrived later");
+  f.key("up"); assert.equal(v.text(), "old");
+  f.key("down"); assert.equal(v.text(), "/compact");
+  f.key("down");
+  assert.deepEqual(v.input.content(), draft);
+  assert.deepEqual(v.input.selected_range(), { start: 2, end: 2 });
+  assert.deepEqual(v.images, ["C:/photo.png"]);
+  v.setText("/co", f.cx, []);
+  assert.equal(v.menu.kind, "slash");
+  f.key("up"); assert.equal(v.text(), "/co");
+  v.setText("@file", f.cx); assert.equal(v.menu.kind, "at");
+  f.key("up"); assert.equal(v.text(), "@file");
+  v.setText("draft", f.cx); f.key("up");
+  v.input.set_value("edited"); v.typed(f.cx);
+  assert.equal(f.key("down"), false); assert.equal(v.text(), "edited");
+  assert.deepEqual(f.writes, []);
+});
+
+test("A short terminal list needs a specific PID from hc get, never a cwd match", async () => {
+  const f = await fixture(), v = f.view;
+  delete f.term.foreground;
+  assert.equal(v.sourceReady(), false);
+  await f.step(); assert.equal(v.sourceReady(), false);
+  f.override = { foreground: { name: "claude.exe", pid: 19 } };
+  await f.step(); assert.equal(v.sourceReady(), true);
+  f.override = { foreground: { name: "cmd.exe", pid: 19 } };
+  await f.step(); assert.equal(v.sourceReady(), false);
+});
+
+test("A permission appearing during interrupt preflight cannot receive a stop key", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  let reads = 0;
+  f.beforeGet = () => { if (++reads === 2) f.status = "blocked"; };
+  v.stopTurn(f.cx); await f.finish();
+  assert.deepEqual(f.writes, []);
+  assert.equal(v.interrupting, false);
+});
+
+test("Hiding while preflight is pending leaves the draft here and does not dispatch", async () => {
+  const f = await fixture(), v = f.view;
+  let resume;
+  f.preflight = new Promise((r) => { resume = r; });
+  f.submit("later"); await turn();
+  v.stop(); resume(); await f.finish();
+  assert.deepEqual(f.writes, []);
+  v.paused = false; await f.step();
+  assert.equal(v.text(), "later");
+  assert.deepEqual(f.writes, []);
+});
+
+test("A requested compact waits for a receipt without ever running autonomously", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  f.submit("/compact"); await f.finish();
+  assert.deepEqual(f.writes, []);
+  f.status = "idle"; await f.step(); await f.finish();
+  f.status = "working"; await f.step();
+  assert.equal(v.pending_sends[0].state, "running");
+  f.log.one.push(user("cmd", "<command-name>/compact</command-name>"), { type: "system", subtype: "compact_boundary" });
+  f.status = "idle"; await f.step();
+  assert.equal(v.pending_sends.length, 0);
+  assert.deepEqual(f.writes, [["send", "t1", "/compact"]]);
+});
+
+test("An old log read completing after a switch cannot replace the new rows", async () => {
+  const f = await fixture(), v = f.view;
+  let finish;
+  v.log.more = () => new Promise((resolve) => { finish = resolve; });
+  const pending = v.readLog(f.cx);
+  f.id = "two"; await f.step();
+  finish(true); await pending;
+  assert.deepEqual(v.tl.history, ["second message"]);
+  assert.equal(v.loading, false);
+});
+
+test("Cancel or Esc restores the original queued text, images and the exact preceding draft", async () => {
+  const f = await fixture(), v = f.view;
+  const original = { text: "old [Image 1]", images: ["C:/old.png"] };
+  const queue = [{ text: "first", images: [] }, original, { text: "last", images: [] }];
+  v.setQueue(queue);
+  v.setText("unsent [Image 1]\n我的草稿\n", f.cx, ["C:/mine.png"]);
+  v.input.set_selected_range({ start: 2, end: 4 });
+  const draft = v.snapshot();
+  for (const clear of [true, false]) {
+    v.editQueued(1, f.cx);
+    assert.deepEqual(v.editing.original, original);
+    assert.deepEqual(v.images, original.images);
+    v.setText(clear ? "" : "changed", f.cx, []);
+    v.editQueued(0, f.cx); v.steerQueued(0, f.cx); v.removeQueued(0, f.cx);
+    assert.equal(v.text(), clear ? "" : "changed");
+    if (clear) {
+      v.submit(f.cx); assert.ok(v.editing);
+      assert.ok(v.wantedKeys().has("escape"));
+      assert.equal(f.key("escape"), true);
+    } else v.cancelEdit(f.cx);
+    assert.deepEqual(v.queue(), queue);
+    assert.deepEqual(v.snapshot(), draft);
+    assert.deepEqual(v.images, ["C:/mine.png"]);
+  }
+  await f.finish(); assert.deepEqual(f.writes, []);
+});
+
+test("Saving an edit during a question only changes that queued entry, never answers the question", async () => {
+  const f = await fixture(), v = f.view;
+  v.setQueue(["first", "change", "last"]);
+  v.setText("/compact", f.cx);
+  const draft = v.snapshot();
+  for (const pictures of [[], ["C:/note.png"]]) {
+    v.editQueued(1, f.cx);
+    const text = pictures.length ? "edited [Image 1]" : "edited";
+    v.setText(text, f.cx, pictures);
+    v.status = "blocked"; v.askPending = true; v.dialog = { sig: "pending" };
+    v.askSubmit = () => assert.fail("editing cannot answer a question");
+    v.submit(f.cx, { steer: true });
+    assert.deepEqual(v.queue(), [{ text: "first", images: [] }, { text, images: pictures }, { text: "last", images: [] }]);
+    assert.deepEqual(v.snapshot(), draft);
+  }
+  v.editQueued(1, f.cx);
+  v.setText("/co", f.cx, []);
+  v.submit(f.cx);
+  assert.equal(v.queue()[1].text, "/co", "Save cannot silently expand a partial slash command");
+  assert.deepEqual(v.snapshot(), draft);
+  await f.finish(); assert.deepEqual(f.writes, []);
+});
+
+test("An unfinished queue edit and its original draft survive a session switch", async () => {
+  const f = await fixture(), v = f.view;
+  v.setQueue(["original"]);
+  v.setText("private", f.cx); v.editQueued(0, f.cx);
+  v.setText("work in progress", f.cx);
+  f.id = "two"; await f.step();
+  assert.equal(v.editing, null); assert.equal(v.text(), ""); assert.deepEqual(v.queue(), []);
+  f.id = "one"; await f.step();
+  assert.equal(v.text(), "work in progress"); assert.equal(v.editing.original.text, "original");
+  v.cancelEdit(f.cx); assert.equal(v.text(), "private");
+  assert.deepEqual(v.queue(), [{ text: "original", images: [] }]);
+  assert.deepEqual(f.writes, []);
+});
+
+test("Enter queues and Ctrl+Enter steers during work, commands always wait", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  f.submit("ordinary");
+  const steer = (text) => { v.setText(text, f.cx); v.submit(f.cx, { steer: true }); };
+  steer("priority"); await f.finish();
+  steer("/compact"); steer("!echo wait"); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "priority"]]);
+  assert.deepEqual(v.queue().map(m => m.text), ["ordinary", "/compact", "!echo wait"]);
+  assert.equal(v.pending_sends[0].steer, true);
+  assert.equal(v.canSteer({ text: "/compact" }), false);
+  assert.equal(v.canSteer({ text: "> /compact" }), true);
+});
+
+test("Any queued message can steer once without disturbing order, pictures or the draft", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  v.setQueue(["head", "/compact", { text: "look [Image 1]", images: ["C:/pic.png"] }, "tail"]);
+  v.setText("unrelated draft", f.cx);
+  const q = v.queue();
+  v.steerQueued(1, f.cx, q[1]);
+  v.steerQueued(2, f.cx, q[2]); v.steerQueued(2, f.cx, q[2]);
+  await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "C:/pic.png\nlook [Image 1]"]]);
+  assert.equal(v.text(), "unrelated draft");
+  assert.deepEqual(v.queue().map(m => m.text), ["head", "/compact", "tail"]);
+  assert.equal(v.pending_sends.length, 1);
+});
+
+test("A stale row cannot edit, remove or send an identically worded replacement", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  v.setQueue(["same", "same", "last"]);
+  const q = v.queue();
+  v.removeQueued(0, f.cx, q[0]);
+  const left = v.queue();
+  v.steerQueued(0, f.cx, q[0]); v.editQueued(0, f.cx, q[0]); v.removeQueued(0, f.cx, q[0]);
+  await f.finish();
+  assert.deepEqual(v.queue(), left); assert.equal(v.editing, null); assert.deepEqual(f.writes, []);
+  f.id = "two"; await f.step();
+  v.setQueue(["same"]);
+  v.removeQueued(0, f.cx, left[0]);
+  assert.equal(v.queue().length, 1);
+});
+
+test("Steer never acts on an idle, paused, blocked, editing or interrupting session", async () => {
+  for (const change of [
+    { paused: true }, { status: "idle" }, { status: "blocked" }, { dialog: { sig: "question" } },
+    { editing: {} }, { interrupting: true }, { sending: true }, { loading: true }, { takingBack: true },
+  ]) {
+    const f = await fixture(), v = f.view;
+    f.status = "working"; await f.step(); v.setQueue(["first", "second"]);
+    const q = v.queue();
+    Object.assign(v, change);
+    assert.equal(v.canSteer(q[1]), false);
+    v.steerQueued(1, f.cx, q[1]); await f.finish();
+    assert.deepEqual(v.queue(), q); assert.deepEqual(f.writes, []);
+  }
+});
+
+test("A cancel, hidden view or failed send leaves the selected row in place", async () => {
+  for (const action of ["esc", "hide", "fail", "switch", "reorder"]) {
+    const f = await fixture(), v = f.view;
+    f.status = "working"; await f.step(); v.setQueue(["first", "second", "last"]);
+    v.setText("original draft", f.cx);
+    const q = v.queue();
+    let resume;
+    f.preflight = new Promise(r => { resume = r; });
+    v.steerQueued(1, f.cx, q[1]); await turn();
+    if (action === "esc") v.stopTurn(f.cx);
+    if (action === "hide") v.stop();
+    if (action === "fail") f.failSend = true;
+    if (action === "switch") { f.preflight = null; f.id = "two"; await f.step(); }
+    if (action === "reorder") v.setQueue([q[1], q[0], q[2]]);
+    resume(); await f.finish();
+    if (action === "switch" || action === "hide") { f.id = "one"; v.paused = false; await f.step(); }
+    assert.deepEqual(v.queue(), action === "reorder" ? [q[1], q[0], q[2]] : q, action);
+    assert.equal(v.text(), "original draft", action);
+    assert.equal(v.pending_sends.length, 0, action);
+    assert.equal(f.writes.length, action === "fail" ? 1 : 0, action);
+  }
+});
+
+test("A changed terminal status between confirmation and dispatch preserves order", async () => {
+  for (const after of ["blocked", "idle"]) {
+    const f = await fixture(), v = f.view;
+    f.status = "working"; await f.step();
+    v.setQueue(["first", "second", "third"]);
+    let reads = 0;
+    f.beforeGet = () => { if (++reads === 2) f.status = after; };
+    const q = v.queue();
+    v.steerQueued(1, f.cx, q[1]); await f.finish();
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(v.queue(), q);
+    f.status = "idle"; await f.step(); await f.finish();
+    assert.deepEqual(f.writes, [["send", "t1", "first"]]);
+  }
+});
+
+test("A slash command cannot slip through a last-moment change to busy", async () => {
+  const f = await fixture(), v = f.view;
+  let reads = 0;
+  f.beforeGet = () => { if (++reads === 2) f.status = "working"; };
+  f.submit("/compact"); await f.finish();
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(v.queue(), [{ text: "/compact", images: [] }]);
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/compact"]]);
+});
+
+test("Native submit events use Enter for queue and secondary Enter for immediate steering", async () => {
+  const f = await fixture(), v = f.view;
+  v.makeInputs("Claude");
+  f.status = "working"; await f.step();
+  v.setText("one", f.cx); v.input.fire("submit", {}, f.cx);
+  v.setText("two", f.cx); v.input.fire("submit", { secondary: true }, f.cx);
+  await f.finish();
+  assert.deepEqual(v.queue(), [{ text: "one", images: [] }]);
+  assert.deepEqual(f.writes, [["send", "t1", "two"]]);
+});
+
+test("A turn ending while the last session check waits cannot promote a stale steer", async () => {
+  for (const queued of [false, true]) {
+    const f = await fixture(), v = f.view;
+    f.status = "working"; await f.step();
+    v.setQueue(queued ? ["head", "priority", "end"] : ["head"]);
+    let resume;
+    f.preflight = new Promise(r => { resume = r; });
+    if (queued) v.steerQueued(1, f.cx, v.queue()[1]);
+    else { v.setText("priority", f.cx); v.submit(f.cx, { steer: true }); }
+    await turn(); f.status = "idle"; resume(); await f.finish();
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(v.queue().map(m => m.text), queued ? ["head", "priority", "end"] : ["head", "priority"]);
+  }
+});
+
+test("A failed paste after switching sessions recovers only the source queue", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  v.setQueue(["head", "priority", "tail"]);
+  v.setText("private", f.cx);
+  let resume;
+  f.paste = new Promise(r => { resume = r; }); f.failSend = true;
+  const q = v.queue();
+  v.steerQueued(1, f.cx, q[1]); await turn();
+  assert.deepEqual(f.writes, [["send", "t1", "priority"]]);
+  f.id = "two"; await f.step();
+  v.setQueue(["new"]); v.setText("other draft", f.cx);
+  resume(); await f.finish();
+  assert.deepEqual(v.queue(), [{ text: "new", images: [] }]); assert.equal(v.text(), "other draft");
+  f.id = "one"; await f.step();
+  assert.deepEqual(v.queue(), q); assert.equal(v.text(), "private");
+});
+
+test("A failed auto-send preserves order and waits for an edit before retrying", async () => {
+  const f = await fixture(), v = f.view;
+  v.setQueue(["failed", "next"]); f.failSend = true;
+  await f.step(); await f.finish();
+  f.failSend = false; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "failed"]]);
+  assert.deepEqual(v.queue().map(m => m.text), ["failed", "next"]);
+  v.editQueued(0, f.cx, v.queue()[0]); v.cancelEdit(f.cx);
+  f.id = "two"; await f.step();
+  f.id = "one"; await f.step(); await f.finish();
+  assert.equal(f.writes.length, 1, "Cancel and switching sessions do not authorize another paste");
+  v.editQueued(0, f.cx, v.queue()[0]); v.setText("fixed", f.cx); v.submit(f.cx);
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes.at(-1), ["send", "t1", "fixed"]);
+  assert.deepEqual(v.queue().map(m => m.text), ["next"]);
+  assert.equal(v.note, null);
+});
+
+test("Stopping after a steer blocks a second steer until the terminal settles", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  v.setQueue(["head", "priority", "tail"]);
+  v.steerQueued(1, f.cx, v.queue()[1]); await f.finish();
+  v.stopTurn(f.cx);
+  v.steerQueued(0, f.cx, v.queue()[0]); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "priority"], ["interrupt", "--json", "--timeout", "2", "t1"]]);
+  f.status = "blocked"; await f.step(); await f.finish();
+  assert.deepEqual(v.queue().map(m => m.text), ["head", "tail"]);
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes.at(-1), ["send", "t1", "head"]);
+  assert.deepEqual(v.queue().map(m => m.text), ["tail"]);
+});
+
+test("The model chip always opens a local card without polling, launching or switching terminals", async () => {
+  for (const state of ["idle", "working", "blocked", "draft", "terminal", "unknown", "stash", "queued"]) {
+    const f = await fixture(), v = f.view;
+    if (state === "working" || state === "blocked") f.status = v.status = state;
+    if (state === "terminal") f.screen = prompt("terminal draft");
+    if (state === "unknown") f.screen = "select an option";
+    if (state === "stash") f.screen = prompt() + "\n› stashed";
+    if (state === "queued") f.screen = prompt("Press up to edit queued messages");
+    if (state === "draft") v.setText("draft", f.cx);
+    const before = [...f.reads];
+    v.openPick("model", f.cx); await f.finish();
+    assert.equal(v.menu?.kind, "model");
+    assert.ok(["opus", "sonnet", "haiku"].every(name => v.menu.items.some(x => x.value === name)));
+    assert.equal(v.menu.items.some(x => x.current), false);
+    assert.deepEqual(f.reads, before);
+    assert.equal(f.key("escape"), true);
+    assert.equal(v.menu, null);
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.exposed, 0);
+    assert.equal(f.notifications.length, 0);
+  }
+});
+
+test("An explicit choice sends only the selected argument once and preserves the draft", async () => {
+  const f = await fixture(), v = f.view;
+  v.line = { model: "Opus 5.5", effort: "high" };
+  v.setText("draft", f.cx);
+  v.excerpt = { text: "Quote", source: "source" };
+  const draft = v.snapshot();
+  v.openPick("model", f.cx);
+  const m = v.menu, i = m.items.findIndex(x => x.value === "sonnet");
+  assert.equal(m.items[m.at].value, "opus");
+  v.chooseModelSetting(m, "model", i, f.cx);
+  v.chooseModelSetting(m, "model", i, f.cx);
+  assert.equal(v.menu.page, "slider");
+  assert.equal(v.menu.pending, true);
+  v.closeMenu(f.cx); v.openPick("model", f.cx);
+  v.pickMenu(i, f.cx);
+  await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/model sonnet"]]);
+  assert.equal(f.exposed, 0);
+  assert.deepEqual(v.snapshot(), draft);
+  assert.deepEqual(v.queue(), []);
+  assert.equal(v.line.model, "Opus 5.5", "no optimistic model change");
+});
+
+test("Model keys move without dispatching, Enter chooses one setting, typing and Esc dismiss", async () => {
+  const f = await fixture(), v = f.view;
+  v.line = { model: "Opus 5.5", effort: "medium" };
+  v.setText("draft", f.cx); v.openPick("model", f.cx);
+  for (const key of ["left", "right", "up", "down", "tab", "shift-tab", "escape"]) assert.ok(v.wantedKeys().has(key), key);
+  assert.equal(f.key("down", { composing: true }), false);
+  assert.ok(v.menu.items[v.menu.at].current);
+  for (const key of ["down", "up", "tab", "shift-tab", "right"]) assert.ok(f.key(key));
+  await f.finish();
+  assert.equal(v.menu.efforts[v.menu.eff], "high");
+  assert.deepEqual(f.writes, []);
+  v.submit(f.cx); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/effort high"]]);
+  assert.equal(v.text(), "draft");
+  assert.equal(v.menu.page, "slider");
+  assert.equal(v.menu.pending, true);
+  f.key("down"); f.key("escape");
+  v.openPick("model", f.cx);
+  v.input.set_value("modified"); v.typed(f.cx);
+  assert.equal(v.menu, null);
+  await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/effort high"]]);
+});
+
+test("Working queues a model choice once, while an already active row changes nothing", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = v.status = "working";
+  v.line = { model: "Opus 5.5", effort: "medium" };
+  v.openPick("model", f.cx);
+  v.submit(f.cx);
+  assert.deepEqual(v.queue(), []);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    v.openPick("model", f.cx);
+    f.key("down");
+    assert.equal(v.menu.items[v.menu.at].value, "sonnet");
+    v.submit(f.cx);
+  }
+  assert.deepEqual(v.queue(), [{ text: "/model sonnet", images: [] }]);
+  assert.deepEqual(f.writes, []);
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/model sonnet"]]);
+  assert.equal(f.exposed, 0);
+});
+
+test("Failure or a session change never puts a picker command in the draft or wrong terminal", async () => {
+  for (const scenario of ["fail", "changed", "before", "after", "blocked"]) {
+    const f = await fixture(), v = f.view;
+    v.setText("keep this", f.cx); v.openPick("model", f.cx);
+    const m = v.menu, at = m.items.findIndex(x => x.value === "haiku");
+    if (scenario === "fail") f.failSend = true;
+    if (scenario === "changed") f.id = "two";
+    if (scenario === "blocked") f.status = v.status = "blocked";
+    if (scenario === "before") { f.id = "two"; await f.step(); v.openPick("model", f.cx); }
+    v.chooseModelSetting(m, "model", at, f.cx);
+    if (scenario === "after") { f.id = "two"; await f.step(); }
+    await f.finish();
+    if (scenario === "before" || scenario === "after") {
+      assert.equal(v.text(), "");
+      f.id = "one"; await f.step(); await f.finish();
+    }
+    assert.equal(v.text(), "keep this", scenario);
+    assert.equal(f.exposed, 0);
+    assert.deepEqual(f.writes, scenario === "fail" ? [["send", "t1", "/model haiku"]] : []);
+    assert.deepEqual(v.queue(), []);
+  }
+});
+
+test("The model card uses actual local IDs and success receipts, never command arguments or sidechains", async () => {
+  const f = await fixture(), v = f.view;
+  const model = (id, name, side = false) => ({ type: "assistant", uuid: id, isSidechain: side, message: { model: name, content: [] } });
+  const cmd = (id, name, arg) => user(id, "<command-name>/" + name + "</command-name><command-args>" + arg + "</command-args>");
+  const out = (id, text) => user(id, "<local-command-stdout>" + text + "</local-command-stdout>");
+  f.log.one.push(model("b", "claude-fable-5-2"), model("c", "claude-opus-5-5", true),
+    model("d", "claude-opus-5-6\n/clear"), model("e", "claude-sonnet-4-6"),
+    cmd("f", "model", "opus"), out("g", "Set model to \x60Opus 5.5\x60 and saved as your default for new sessions"),
+    cmd("h", "effort", "xhigh"), out("i", "Set effort level to xhigh"),
+    cmd("j", "model", "haiku"), out("k", "Not available"));
+  v.dirty = true; await f.step(); await f.finish();
+  v.openPick("model", f.cx);
+  assert.ok(v.menu.items.some(x => x.value === "claude-fable-5-2"));
+  assert.ok(!v.menu.items.some(x => x.value.startsWith("claude-opus-")));
+  assert.equal(v.menu.items[v.menu.at].value, "opus");
+  assert.equal(v.menu.efforts[v.menu.eff], "xhigh");
+  v.closeMenu(f.cx);
+  f.screen = prompt() + "\nSonnet 4.6 │ low"; await f.step();
+  v.openPick("model", f.cx);
+  assert.equal(v.menu.items[v.menu.at].value, "sonnet");
+  assert.equal(v.menu.efforts[v.menu.eff], "low");
+  assert.deepEqual(f.writes, []);
+});
+
+test("A native picker or a prompt lost during preflight never accepts or defers a model command", async () => {
+  for (const before of [true, false]) {
+    const f = await fixture(), v = f.view;
+    f.screen = "─".repeat(36) + "\nSelect model\n❯ Opus\n  Sonnet\nEnter to confirm · Esc to cancel";
+    if (before) { await f.step(); assert.ok(v.held()); }
+    v.openPick("model", f.cx);
+    assert.equal(v.menu.kind, "model");
+    f.key("down"); f.key("escape"); await f.finish();
+    v.openPick("model", f.cx);
+    v.pickMenu(v.menu.items.findIndex(x => x.value === "sonnet"), f.cx);
+    await f.finish();
+    assert.deepEqual(v.queue(), []);
+    f.screen = prompt(); await f.step(); await f.finish();
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.exposed, 0);
+  }
+});
+
+test("A delayed model-only receipt wins over repeated old status, even after closing the picker", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = prompt() + "\nOpus 5.5 │ high";
+  await f.step();
+  v.openPick("model", f.cx);
+  v.chooseModelSetting(v.menu, "model", v.menu.items.findIndex(x => x.value === "sonnet"), f.cx);
+  await f.finish();
+  v.closeMenu(f.cx);
+  await v.step(f.cx); // Claude has not redrawn or logged the command yet.
+  assert.equal(v.activeSend(), null, "ordinary delivery tracking has gone idle");
+  assert.equal(v.modelState().model, "Opus 5.5");
+  f.log.one.push(user("m1", "<command-name>/model</command-name><command-args>sonnet</command-args>"),
+    user("o1", "<local-command-stdout>Set model to \x60Sonnet 5.5\x60 and saved as your default for new sessions</local-command-stdout>"));
+  let redraws = 0;
+  f.cx.notify = () => { redraws++; };
+  v.screenAt = v.readAt = Date.now() - 1200;
+  await v.step(f.cx); // No folder event, new reply, terminal switch or explicit refresh.
+  assert.ok(redraws);
+  assert.deepEqual(v.modelState(), { model: "Sonnet 5.5", effort: null });
+  await f.step(); await f.step();
+  assert.deepEqual(v.modelState(), { model: "Sonnet 5.5", effort: null });
+  v.openPick("model", f.cx);
+  assert.equal(v.menu.model, "Sonnet 5.5");
+  assert.equal(v.menu.items[v.menu.at].value, "sonnet");
+  assert.equal(v.menu.pending, false);
+  f.screen = prompt() + "\nSonnet 5.5 │ low";
+  await f.step();
+  assert.equal(v.menu.effort, "low");
+  assert.equal(v.menu.efforts[v.menu.eff], "low");
+  assert.deepEqual(f.writes, [["send", "t1", "/model sonnet"]]);
+});
+
+test("An idle model switch with only a delayed status redraw refreshes the open card", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = prompt() + "\nOpus 5.5 │ low"; await f.step();
+  f.submit("/model sonnet"); await f.finish();
+  await v.step(f.cx);
+  assert.equal(v.activeSend(), null);
+  v.openPick("model", f.cx);
+  assert.equal(v.menu.pending, true);
+  f.screen = prompt() + "\nSonnet 5.5 │ high";
+  v.screenAt = Date.now() - 1200;
+  await v.step(f.cx);
+  assert.deepEqual(v.modelState(), { model: "Sonnet 5.5", effort: "high" });
+  assert.equal(v.menu.model, "Sonnet 5.5");
+  assert.equal(v.menu.pending, false);
+  assert.equal(v.menu.efforts[v.menu.eff], "high");
+  assert.deepEqual(f.writes, [["send", "t1", "/model sonnet"]]);
+});
+
+test("Alternating successful switches and effort acknowledgements override a lagging status line", async () => {
+  const f = await fixture(), v = f.view;
+  const receipt = async (id, name, value, text) => {
+    f.log.one.push(user("m" + id, "<command-name>/" + name + "</command-name><command-args>" + value + "</command-args>"),
+      user("o" + id, "<local-command-stdout>" + text + "</local-command-stdout>"));
+    v.dirty = true; await f.step();
+  };
+  f.screen = prompt() + "\nOpus 5.5 │ high"; await f.step();
+  v.openPick("model", f.cx);
+  const initial = v.menu;
+  await receipt(1, "model", "sonnet", "Set model to \x60Sonnet 5.5\x60 and saved as your default for new sessions");
+  assert.equal(v.menu.model, "Sonnet 5.5");
+  v.chooseModelSetting(initial, "effort", 0, f.cx);
+  f.screen = prompt() + "\nSonnet 5.5 │ high"; await f.step();
+  await receipt(2, "effort", "medium", "Set effort level to medium (saved as your default for new sessions): More thorough reasoning");
+  assert.equal(v.modelState().effort, "medium");
+  await f.step();
+  assert.equal(v.menu.effort, "medium");
+  await receipt(3, "model", "opus", "Set model to \x60Opus 5.5\x60 and saved as your default for new sessions");
+  assert.deepEqual(v.modelState(), { model: "Opus 5.5", effort: null });
+  assert.equal(v.menu.model, "Opus 5.5");
+  f.screen = prompt() + "\nOpus 5.5 │ low"; await f.step();
+  assert.equal(v.menu.effort, "low");
+  f.id = "two"; await f.step();
+  assert.deepEqual(v.modelState(), { model: "Opus 5.5", effort: "low" });
+  assert.deepEqual(f.writes, []);
+});
+
+test("A new model receipt keeps polling for its effort even when the card is closed", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = prompt() + "\nOpus 5.5 │ high"; await f.step();
+  f.log.one.push(user("m", "<command-name>/model</command-name><command-args>sonnet</command-args>"),
+    user("o", "<local-command-stdout>Set model to \x60Sonnet 5.5\x60 and saved as your default for new sessions</local-command-stdout>"));
+  v.dirty = true; await f.step();
+  assert.deepEqual(v.modelState(), { model: "Sonnet 5.5", effort: null });
+  f.screen = prompt() + "\nSonnet 5.5";
+  v.screenAt = Date.now() - 1200; await v.step(f.cx);
+  f.screen = prompt() + "\nSonnet 5.5 │ medium";
+  v.screenAt = Date.now() - 1200; await v.step(f.cx);
+  assert.deepEqual(v.modelState(), { model: "Sonnet 5.5", effort: "medium" });
+  const reads = f.reads.filter(op => op === "read").length;
+  v.screenAt = Date.now() - 1200; await v.step(f.cx);
+  assert.equal(f.reads.filter(op => op === "read").length, reads, "the extra poll stops after confirmation");
+});
+
+test("An initially unknown model cannot be confirmed by the first unrelated screen update", async () => {
+  const f = await fixture(), v = f.view;
+  f.submit("/model sonnet"); await f.finish();
+  f.screen = prompt() + "\nOpus 5.5 │ high"; await f.step();
+  v.openPick("model", f.cx);
+  assert.ok(v.menu.pending);
+  f.screen = prompt() + "\nSonnet 5.5 │ low";
+  v.screenAt = Date.now() - 1200; await v.step(f.cx);
+  assert.equal(v.menu.model, "Sonnet 5.5");
+  assert.equal(v.menu.pending, false);
+  assert.equal(v.menu.effort, "low");
+  assert.deepEqual(f.writes, [["send", "t1", "/model sonnet"]]);
+});
+
+test("An effort-only update is accepted without a model in the status bar or any assistant reply", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = prompt() + "\nOpus 5.5 │ high"; await f.step();
+  f.log.one.push(user("e", "<command-name>/effort</command-name><command-args>medium</command-args>"),
+    user("o", "<local-command-stdout>Set effort level to medium (saved as your default for new sessions): Standard</local-command-stdout>"));
+  v.dirty = true; await f.step();
+  assert.deepEqual(v.modelState(), { model: "Opus 5.5", effort: "medium" });
+  f.screen = "○ low · /effort\n" + prompt(); await f.step();
+  assert.deepEqual(v.modelState(), { model: "Opus 5.5", effort: "low" });
+  assert.deepEqual(f.writes, []);
+});
+
+test("Claude asking to confirm a switch dismisses the model card without choosing an answer", async () => {
+  const f = await fixture(), v = f.view;
+  v.line = { model: "Opus 5.5", effort: "high" };
+  v.openPick("model", f.cx);
+  v.chooseModelSetting(v.menu, "model", v.menu.items.findIndex(x => x.value === "sonnet"), f.cx);
+  await f.finish();
+  f.screen = readFileSync(new URL("./fixtures/chat/screen-switch-model.txt", import.meta.url), "utf8");
+  await f.step();
+  assert.ok(v.held());
+  assert.equal(v.menu, null);
+  assert.equal(v.modelState().model, "Opus 5.5");
+  assert.deepEqual(f.writes, [["send", "t1", "/model sonnet"]]);
+});
+
+test("Loading older command pages cannot overwrite the latest visible model and effort", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = prompt() + "\nSonnet 5.5 │ low"; await f.step();
+  v.openPick("model", f.cx);
+  v.log.records.unshift(user("m", "<command-name>/model</command-name><command-args>opus</command-args>"),
+    user("o", "<local-command-stdout>Set model to \x60Opus 5.5\x60 and saved as your default for new sessions</local-command-stdout>"),
+    user("e", "<command-name>/effort</command-name><command-args>high</command-args>"),
+    user("q", "<local-command-stdout>Set effort level to high</local-command-stdout>"));
+  v.log.prepended = 4;
+  v.rebuild(f.cx);
+  assert.deepEqual(v.modelState(), { model: "Sonnet 5.5", effort: "low" });
+  assert.equal(v.menu.model, "Sonnet 5.5");
+  assert.equal(v.menu.effort, "low");
+  assert.deepEqual(f.writes, []);
+});
+
+test("The switch wait is bounded and an expired preview cannot claim success", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = prompt() + "\nOpus 5.5 │ medium"; await f.step();
+  v.openPick("model", f.cx);
+  v.chooseModelSetting(v.menu, "effort", v.menu.efforts.indexOf("max"), f.cx);
+  await f.finish(); await f.step();
+  assert.equal(v.menu.pending, true);
+  v.modelWatch.until = Date.now() - 1;
+  await f.step();
+  assert.equal(v.menu.pending, false);
+  assert.equal(v.menu.efforts[v.menu.eff], "medium");
+  assert.deepEqual(v.modelState(), { model: "Opus 5.5", effort: "medium" });
+  assert.deepEqual(f.writes, [["send", "t1", "/effort max"]]);
+});
+
+test("Dragging a resized effort track previews only, then submits the final step exactly once", async () => {
+  const f = await fixture(), v = f.view;
+  v.line = { model: "Opus 5.5", effort: "medium" };
+  v.openPick("model", f.cx);
+  assert.equal(v.menu.page, "slider");
+  v.modelPage("list", f.cx);
+  assert.equal(v.menu.page, "list");
+  v.modelPage("slider", f.cx);
+  const width = 123, levels = v.menu.efforts;
+  assert.deepEqual(levels, ["low", "medium", "high", "xhigh", "max"]);
+  v.effortDown(menus.stepX(0, levels.length, width), f.cx, width);
+  assert.equal(v.menu.eff, 0);
+  v.effortMove(menus.stepX(2, levels.length, width), f.cx, width);
+  assert.equal(v.menu.eff, 2);
+  assert.deepEqual(f.writes, []);
+  v.effortUp(f.cx); v.effortUp(f.cx);
+  await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/effort high"]]);
+  assert.equal(v.menu.page, "slider");
+  assert.equal(v.menu.pending, true);
+  assert.equal(v.menu.eff, 2, "waiting for a receipt keeps the chosen thumb position");
+  assert.equal(v.menu.effort, "medium", "the confirmed setting is unchanged");
+  assert.equal(f.key("left"), true);
+  v.submit(f.cx); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/effort high"]]);
+});
+
+test("A model receipt replaces stale status until Claude reports the new setting", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = prompt() + "\nOpus 5.5 │ high";
+  await f.step(); v.openPick("model", f.cx);
+  const m = v.menu;
+  f.screen = prompt();
+  f.log.one.push(user("c", "<command-name>/model</command-name><command-args>haiku</command-args>"),
+    user("d", "<local-command-stdout>Set model to Haiku 5.5</local-command-stdout>"));
+  v.dirty = true; await f.step();
+  assert.deepEqual(v.modelState(), { model: "Haiku 5.5", effort: null });
+  v.chooseModelSetting(m, "effort", 0, f.cx); await f.finish();
+  assert.deepEqual(f.writes, []);
+  assert.notEqual(v.menu, m, "an open card receives the new choices");
+  assert.equal(v.menu.items[v.menu.at].value, "haiku");
+  assert.deepEqual(v.menu.efforts, []);
+  v.closeMenu(f.cx);
+  f.screen = prompt() + "\nSonnet 4.6 │ medium";
+  await f.step();
+  assert.deepEqual(v.modelState(), { model: "Sonnet 4.6", effort: "medium" });
+});
+
+test("The model card accepts explicit catalog levels, ignores unsafe values, and bounds session choices", () => {
+  const catalog = { models: [
+    { label: "Opus", value: "opus", efforts: ["high", "xhigh", "max", "low\n/clear"] },
+    { label: "unsafe", value: "opus\n/clear" },
+    { label: "invalid", value: "" },
+  ] };
+  const records = Array.from({ length: 50 }, (_, i) => ({ type: "assistant", message: { model: "claude-sonnet-4-" + i } }));
+  const choices = menus.modelChoices(catalog, records, modelLabel, "Opus 5.5", "high");
+  assert.deepEqual(choices.items.map(x => x.value), ["opus", "claude-sonnet-4-49", "claude-sonnet-4-48", "claude-sonnet-4-47", "claude-sonnet-4-46"]);
+  assert.deepEqual(choices.efforts, ["high", "xhigh", "max"]);
+});
+
+function recordElements(elements) {
+  return () => {
+    const props = {};
+    return new Proxy(props, { get: (target, op, api) => (...args) => {
+      if (op === "when") { if (args[0]) args[1](api); }
+      else {
+        target[op] = args[0];
+        elements.set(api, target);
+        if (op === "id") elements.set(args[0], target);
+      }
+      return api;
+    } });
+  };
+}
+
+test("The scroll range contains both insets and the full rail only covers the turn gutter", async () => {
+  const {view: v, cx} = await fixture();
+  const elements = new Map(), el = recordElements(elements), scroll = [];
+  const host = { div: el, v_flex: el, h_flex: el, icon: el, svg: el, TextView: {markdown: el},
+    LOOK, turnLayout, messageFont, baseName: x => x, fontFrom: () => ({size:15}), mathCode: x => x, plainMd: x => x };
+  const { draw, idOf } = load("timeline.js", host, "{draw, idOf}");
+  const render = load("main.js", { ...host, View: class {}, ledger, pageOf, draw, idOf, prepareMotion() {},
+    withFileRows: items => items, presentPage }, "AgentConsole.prototype.renderLedger");
+  v.list = { scroll_to_item: i => scroll.push(i) };
+  v.rows = [{kind:"user",key:"u",text:"question"}, {kind:"reply",key:"a",text:"answer"},
+    {kind:"command",key:"m",name:"/model"}];
+  for (const [width, gap, gutter] of [[871,17,46], [410,13,33]]) {
+    v.W = width;
+    v.seek = "end";
+    render.call(v, {}, width - 34, 17, false, cx);
+    const log = elements.get("console-log"), children = log.children;
+    assert.equal(elements.get(children[0]).h, gap);
+    assert.equal(elements.get(children.at(-1)).h + 5, gap);
+    assert.equal(scroll.at(-1), children.length - 1);
+    const rail = elements.get("fold-log-md_a_0");
+    assert.deepEqual([rail.left, rail.top, rail.bottom, rail.w], [0, 0, 0, gutter]);
+    assert.equal(elements.has("fold-log-command_m"), false);
+    rail.on_hover(true, cx);
+    assert.equal(v.hoverRail, "u");
+    rail.on_click({}, cx);
+    assert.ok(v.folded.has("u"));
+    elements.get("fold-log-user_u").on_click({}, cx);
+    assert.equal(v.folded.size, 0);
+    v.pinned = false;
+    scroll.length = 0;
+    elements.get(children[2]).on_size_change({}, cx);
+    assert.deepEqual(scroll, []);
+    v.pinned = true;
+    elements.get(children[2]).on_size_change({}, cx);
+    assert.deepEqual(scroll, [children.length - 1]);
+  }
+});
+
+test("The popup fits a split pane, keeps the model row visible and ignores callbacks from old cards", async () => {
+  const f = await fixture(), v = f.view;
+  const elements = new Map();
+  const element = recordElements(elements);
+  const render = load("composer.js", {
+    LOOK, shortPath: p => p, div: element, h_flex: element, v_flex: element, icon: element,
+    settings: () => ({}), stepX: menus.stepX, mix: () => "#ffffff", fs: x => x,
+    TS: { tiny: () => 11, meta: () => 12, ui: () => 13, body: () => 14 },
+  }, "pickMenu");
+  const scroll = [];
+  Object.assign(v, { mw: 214, H: 272, menuScroll: { scroll_to_item: row => scroll.push(row) } });
+  v.line = { model: "Opus 5.5", effort: "medium" };
+  v.openPick("model", f.cx);
+  render(v, {});
+  assert.ok(elements.get("pop-model").w <= v.mw);
+  assert.ok(elements.get("eff-track").w < v.mw);
+  elements.get("mdl-head").on_click({}, f.cx);
+  render(v, {});
+  assert.ok(elements.get("model-list").max_h < v.H);
+  assert.equal(scroll.at(-1), v.menu.at);
+  assert.deepEqual(f.writes, []);
+  const stale = elements.get("model-option-2").on_click;
+  elements.get("pop-model").on_mouse_down_out({}, f.cx);
+  assert.equal(v.menu, null);
+  v.menuShut = null;
+  v.openPick("model", f.cx);
+  f.key("right");
+  render(v, {});
+  assert.equal(v.menu.efforts[v.menu.eff], "high");
+  stale({}, f.cx);
+  assert.ok(v.menu);
+  elements.get("model-effort-high").on_click({}, f.cx);
+  await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "/effort high"]]);
+});
+
+test("Quote is separate from the existing text, belongs only to this session and waits for Enter", async () => {
+  const f = await fixture(), v = f.view;
+  v.setText("請找出原因", f.cx);
+  v.selection = { source: "t1 · Turn 02 · Bash", text: "Expected 12\nreceived 1" };
+  v.quoteSelection(f.cx);
+  assert.equal(v.selection, null);
+  assert.equal(v.text(), "請找出原因");
+  f.id = "two"; await f.step();
+  assert.equal(v.excerpt, null);
+  f.id = "one"; await f.step();
+  assert.equal(v.excerpt.text, "Expected 12\nreceived 1");
+  assert.deepEqual(f.writes, []);
+  v.submit(f.cx); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "> t1 · Turn 02 · Bash\n> Expected 12\n> received 1\n\n請找出原因"]]);
+  assert.equal(v.excerpt, null);
+});
+
+test("Quoting cannot run a slash command or answer an approval", async () => {
+  const f = await fixture(), v = f.view;
+  v.setText("/clear", f.cx);
+  v.insertQuote("t1", "quoted", f.cx);
+  assert.equal(v.slash, false);
+  v.status = "blocked";
+  v.submit(f.cx); await f.finish();
+  assert.deepEqual(f.writes, []);
+  assert.ok(v.excerpt);
+  v.status = "idle";
+  v.submit(f.cx); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "> t1\n> quoted\n\n/clear"]]);
+});
+
+test("The return button animates once, then clears the unread count and reattaches to the end", async () => {
+  const { view: v, cx } = await fixture();
+  const timers = [], elements = new Map(), el = recordElements(elements);
+  const { preparePanels, endButton } = load("composer.js", {
+    LOOK, shortPath: p => p, div: el, h_flex: el, icon: el, TS: { meta: () => 13 },
+  }, "{ preparePanels, endButton }");
+  cx.timer.after = (_ms, fn) => timers.push(fn);
+  preparePanels(v, cx, false, 0);
+  v.pinned = false; v.fresh = 3; v.pageAnchor = "older";
+  preparePanels(v, cx, true, 0);
+  preparePanels(v, cx, true, 0);
+  assert.equal(timers.length, 1);
+  const outer = endButton(v, {}, 860);
+  assert.equal(elements.get(outer).bottom, 7);
+  assert.equal(elements.get("panel-latest").opacity, 0);
+  timers.shift()(cx);
+  endButton(v, {}, 860);
+  const button = elements.get("panel-latest");
+  assert.equal(button.opacity, 1);
+  assert.equal(elements.get(button.child).child, "· 3 new");
+  button.on_click({}, cx);
+  assert.deepEqual([v.pageAnchor, v.pinned, v.fresh, v.seek], [null, true, 0, "end"]);
+  v.scope = "another";
+  v.excerpt = {source:"earlier", open:true};
+  preparePanels(v, cx, false, 1);
+  assert.equal(timers.length, 0, "restoring another session must not animate cached panels");
+});
+
+async function readingPanel() {
+  const f = await fixture(), { view: v, cx } = f;
+  const elements = new Map(), el = recordElements(elements), values = new Map();
+  const scroll = { scroll_to_item() {} };
+  const api = load("reading.js", {
+    LOOK, normalizeReading, div: el, h_flex: el, v_flex: el, icon: el,
+    InputState: { new: editor }, VirtualListScrollHandle: { new: () => scroll },
+    shared: k => values.get(k), setShared: (k, val) => values.set(k, val),
+  }, "{ initReading, openReading, readingCard, preferences, readingKey }");
+  v.fonts = new Set(["Noto Sans TC", "JetBrains Mono", "Consolas", "Microsoft JhengHei UI", "Microsoft JhengHei"]);
+  api.initReading(v);
+  v.setText("unfinished draft", cx);
+  v.usageOpen = true;
+  api.openReading(v, cx);
+  assert.equal(v.usageOpen, false);
+  const render = () => {
+    elements.clear();
+    v.reading = resolveAppearance({font_family:"Consolas", font_size:19}, null, v.fonts, 900, api.preferences(v));
+    api.readingCard(v, {}, 880, () => {});
+  };
+  const click = id => { render(); elements.get("reading-" + id).on_click({}, cx); };
+  return Object.assign(f, { api, elements, render, click, values });
+}
+
+test("Reading keeps independent settings through Follow terminal and restores in one click", async () => {
+  const { view: v, click, values, render, elements, cx, writes } = await readingPanel();
+  click("size-more"); click("size-more"); click("weight-more"); click("leading-more");
+  const key = "agent-console.reading";
+  const custom = {size:16, weight:500, leading:1.75};
+  assert.deepEqual(values.get(key), custom);
+  click("follow"); render();
+  assert.equal(v.reading.size, 19);
+  assert.equal(elements.get("reading-size-more").on_click, undefined);
+  click("follow"); render();
+  assert.deepEqual(values.get(key), custom);
+  assert.equal(v.reading.size, 16);
+  click("restore"); render();
+  assert.equal(values.size, 1);
+  assert.deepEqual(values.get(key), {});
+  assert.deepEqual([v.reading.size, v.reading.line], [14, 24]);
+  v.submit(cx);
+  assert.equal(v.menu, null);
+  assert.equal(v.text(), "unfinished draft");
+  assert.deepEqual(writes, []);
+});
+
+test("Font search uses a separate editor, handles no results and returns without submitting", async () => {
+  const { view: v, click, api, cx, writes } = await readingPanel();
+  click("cjk");
+  const search = q => {
+    v.fontSearch.set_value(q);
+    v.fontSearch.fire("change", {}, cx);
+  };
+  search("missing font");
+  v.fontSearch.fire("submit", {}, cx);
+  assert.equal(v.menu.fontKey, "cjk");
+  search("JHENG");
+  assert.equal(v.menu.items.length, 2);
+  api.readingKey(v, "down", cx);
+  v.fontSearch.fire("submit", {}, cx);
+  assert.deepEqual(api.preferences(v), {cjk:"Microsoft JhengHei UI"});
+  click("latin");
+  assert.equal(v.fontSearch.value(), "");
+  api.readingKey(v, "escape", cx);
+  assert.equal(v.menu.fontKey, null);
+  api.readingKey(v, "escape", cx);
+  assert.equal(v.menu, null);
+  assert.equal(v.text(), "unfinished draft");
+  assert.deepEqual(writes, []);
+});
+
+test("A native question and a hidden pane both dismiss the reading picker without sending", async () => {
+  const f = await readingPanel(), v = f.view;
+  f.click("code");
+  f.screen = readFileSync(new URL("./fixtures/chat/screen-switch-model.txt", import.meta.url), "utf8");
+  await f.step();
+  assert.ok(v.held());
+  assert.equal(v.menu, null);
+  f.api.openReading(v, f.cx);
+  f.click("cjk");
+  v.stop();
+  assert.equal(v.menu, null);
+  assert.equal(v.text(), "unfinished draft");
+  assert.deepEqual(f.writes, []);
+});

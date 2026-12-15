@@ -206,8 +206,8 @@ Right of that:
   view. The sidebar still lists every space's tabs with their details; the strip is the quick
   way between the tabs at hand, and the only one with the sidebar hidden. On the right, the
   shown tab's state spelled out (Working 2m / Needs approval / Done; sub-agents are the
-  details card's and the sidebar's to show), then, for a tab with a Claude Code agent, the Chat｜Terminal
-  switch (see "Chat mode"), then two 30 px toggles, as in T3 Code: details card
+  details card's and the sidebar's to show), then, for a tab with a local Claude Code agent, the
+  conversation and terminal switch (see "Conversation view"), then two 30 px toggles, as in T3 Code: details card
   (`square-menu`) and side panel (`panel-right`), lit while open (a split stays Herdr's own,
   Ctrl+Shift+E). Then, on Windows and Linux, a divider and the window buttons (close
   turns #e81123). The rest of the bar drags the window; a double-click maximizes it.
@@ -461,16 +461,101 @@ same thing on an Agents card, a details-card row, a Mentions row and a Go to res
   no git in either. Files reads modified times for a shown folder when its files changed, at most
   every 10 s.
 
+### Conversation view
+
+The header and Ctrl+Shift+K switch local Claude Code tabs between **Agent Console**
+and their running terminal. Peek and the panel keep showing the terminal itself.
+
+- **Header.** The pill sits before the two panel toggles. It has a `surface` background, a
+  1 px `input` border, full radius, 2 px padding and gap, and two 32 × 24 cells. The first
+  icon is `bot-message-square` for Agent Console. The second is `terminal`.
+  The 15 px icons use `foreground` for the selection and `dim` otherwise. A rounded `raised`
+  block springs under the selection (`left`, response 240, damping 0.86). The tooltips name
+  the views and show Ctrl+Shift+K. The switch uses `terminal-chat/look.js`, copied into
+  `threads-header` by `install.ps1`.
+- **Target.** Ctrl+Shift+K (`threads-header.chat`) or the switch opens the conversation
+  for the focused Claude agent, falling back to the first local Claude agent. With several,
+  a 22 px chevron beside the active conversation opens the 240 px agent picker
+  (`threads-header`, `{part: "pick"}`). Returning to Terminal focuses that agent's pane.
+  A jump to another Claude agent follows it. A jump to a shell or another program shows
+  the chosen pane and leaves focus there.
+- **Persistence.** Shared `threads.chat` maps each tab in conversation mode to a terminal
+  address. Tabs keep their choice across restarts. The `view` stack
+  has three children, `main` for the tab's panes, `console` for `agent-console` and `chat` for
+  `terminal-chat`. Keep the latter for the optional usage relay. Both blocks have [6, 8] padding and props
+  `{follow: "threads.chat", stack: "view", child: "<child id>", back: "main"}`.
+  Only the active, visible child follows the selected terminal. The header runs
+  `guardChat` from `actions.js` every 300 ms to apply the active tab's choice and return to
+  `main` when its agent ends. F11 hides the whole stack while Files is expanded.
+  The details card floats over all three views.
+
+### Agent Console
+
+- **Session.** Use the local Claude Code terminal and its session log. Check the terminal
+  and session identity before enabling input. If verification fails, show the reason and
+  keep the console read-only. Follow a session change on the same terminal, including
+  `/clear` or `/resume`. Keep drafts and the `agent-console.queue` entries with their session.
+  Hiding the view stops its watch and polling without flushing the queue into the terminal.
+  Opening the console requires no SDK, starts no extra agent and sends no prompt.
+- **Reading.** In a wide pane use 17 px side insets, a 46 px turn gutter and 15 px padding
+  inside each message. That leaves 761 px for both authors at a pane width of 871 px. At
+  670 px or less use 10 px insets and a 33 px gutter. Keep prompt and response text at
+  regular weight, 14 px on a 24 px line across all pane widths. A blue prompt
+  marker and **You** introduce the prompt. A line connects its number to the **Claude**
+  signature. Hovering the gutter highlights the whole rail. Click anywhere along it to
+  fold the response and its tools. Keep the prompt visible and use its gutter to reopen.
+  Keep the top and bottom insets inside the scroll range so the final line clears the
+  composer even when the draft grows. Inline code in regular Markdown uses cyan
+  (`#8bd5e2`) in Threads dark. Complex or unfinished markup keeps native rendering.
+- **Reading settings.** The eye toggles tools. The gear to its right opens the same card
+  in Threads and standalone panes. Keep the live preview, searchable system fonts, size
+  (11–24 px), weight (300–700), line spacing, Follow terminal and Restore together.
+  Use JetBrains Mono for Latin text, Noto Sans TC for Chinese or mixed blocks and
+  Consolas for code where available. Save overrides in `agent-console.reading`. Following
+  the terminal keeps those overrides. Restore clears them and returns to 14 px with automatic spacing.
+  Keep buttons and menus at their normal size.
+- **Activity.** Group consecutive successful tools in one summary. Expand it to see each
+  step, then expand a step for output or a diff. Show running and failed tools separately.
+  Terminal commands, shell input and sub-agent reports end the connection line. Keep them
+  in transcript order. Consecutive identical `/model` receipts collapse into one event
+  with a count. The expanded event shows every original time and result.
+- **Selection.** Page by row identity so arriving results leave the older page in place.
+  When away from the end, float **Scroll to end** and the new entry count at the bottom
+  center of the transcript. Give new rows and opened panels a short entrance. Keep existing
+  rows still on history loads and session changes. Use a reply arrow to quote a selection
+  or the response. Keep the quote separate from the draft. Show the source and a removable
+  preview. Prefix quoted lines with `>` on submission.
+- **While working.** Enter queues an ordinary follow-up locally. Ctrl+Enter or **Steer now**
+  sends it to the running terminal, which can read it at the next step. Show both actions
+  beside the input or just below it in narrow panes. A queued message can be edited, removed
+  or steered individually. Keep slash commands in order until the terminal is ready and
+  keep approval responses separate. Restore the previous draft after editing a queued item.
+- **Controls.** Identify the terminal and show its state under the prompt. The slash menu
+  combines built-in commands with local skills and commands in the personal and project
+  `.claude` folders without starting a CLI probe. Use Claude Code's terminal for the full list.
+  Click the footer model to open the effort slider. Click the name inside the card or
+  press Tab for aliases and recent session models. Browsing and dismissal send nothing.
+  An explicit selection uses the session-checked command path and preserves the draft.
+  Refresh the chip and the open card together from a new status or successful command
+  receipt. Ignore older screen data while the terminal catches up. A bare `/model` typed by the user still opens
+  the native picker in the terminal.
+  Estimate context from the log and screen. Agent Console leaves Claude's settings and
+  status line alone. Read the optional Terminal Chat relay for this session only. Show
+  the 5-hour limit beside context, falling back to the 7-day limit if supplied alone.
+  Show available reset times in the card. Missing or expired values never count as zero.
+- **Standalone.** The same `agent-console` mod works in any layout. **Open Agent Console**
+  in the command palette targets a local Claude Code agent in the shown tab. With several
+  agents, pick one. The console opens in a pane to its right with props `{terminal}`.
+  Closing the pane leaves the original terminal running.
+
 ### Chat mode
 
-A tab whose agent runs Claude Code can show as a conversation in place of its terminals. Claude
-keeps running in its terminal; the chat reads its session log and its screen and types into it, so
-switching back and forth never restarts or interrupts it. Peek and the side panel stay terminals.
-The chat keeps T3 Code's folding work cards and a centred reading column. Its labels are English.
+**Terminal Chat** keeps T3 Code's folding work cards and a centred reading column. Its
+`timeline.js` draws the rows and `composer.js` draws the input and controls. The following
+details apply to `terminal-chat`.
 
-- **Chat appearance** in Settings > Look offers Default and Follow terminal (`chat_appearance`).
-  Default uses independent typography. Follow terminal uses Herdr's `font_family`, `font_size`
-  and `font_weight` for messages. Layouts without this option use Default.
+- **Appearance.** Terminal Chat uses its own typography in Threads. Other layouts can
+  still provide `chat_appearance` to follow the terminal's font, size and weight.
 - **Text** starts at 14 px with a 1.6 line height and 14 px between paragraphs. Each native
   TextView uses one family. English uses Segoe UI at weight 400. Chinese and mixed blocks
   use Noto Sans TC at 400, leaving bold emphasis to the native Markdown renderer.
@@ -498,25 +583,6 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
   stays text. Task lists, strikethrough, footnotes, nested lists and lists or code in a quote are
   TextView's own (a footnote mark as an italic [1], a nested numbered list as A. B.).
 
-- **The switch**, in the header before the two toggles: an icon pill (`surface`, 1 px `input`,
-  radius full, 2 px padding and gap) of two 32 x 24 cells, `chat` and `terminal` (15 px; tooltips
-  Chat / Terminal with Ctrl+Shift+K), the shown one bright (`foreground`), the other `dim`; a
-  `raised` block (radius full) under the shown one springs across (native `.spring("left")`,
-  response 240, damping 0.86). Sizes, corners and springs of the switch, tool cards and the
-  composer's menus are one set in `terminal-chat/look.js` (install.ps1 copies it into
-  threads-header). Only for a tab with a Claude agent. With more than one Claude agent
-  in the tab and the chat shown, a 22 px `chevron-down` after it lists them (a 240 px popup,
-  `threads-header` `{part: "pick"}`); the chat first shows the focused one. Ctrl+Shift+K
-  (`threads-header.chat`) switches too. Each tab keeps its choice (shared `threads.chat`, `{tab:
-  address}`), across restarts; a chat whose terminal ended goes back to the terminals. A click that
-  looks at an agent in such a tab (`jumpTo`) moves the chat to it if it runs Claude, else shows the
-  terminals.
-- **How**: the layout's `view` stack holds `main` (the tab's panes) and `chat` (`terminal-chat` with
-  props `{follow: "threads.chat", stack: "view", child: "chat", back: "main"}`, padding [6, 8]); threads-header's 300 ms timer (`actions.js` `guardChat`) selects the one the
-  shown tab chose. Files expanded (F11) hides the stack whichever shows. The details card floats
-  over the stack (not `main`), so it shows over the chat too. The rows' drawing is `timeline.js`,
-  the foot `composer.js`; everything about Claude Code goes through its provider
-  (`providers/claude.js`, below).
 - **The mod, on its own** (`terminal-chat`, in any layout; Threads uses the same folder): a copy's
   props say where it is. `{terminal}`: a pane beside that terminal, shown while its tab shows.
   `{follow, stack, child, back}`: a layout block showing the terminal a shared map (`{tab:
@@ -1164,7 +1230,8 @@ projects. It leans on what Claude Code does itself instead of doing it again.
   - `work` column: `header` (`threads-header`, 52 px, `window_drag`) and `work-body` row with
     the `view` stack of `main` (`tab: "active"`, padding [6, 8], pane frame radius 8, gap 8,
     `veil: 0.3`, header `threads-pane` 30 px, `lone: false`; floating `details` =
-    `threads-details` on the right edge, align start) and `chat` (`terminal-chat`, props `follow`, padding [6, 8]),
+    `threads-details` on the right edge, align start), `console` (`agent-console`) and
+    `chat` (`terminal-chat`), both conversation blocks with props `follow` and padding [6, 8],
     and `panel` (hidden column: `panel-tabs` = `threads-panel` 44 px, stack
     `panel-body` of `agents` = `threads-agents`, `mentions` = `threads-mentions`,
     `files` = `threads-files`, `changes` = `threads-changes`, and the run-time `watch` column).
@@ -1172,15 +1239,17 @@ projects. It leans on what Claude Code does itself instead of doing it again.
 - `themes/threads.json`: the dark theme and its panel colors.
 - `keys.json` (`layout:threads`): Ctrl+Shift+T New tab, Ctrl+Shift+G Go to, Ctrl+Shift+M
   Mentions (`threads-header.mentions`), Ctrl+Shift+D details card, Ctrl+Shift+J side panel, Ctrl+Shift+Up/Down tabs,
-  Ctrl+Shift+[ / ] panel tabs, F11 expand Files (`threads-header.expand`), Ctrl+Shift+K chat or
-  terminals (`threads-header.chat`).
+  Ctrl+Shift+[ / ] panel tabs, F11 expand Files (`threads-header.expand`), Ctrl+Shift+K conversation
+  view or terminal (`threads-header.chat`).
 - Mods: `threads-sidebar` (list, rail, brand; owns the icons in `icons/`, lucide, ISC),
   `threads-header`, `threads-details`, `threads-panel` (strip and watch bar),
   `threads-agents`, `threads-new`, `threads-menu`, `threads-pane` (clone of `pane`),
   `threads-changes` (clone of `changes`), `threads-mentions`, `threads-files` (tree, preview,
   menu and dialogs, `link.js`; `lib/` from huntaway-files), `threads-goto`. `threads-new` has
-  `folders.js` (folder search, from huntaway-newspace). `terminal-chat` (chat mode, also a mod
-  on its own; no `shared/` files; its rules are tested by `node tests/chat.test.mjs`). `shared/model.js` is the thread model, `shared/actions.js` what
+  `folders.js` (folder search, from huntaway-newspace). `agent-console` and `terminal-chat`
+  also work on their own. Neither imports from `shared/`. Test the switch with
+  `node tests/console-layout.test.mjs` and classic Chat with `node tests/chat.test.mjs`.
+  `shared/model.js` is the thread model, `shared/actions.js` what
   the mods do to the window (watch, jump, open a file, put text in a prompt), `shared/refs.js`
   finds references in text; `install.ps1` copies them into every mod (mods can't import across
   folders).
@@ -1225,6 +1294,8 @@ projects. It leans on what Claude Code does itself instead of doing it again.
 - A sub-agent started with `--outlive-parent` whose parent is killed stays on its tab's main agent
   with "parent ended"; with its tab closed too, the sidebar shows "1 without a tab", whose list
   peeks at it and ends it from the trash.
+- In a local Claude Code tab, Ctrl+Shift+K opens Agent Console even if a previous
+  installation has a saved Chat preference. Switching back focuses the original pane. Opening Agent Console sends no extra prompt.
 - The New tab dialog lists the installed agents and starts a tab running the one picked.
 - An agent printing `src\db\schema.sql:10`, `review-orders` (a sub-agent's name), a GitHub URL and
   `PR #131` gives four Mentions rows; clicking the file opens it in Files with line 10 lit.
