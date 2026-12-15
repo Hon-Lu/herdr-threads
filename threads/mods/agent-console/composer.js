@@ -622,7 +622,7 @@ export function queued(view, t, w, q = view.queue()) {
     .child(h_flex().w_full().gap(6).h(22).text_size(TS.meta()).text_color(t.muted)
       .child(icon("clock", 13, t.working)).child(div().font_weight(600).child("Queued · " + q.length))
       .child(div().flex_1().min_w(0).truncate().child(view.editing ? "Paused while editing"
-        : view.held() ? "Waiting for your answer" : view.queueFailed(q[0]) ? "Not sent · Edit to retry"
+        : view.held() ? "Waiting for your answer" : view.queueUncertain(q[0]) ? "Not confirmed · Check terminal" : view.queueFailed(q[0]) ? "Not sent · Edit to retry"
           : view.status !== "working" && view.awaitingReceipt() ? "Waiting for confirmation" : "After this turn"))
       .when(q.length > 2, h => h.child(action("queue-all", all ? "Show fewer" : "Show all", all ? "chevron-up" : "chevron-down", cx => {
         if (all) view.open.delete("queue:all"); else view.open.add("queue:all");

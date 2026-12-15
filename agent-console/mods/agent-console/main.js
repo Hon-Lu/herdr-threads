@@ -9,7 +9,7 @@ import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, fin
 import { providerOf, FIRST } from "./providers/index.js";
 import { menuItems, menuOf, fileItems, modelReceipts, modelChoices, stepAt, MODE_LIST, placeholders } from "./menus.js";
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
-import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
+import { claimRows, takenBack, prependDraft, deliveryState, messageStamp } from "./sent.js";
 import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
 import { draw, idOf, prepareMotion, setFont, font, fs, TS } from "./timeline.js";
 import { ledger, pageOf, quoted } from "./ledger.js";
@@ -25,7 +25,8 @@ import { composer, preparePanels, endButton, slashMenu, atMenu, askDrawer, appro
 
 const QUEUE = "agent-console.queue";
 const QUEUE_ERROR = "Not sent. Edit the queued message to retry, or remove it.";
-const STEER_ERROR = "Not steered. The message is still queued.";
+const STEER_ERROR = "Not confirmed. Check the terminal before retrying.";
+const holdKey = key => "pending:" + key;
 // Herdr shared values are serialized. Keep stable row ids in the queue and session-scoped
 // handles in memory, separate from the message text and images sent to Claude.
 const queueRows = new WeakMap();
@@ -216,7 +217,7 @@ export default class AgentConsole extends View {
     if (changed) {
       if (s) this.scanDisk(cx);
       this.takeDraft(cx);
-      if (s && this.queueFailed(this.queue()[0])) this.note = QUEUE_ERROR;
+      if (s && this.queueFailed(this.queue()[0])) this.note = this.queueUncertain(this.queue()[0]) ? STEER_ERROR : QUEUE_ERROR;
       if (s) this.focusInput();
     }
     cx.notify();
@@ -350,6 +351,9 @@ export default class AgentConsole extends View {
       if (!current()) return;
       changed = true;
     }
+    for (const p of this.pending_sends) {
+      if (p.state === "unconfirmed" && p.sawWork && p.stopRequested) this.releaseHold(p);
+    }
     this.refreshUsage(cx, moved);
     // The queue: the next message once Claude is free.
     const q = this.queue();
@@ -418,7 +422,10 @@ export default class AgentConsole extends View {
 
   resumeDelivery(key) {
     const saved = this.deliveries?.get(key);
-    if (!saved) return;
+    if (!saved) {
+      if (key) this.restoreHolds();
+      return;
+    }
     this.deliveries.delete(key);
     this.pending_sends = saved.pending.filter(p => !p.failed);
     this.lastSent = saved.last;
@@ -429,7 +436,49 @@ export default class AgentConsole extends View {
     this.rebaseDelivery = true;
   }
 
-  dropPending(p) { this.pending_sends = this.pending_sends.filter((x) => x !== p); }
+  // Queue removal and its delivery marker share one serialized update. A replacement
+  // view must see the head in one of those states, never just the unblocked tail.
+  restoreHolds() {
+    const holds = shared(QUEUE)?.[holdKey(this.sessionKey)] ?? [];
+    // shared.json is saved in the background. After an abrupt exit a snapshot
+    // can still contain the dispatched head but no marker. Never guess on cold open.
+    this.visited ??= new Set();
+    const cold = !this.visited.has(this.sessionKey);
+    this.visited.add(this.sessionKey);
+    if (cold && !holds.length) {
+      const q = this.queue();
+      if (q.length && !this.queueFailed(q[0])) {
+        Object.assign(queueRows.get(q[0]), { failed: true, review: true });
+        this.setQueue(q);
+      }
+    }
+    for (const h of holds) {
+      if (this.lastSent?.hold === h.hold || this.pending_sends.some(p => p.hold === h.hold)) continue;
+      this.sendSeq = Math.max(this.sendSeq, h.at);
+      this.pending_sends.push({ ...h, state: "unconfirmed", recovered: true, images: [],
+        text: "Previous submission · check the terminal" });
+      this.rebaseDelivery = this.dirty = true;
+    }
+  }
+
+  releaseHold(p, key = this.sessionKey) {
+    if (!p?.hold || !key) return;
+    const all = { ...shared(QUEUE) }, slot = holdKey(key);
+    if (!all[slot]?.some(h => h.hold === p.hold)) return;
+    all[slot] = all[slot].filter(h => h.hold !== p.hold);
+    if (!all[slot].length) delete all[slot];
+    setShared(QUEUE, all);
+  }
+
+  dropPending(p) {
+    this.pending_sends = this.pending_sends.filter((x) => x !== p);
+    if (!p.key) this.releaseHold(p);
+  }
+
+  clearLast() {
+    this.releaseHold(this.lastSent);
+    this.lastSent = null;
+  }
   dismissPending(p, cx) { this.dropPending(p); cx.notify(); }
 
   /** The most recent typed message, including one logged before the terminal replied.
@@ -452,16 +501,37 @@ export default class AgentConsole extends View {
         if (row) this.lastSent.recordIndex = row.recordIndex - above;
       }
     }
-    for (const { row, bubble } of claimRows(this.rows, this.pending_sends, this.claimed, above, this.p.send.matchesReceipt)) {
+    // A paste can return an error after Claude recorded the message on a different tab.
+    // Match these recoverable rows by the same dispatch cursor as live submissions.
+    const queue = this.queue();
+    const candidates = [...this.pending_sends];
+    for (const m of queue) {
+      const cursor = queueRows.get(m).cursor;
+      if (!cursor) continue;
+      const prev = this.rows.find(r => r.key === cursor.after);
+      if (!prev && (cursor.after || this.log.start)) continue;
+      candidates.push({ ...m, ...cursor, queued: m, position: prev ? prev.recordIndex + 1 - above : cursor.position });
+    }
+    candidates.sort((a, b) => a.at - b.at);
+    const accepts = (job, row) => job.recovered
+      ? this.p.send.matchesStamp(job, row, messageStamp)
+      : this.p.send.matchesReceipt(job, row);
+    for (const { row, bubble } of claimRows(this.rows, candidates, this.claimed, above, accepts)) {
       this.claimed.add(row.key);
-      this.dropPending(bubble);
-      bubble.state = "recorded";
       bubble.key = row.key;
+      if (bubble.queued) {
+        queue.splice(queue.indexOf(bubble.queued), 1);
+        this.setQueue(queue);
+        bubble.submitted = true;
+      } else this.dropPending(bubble);
+      this.clearLast();
+      if (bubble.recovered) bubble.submitted = true;
+      bubble.state = "recorded";
       bubble.recordIndex = row.recordIndex - above;
       this.lastSent = bubble;
     }
     if (this.lastSent && (this.tl.lastResponse - above >= this.lastSent.recordIndex ||
-        !this.rows.some((r) => r.key === this.lastSent.key))) this.lastSent = null;
+        !this.rows.some((r) => r.key === this.lastSent.key))) this.clearLast();
   }
 
   /** Observe the prompt while a message is in flight. A local command may be working well
@@ -475,6 +545,7 @@ export default class AgentConsole extends View {
     // A delivery acknowledgement can precede the first working status, especially for local commands.
     if (!working && p.state === "unconfirmed") return;
     if (working) p.sawWork = true;
+    if (p.recovered && !p.key) return;
     if (working || !p.submitted || prompt == null) {
       p.state = deliveryState(p, { working, prompt });
       return;
@@ -484,7 +555,7 @@ export default class AgentConsole extends View {
       if (!this.log || this.readError || this.dirty || this.log.end !== this.log.size || p !== this.activeSend()) return;
     }
     if (this.interrupting) return;
-    if (this.log && takenBack({ candidate: p, prompt, working, lastResponse: this.tl.lastResponse - (this.log.prepended ?? 0) }) &&
+    if (this.log && !p.recovered && takenBack({ candidate: p, prompt, working, lastResponse: this.tl.lastResponse - (this.log.prepended ?? 0) }) &&
         this.p.send.returnedPrompt(p, prompt)) {
       await this.takeBack(p, prompt, cx);
       return;
@@ -496,13 +567,13 @@ export default class AgentConsole extends View {
       // A short turn can go straight to done with only the user's receipt.
       // Require another free prompt after the grace period, never a timer alone.
       p.idleSince ??= Date.now();
-      if (p.sawWork || p.command || p.stopRequested || Date.now() - p.idleSince >= 3000) this.lastSent = null;
+      if (p.sawWork || p.command || p.stopRequested || Date.now() - p.idleSince >= 3000) this.clearLast();
     }
   }
 
   finishTracking(p) {
-    if (p === this.lastSent) this.lastSent = null;
-    else { p.state = "unconfirmed"; p.retired = true; }
+    if (p === this.lastSent) this.clearLast();
+    else { p.state = "unconfirmed"; p.retired = true; this.releaseHold(p); }
   }
 
   restore(p, cx) {
@@ -537,7 +608,7 @@ export default class AgentConsole extends View {
       if (p.key) {
         this.withdrawn.add(p.key);
         this.rows = this.rows.filter((r) => r.key !== p.key);
-        this.lastSent = null;
+        this.clearLast();
       }
       const typed = this.text().trim();
       this.restore(p, cx);
@@ -549,23 +620,30 @@ export default class AgentConsole extends View {
     if (!key) return [];
     return ((shared(QUEUE) ?? {})[key] ?? []).map((row, i) => {
       const message = asMessage(row);
-      queueRows.set(message, { scope: this.scope, id: row?.id ?? "legacy-" + i, failed: !!row?.failed });
+      queueRows.set(message, { scope: this.scope, id: row?.id ?? "legacy-" + i, failed: !!row?.failed, cursor: row?.cursor, review: row?.review });
       return message;
     });
   }
 
-  setQueue(list, key = this.sessionKey) {
+  setQueue(list, key = this.sessionKey, dispatch = null) {
     if (!key) return;
     const all = { ...(shared(QUEUE) ?? {}) };
     if (!list.length) delete all[key];
     else all[key] = list.map(m => {
       const row = queueRows.get(m);
-      return { ...asMessage(m), id: row?.id ?? (Date.now() + "-" + (++queueSerial)), failed: !!row?.failed };
+      return { ...asMessage(m), id: row?.id ?? (Date.now() + "-" + (++queueSerial)), failed: !!row?.failed, cursor: row?.cursor, review: row?.review };
     });
+    if (dispatch) {
+      const { after, position, at, dispatchedAt, command, steer, images, text } = dispatch;
+      const hold = dispatch.hold = dispatchedAt + "-" + (++queueSerial) + "-" + at;
+      const stamp = messageStamp(this.p.send.cleanText(text));
+      all[holdKey(key)] = [...(all[holdKey(key)] ?? []),
+        { after, position, at, dispatchedAt, command, steer, hold, stamp, imageCount: images.length }];
+    }
     setShared(QUEUE, all);
     if (key === this.sessionKey) {
-      if (all[key]?.[0]?.failed) this.note = QUEUE_ERROR;
-      else if (this.note === QUEUE_ERROR) this.note = null;
+      if (all[key]?.[0]?.failed) this.note = (all[key][0].cursor || all[key][0].review) ? STEER_ERROR : QUEUE_ERROR;
+      else if (this.note === QUEUE_ERROR || this.note === STEER_ERROR) this.note = null;
     }
   }
 
@@ -580,6 +658,7 @@ export default class AgentConsole extends View {
   }
 
   queueFailed(m) { return !!queueRows.get(m)?.failed; }
+  queueUncertain(m) { const r = queueRows.get(m); return !!(r?.cursor || r?.review); }
 
   awaitingReceipt() {
     return !!this.lastSent || this.pending_sends.some(p => p.position != null && !p.retired &&
@@ -593,7 +672,7 @@ export default class AgentConsole extends View {
 
   canSteer(m) {
     const text = this.p.send.cleanText(m?.text);
-    return Boolean((text || m?.images?.length) && !/^[!/]/.test(text) && this.status === "working" &&
+    return Boolean(!this.queueUncertain(m) && (text || m?.images?.length) && !/^[!/]/.test(text) && this.status === "working" &&
       !this.held() && !this.editing && !this.sending && !this.interrupting &&
       !this.loading && !this.takingBack && this.sourceReady());
   }
@@ -1091,19 +1170,21 @@ export default class AgentConsole extends View {
             return false;
           }
         }
+        const q = this.queue();
         if (fromQueue) {
-          const q = this.queue();
           if (!this.sameQueued(q[queueIndex], m)) { deferred = true; return false; }
           q.splice(queueIndex, 1);
-          this.setQueue(q);
           removed = true;
         }
         // Snapshot immediately before hc send, not on enqueue and not after its promise.
         job.position = (this.log?.records.length ?? 0) - (this.log?.prepended ?? 0);
         job.after = this.rows.findLast(r => r.recordIndex != null)?.key;
         job.dispatchedAt = Date.now();
-        this.lastSent = null;
-        for (const p of this.pending_sends) if (!steer && p.state === "unconfirmed") p.retired = true;
+        this.clearLast();
+        for (const p of this.pending_sends) if (!steer && p.state === "unconfirmed") {
+          p.retired = true; this.releaseHold(p);
+        }
+        if (removed || !term) this.setQueue(q, key, term ? null : job);
         this.screenAt = 0;
       };
       io.followUp = (check) => task.spawn(async (next) => {
@@ -1132,10 +1213,14 @@ export default class AgentConsole extends View {
       if (!r.ok && fromQueue && !job.key) {
         const q = this.queue(key);
         if (removed) q.splice(Math.min(queueIndex, q.length), 0, m);
-        // Flag only definitive automatic failures. Do not paste the same row every
-        // poll or when its tab reopens. Saving an edit gives it a new identity.
-        const failed = !steer && !waiting && (removed || (current() && this.sameQueued(q[queueIndex], m)));
-        if (failed) queueRows.get(removed ? m : q[queueIndex]).failed = true;
+        // A failed preflight did not touch the terminal. Once dispatched even a
+        // failed steer may have arrived, so require a receipt or a deliberate edit.
+        const failed = removed || (!steer && !waiting && current() && this.sameQueued(q[queueIndex], m));
+        if (failed) {
+          const meta = queueRows.get(removed ? m : q[queueIndex]);
+          meta.failed = true;
+          if (removed) meta.cursor = { position: job.position, after: job.after, at: job.at, steer };
+        }
         if (removed || failed) this.setQueue(q, key);
       }
       if (scope !== this.scope) {
@@ -1143,6 +1228,7 @@ export default class AgentConsole extends View {
         if (r.ok) { job.submitted = true; job.aside = r.aside; }
         else {
           job.failed = true;
+          this.releaseHold(job, key);
           if (this.sessionKey === key) this.dropPending(job);
         }
         if (this.sessionKey === key) { this.dirty = true; this.screenAt = 0; task.notify(); }
@@ -1150,7 +1236,7 @@ export default class AgentConsole extends View {
         // needs a recoverable row in its original session, never an automatic retry.
         if (!r.ok && !fromQueue && !fromPicker && job.position != null) {
           const recovered = { text: job.text, images: job.images };
-          queueRows.set(recovered, { failed: true });
+          queueRows.set(recovered, { failed: true, cursor: { position: job.position, after: job.after, at: job.at, steer } });
           this.setQueue([recovered, ...this.queue(key)], key);
         }
         return r;
@@ -1169,7 +1255,7 @@ export default class AgentConsole extends View {
         if (term && current()) this.toTerminal();
       } else {
         this.dropPending(job);
-        if (this.lastSent === job) this.lastSent = null;
+        if (this.lastSent === job) this.clearLast();
         if (fromQueue) {
           if (waiting || !current() || job.key) return { ok: true };
           return { ok: false, note: steer ? STEER_ERROR : QUEUE_ERROR };

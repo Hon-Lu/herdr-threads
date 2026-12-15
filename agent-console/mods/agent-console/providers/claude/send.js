@@ -62,6 +62,15 @@ export function matchesReceipt(job, row) {
   return /^\[Pasted text #\d+[^\]]*\]$/.test(actual) && (text.length > 800 || text.includes("\n"));
 }
 
+/** On a fresh view only an exact, newly recorded prompt can release the hold.
+ *  Never use a paste placeholder or an unrelated terminal command as proof. */
+export function matchesStamp(job, row, stamp) {
+  const command = row.kind === "command" ? row : row.invocation;
+  const text = command ? [command.name, command.args].filter(Boolean).join(" ")
+    : row.kind === "bash" ? "!" + row.command : row.text;
+  return job.imageCount === (row.images?.length ?? 0) && stamp(cleanText(text)) === job.stamp;
+}
+
 /** What a message pastes as: each picture's path on its own line, then the text. */
 export function messageText(text, images = []) {
   const t = cleanText(text);

@@ -3,6 +3,26 @@
 import { outputOf } from "./ledger.js";
 import { imageParts } from "./content.js";
 
+// A double underscore can delimit strong text at a word boundary. Keep
+// intraword runs (API__TOKEN), unpaired markers and code spans literal.
+function underscorePairs(source, token) {
+  const open = [], pairs = new Set();
+  let code = 0, previous = 0;
+  for (const m of source.matchAll(token)) {
+    if (m[0][0] === "`" && (!code || code === m[0].length)) code = code ? 0 : m[0].length;
+    if (code || m[0] !== "__") continue;
+    // Two UTF-16 units on each side include supplementary punctuation.
+    const i = m.index, left = source.slice(Math.max(0, i - 2), i), right = source.slice(i + 2, i + 4);
+    if (open.length && /\n[ \t\r]*\n/.test(source.slice(previous, i))) open.length = 0;
+    previous = i + 2;
+    if (open.length && /\S$/.test(left) && (!right || /^[\s\p{P}\p{S}]/u.test(right))) {
+      pairs.add(open.pop());
+      pairs.add(i);
+    } else if (/^\S/.test(right) && (!left || /[\s\p{P}\p{S}]$/u.test(left))) open.push(i);
+  }
+  return pairs;
+}
+
 // Indices are UTF-16 units throughout, the same units TextView accepts.
 // The visible text of a literal block differs from its escaped Markdown.
 // Keep source boundaries while skipping escapes, markup and link destinations.
@@ -12,6 +32,7 @@ function projection(source, mode) {
   const html = mode === "inline", prose = mode !== "literal";
   let text = "", code = 0;
   const token = /<mark color="#18181b01">|<\/mark>|\\[\\`*_{}\[\]<>()#+.!|~$=:&^>-]|&(?:lt|gt|amp);|`+|\*\*|__|\]\([^)\n]*\)|\[(?=[^\]\n]*\]\()|\u00a0|  \n/g;
+  const pairs = prose && source.includes("__") ? underscorePairs(source, token) : null;
   const append = (s, first, last) => {
     text += s; starts.push(first); ends.push(last);
   };
@@ -27,7 +48,7 @@ function projection(source, mode) {
     else if (prose && val[0] === "`" && (!code || code === val.length)) {
       code = code ? 0 : val.length; val = "";
     } else if (!code && val[0] === "\\") val = val[1];
-    else if (prose && !code && (val === "**" || val === "__" || val[0] === "[" || val[0] === "]")) val = "";
+    else if (prose && !code && (val === "**" || pairs?.has(start) || val[0] === "[" || val[0] === "]")) val = "";
     if (val.length === 1) append(val, start, end);
     else if (val) for (let i = start; i < end; i++) append(source[i], i, i + 1);
     at = end;

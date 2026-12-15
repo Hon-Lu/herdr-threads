@@ -49,3 +49,15 @@ export function prependDraft(p, draft) {
   const typed = draft.text.replace(/\[Image (\d+)\]/g, (s, n) => +n <= after.length ? `[Image ${before.length + +n}]` : s);
   return { text: backInBox(p.text, typed), images: [...before, ...after] };
 }
+
+// Compare a receipt after a view reload without saving the submitted prompt or its attachments.
+// Length plus two independent checksums are for matching only, never for authorizing a write.
+export function messageStamp(text) {
+  let a = 2166136261, b = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619);
+    b = Math.imul(b, 33) + c | 0;
+  }
+  return [text.length, a, b].join(".");
+}

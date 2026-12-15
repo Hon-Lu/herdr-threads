@@ -581,7 +581,11 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   duplicate text, interruptions and restored drafts. An idle prompt alone cannot confirm
   delivery. For **Not confirmed**, offer **Terminal** and **Dismiss** without resending.
   Honor a matching log entry even if the paste reports a late error. On a failed automatic
-  send, keep the item marked **Not sent** until the user edits it to retry or removes it.
+  preflight, keep the item marked **Not sent** until the user edits it to retry or removes it.
+  Once a paste starts, a late failure is **Not confirmed**, including a steer from another tab.
+  Check for a new receipt in the original session. Save a dispatch cursor and a checksum
+  alongside the queue in one shared update, without copying the prompt or attachment data.
+  On a fresh view pause an ambiguous queue until the user reviews its head.
 - **Files.** Match relative references against paths from successful file operations in
   the same turn. Avoid guessing from a bot's working folder or scanning other projects.
   Keep unresolved references as text. Show the folder for one verified file. For several,

@@ -161,7 +161,9 @@ While Claude works, choose how to follow up.
 the conversation log. If you see **Not confirmed**, use **Terminal** to check before
 sending anything again. **Dismiss** clears the notice without resending the message.
 If a queued message shows **Not sent**, edit and save it to retry or remove it to
-let the queue continue.
+let the queue continue. If you reopen a session with an uncertain queue, check the
+terminal first. Agent Console pauses the queue rather than automatically retrying a
+message that might already have arrived.
 
 - **In Threads**, start Claude Code and press `Ctrl+Shift+K`, or use the header switch.
 - **In another layout**, copy `agent-console/mods/agent-console` into

@@ -530,7 +530,14 @@ const previewLength = rows => rows.reduce((n, row, i) =>
 // A match may span syntax tokens or soft wraps. Split just those runs,
 // keeping the language colours and the original code used by Copy.
 function markCode(rows, text, query, active) {
-  const ranges = matchRanges(text, query);
+  // An excerpt can start inside an earlier occurrence of a repeating term,
+  // or end in the middle of a very long one. Anchor to the full-source hit.
+  const ranges = matchRanges(active < 0 ? text : text.slice(0, active), query);
+  if (active >= 0 && active < text.length && query) {
+    const end = Math.min(active + query.length, text.length);
+    ranges.push({ start: active, end });
+    for (const r of matchRanges(text.slice(end), query)) ranges.push({ start: end + r.start, end: end + r.end });
+  }
   if (!ranges.length) return;
   let pos = 0, i = 0, index;
   for (const [j, row] of rows.entries()) {
@@ -562,13 +569,14 @@ function codeLines(code, lang, t, w, search, key) {
   const cols = Math.max(8, Math.floor((w - 52) / (size * 0.64)));
   let { rows, clipped } = codePreview(code, lang, cols, CODE_LINES);
   if (search?.query || search?.preview?.key === key) {
-    const hit = search.preview;
+    const current = search.hits[search.at], hit = current ?? search.preview;
     const active = hit?.key === key ? hit.offset : -1;
+    const query = search.query.replace(/\t/g, "  ");
     // Preserve the preview limits even when the match is deep in a minified file.
     const expanded = code.replace(/\t/g, "  ");
     const at = active < 0 ? -1 : code.slice(0, active).replace(/\t/g, "  ").length;
     let start = 0;
-    if (clipped && at >= 0 && at >= previewLength(rows)) {
+    if (clipped && at >= 0 && at + Math.max(1, query.length) > previewLength(rows)) {
       // Keep the lines leading up to the match when space permits. Limit
       // the look-back for minified files so the target still fits on screen.
       const lower = Math.max(0, at - Math.min(4096, cols * 20));
@@ -581,8 +589,13 @@ function codeLines(code, lang, t, w, search, key) {
       start = cursor < lower ? Math.max(0, at - cols * 2) : cursor;
       if (/[\uDC00-\uDFFF]/.test(expanded[start])) start--;
       rows = codePreview(expanded.slice(start), lang, cols, CODE_LINES).rows;
+      // Give up leading context before truncating the match itself.
+      if (at > start && at + query.length > start + previewLength(rows)) {
+        start = at;
+        rows = codePreview(expanded.slice(start), lang, cols, CODE_LINES).rows;
+      }
     }
-    const index = markCode(rows, expanded.slice(start, start + previewLength(rows)), search.query, at - start);
+    const index = markCode(rows, expanded.slice(start, start + previewLength(rows)), query, current?.key === key ? at - start : -1);
     if (index != null && search.aim?.key === key && search.aim.ratio != null)
       search.aim.ratio = (index + 0.5) / rows.length;
   }

@@ -74,8 +74,8 @@ function editor() {
   };
 }
 
-async function fixture() {
-  const tasks = [], store = new Map();
+async function fixture(store = new Map()) {
+  const tasks = [];
   const f = {
     id: "one", status: "idle", screen: prompt(), writes: [], reads: [], notifications: [], scans: [], exposed: 0,
     log: { one: [user("a", "first message")], two: [user("b", "second message")] },
@@ -614,6 +614,42 @@ test("A failed paste after switching sessions recovers only the source queue", a
   assert.deepEqual(v.queue(), q); assert.equal(v.text(), "private");
 });
 
+for (const receipt of [true, false]) test("A queued steer failing off-screen " +
+    (receipt ? "honors the original session's receipt" : "stays available for manual recovery"), async () => {
+  const f = await fixture(), v = f.view;
+  f.log.one.push(user("earlier", "priority"));
+  f.status = "working"; v.dirty = true; await f.step();
+  v.setText("source draft", f.cx);
+  v.setQueue(["priority"]);
+  let resume;
+  f.paste = new Promise(r => { resume = r; }); f.failSend = true;
+  v.steerQueued(0, f.cx, v.queue()[0]); await turn();
+  assert.deepEqual(f.writes, [["send", "t1", "priority"]]);
+
+  f.id = "two"; await f.step();
+  v.setText("other draft", f.cx);
+  f.log.two.push(user("other", "priority")); v.dirty = true;
+  if (receipt) f.log.one.push(user("receipt", "priority"));
+  resume(); await f.finish();
+  await f.step(); await f.finish();
+  assert.equal(v.tl.history.at(-1), "priority");
+  assert.equal(v.text(), "other draft");
+  assert.deepEqual(v.queue(), []);
+
+  f.id = "one"; f.status = "idle"; f.failSend = false;
+  for (let i = 0; i < 2; i++) { await f.step(); await f.finish(); }
+  assert.deepEqual(f.writes, [["send", "t1", "priority"]], "returning must not retry the paste");
+  assert.equal(v.text(), "source draft");
+  assert.deepEqual(v.queue(), receipt ? [] : [{ text: "priority", images: [] }]);
+  if (!receipt) {
+    assert.equal(v.queueFailed(v.queue()[0]), true);
+    v.editQueued(0, f.cx, v.queue()[0]);
+    assert.equal(v.text(), "priority");
+    v.cancelEdit(f.cx);
+    assert.equal(v.text(), "source draft");
+  }
+});
+
 test("A failed auto-send preserves order and waits for an edit before retrying", async () => {
   const f = await fixture(), v = f.view;
   v.setQueue(["failed", "next"]); f.failSend = true;
@@ -703,6 +739,85 @@ for (const inFlight of [true, false]) test("A round trip between sessions keeps 
   assert.equal(f.writes.length, 1);
   f.status = "idle"; await f.step(); await f.finish();
   assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+});
+
+for (const inFlight of [true, false]) test("A new Console instance waits for the shared queue head " +
+    (inFlight ? "during a paste" : "after a paste"), async () => {
+  const store = new Map(), first = await fixture(store);
+  first.view.setQueue(["head", "next"]);
+  let resume;
+  if (inFlight) first.paste = new Promise(r => { resume = r; });
+  await first.step(); await turn();
+  if (!inFlight) await first.finish();
+  assert.deepEqual(first.writes, [["send", "t1", "head"]]);
+  first.view.stop();
+
+  const reopened = await fixture(store);
+  resume?.(); await first.finish();
+  await reopened.step(); await reopened.finish();
+  assert.deepEqual(reopened.writes, [], "an idle frame cannot confirm the previous paste");
+  assert.deepEqual(reopened.view.queue().map(m => m.text), ["next"]);
+  reopened.log.one.push(user("accepted", "head"));
+  reopened.status = "working"; await reopened.step(); await reopened.finish();
+  assert.deepEqual(reopened.writes, []);
+  reopened.status = "idle"; await reopened.step(); await reopened.finish();
+  assert.deepEqual(reopened.writes, [["send", "t1", "next"]]);
+  assert.deepEqual(reopened.view.queue(), []);
+});
+
+test("A shared delivery hold neither blocks another session nor accepts its receipt", async () => {
+  const store = new Map(), first = await fixture(store);
+  first.view.setQueue(["head"]);
+  await first.step(); await first.finish();
+  assert.deepEqual(first.writes, [["send", "t1", "head"]]);
+  first.view.stop();
+
+  const f = await fixture(store), v = f.view;
+  f.id = "two"; await f.step();
+  v.setQueue(["head"]);
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"]]);
+  f.log.two.push(user("other", "head"));
+  f.status = "working"; await f.step(); await f.finish();
+  f.status = "idle"; await f.step(); await f.finish();
+
+  f.id = "one"; await f.step();
+  v.setQueue(["next"]);
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"]]);
+  assert.deepEqual(v.queue().map(m => m.text), ["next"]);
+  f.log.one.push(user("accepted", "head"));
+  f.status = "working"; await f.step(); await f.finish();
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "head"], ["send", "t1", "next"]]);
+});
+
+test("An older queue snapshot after a restart needs review instead of replay", async () => {
+  const store = new Map(), f = await fixture(store);
+  f.view.setQueue(["first", "next"]);
+  const stale = structuredClone(store);
+  await f.step(); await f.finish();
+  const recovered = await fixture(stale);
+  await recovered.step(); await recovered.finish();
+  assert.deepEqual(recovered.writes, []);
+  assert.equal(recovered.view.queueFailed(recovered.view.queue()[0]), true);
+  assert.deepEqual(recovered.view.queue().map(m => m.text), ["first", "next"]);
+});
+
+test("A reopened Console requires a new, matching receipt without storing the submitted body", async () => {
+  const store = new Map(), original = await fixture(store);
+  original.submit("confidential request"); await original.finish();
+  const state = JSON.stringify([...store]);
+  assert.ok(!state.includes("confidential request"));
+  const f = await fixture(new Map(JSON.parse(state))), v = f.view;
+  v.setQueue(["tail"]);
+  f.log.one.push(user("outside", "other terminal input"));
+  f.status = "working"; await f.step(); f.status = "idle"; await f.step(); await f.finish();
+  assert.deepEqual(f.writes, []);
+  assert.equal(v.pending_sends[0].state, "unconfirmed");
+  v.dismissPending(v.pending_sends[0], f.cx);
+  await f.step(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "tail"]]);
 });
 
 test("A stable done status frees a recorded prompt even when no working frame or reply was seen", async t => {

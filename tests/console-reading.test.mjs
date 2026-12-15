@@ -151,7 +151,7 @@ test("An answer has one set of controls across text, tools and code", () => {
 
 // Exercise the native targets and callbacks with a recorded GPUI surface.
 function timeline() {
-  const nodes = new Map(), timers = [];
+  const nodes = new Map(), timers = [], active = [];
   const el = () => {
     const props = {};
     return new Proxy(props, { get: (_, op, api) => (...args) => {
@@ -159,6 +159,7 @@ function timeline() {
       else {
         props[op] = args[0];
         if (op === "id") nodes.set(args[0], props);
+        if (op === "child" && props.bg === activeMark) active.push(args[0]);
       }
       return api;
     } });
@@ -174,9 +175,10 @@ function timeline() {
     const rows = presentPage(ledger(records, view));
     prepareMotion(view, rows, visible, cx);
     nodes.clear();
+    active.length = 0;
     for (const row of rows) draw(view, row, {}, 760);
   };
-  return { render, view, cx, nodes, timers };
+  return { render, view, cx, nodes, timers, active };
 }
 
 test("Only new rows fade, with a single wake-up per batch and none when reading history", () => {
@@ -291,4 +293,58 @@ test("The last tool on the second page includes the nine preceding rows when aim
   render([item]);
   assert.equal(aim.head, 350);
   assert.equal(aim.tail, 0);
+});
+
+test("Markdown keeps double underscores inside identifiers while removing paired emphasis", () => {
+  const md = "🌘 API__TOKEN **API__TOKEN** __API__TOKEN__ `API__TOKEN`";
+  const items = ledger([{ kind: "reply", key: "r", text: md }]);
+  assert.equal(findEntries(items, "API__TOKEN").length, 4);
+  assert.equal(findEntries(items, "APITOKEN").length, 0);
+  for (const [source, mode] of [[md, "markdown"], [inlineInk(md), "inline"]]) {
+    const ranges = matchRanges(source, "api__token", mode);
+    assert.equal(ranges.length, 4);
+    assert.deepEqual(ranges.map(r => source.slice(r.start, r.end).replace(/\\_/g, "_")), Array(4).fill("API__TOKEN"));
+  }
+  assert.deepEqual(matchRanges("「__結果__」", "「結果」", "markdown"), [{ start: 0, end: 8 }]);
+  assert.deepEqual(matchRanges("left__middle__right", "leftmiddleright", "markdown"), []);
+  for (const text of ["__PREFIX", "SUFFIX__", "__x__", "x__y"]) {
+    assert.equal(matchRanges(plainMd(text), text, "literal").length, 1);
+    assert.equal(matchRanges("`" + text + "`", text, "markdown").length, 1);
+  }
+  assert.equal(matchRanges("__PREFIX", "__PREFIX", "markdown").length, 1);
+  assert.equal(matchRanges("__PREFIX\n\nSUFFIX__", "__", "markdown").length, 2);
+  assert.equal(matchRanges("SUFFIX__", "SUFFIX__", "markdown").length, 1);
+  assert.equal(matchRanges("__open `code__`", "__open", "markdown").length, 1);
+});
+
+function paintedCode(code, query) {
+  const { view, render, active } = timeline();
+  const item = { kind: "reply", key: "code", parts: [{ lang: "txt", code }] };
+  const hits = findEntries(ledger([item]), query);
+  const at = hits.length - 1, preview = hits[at];
+  assert.ok(preview);
+  const aim = { key: preview.key, ratio: preview.ratio };
+  view.search = { query, hits, at, preview, aim };
+  render([item]);
+  assert.equal(item.parts[0].code, code, "Copy keeps the complete source");
+  return active.join("");
+}
+
+test("Code highlights the complete match on either side of the 16,384-unit preview cutoff", () => {
+  for (const n of [16378, 16379, 16380, 16383, 16384, 18000]) {
+    assert.equal(paintedCode("x".repeat(n) + "Needle" + "x".repeat(512), "needle"), "Needle", "offset " + n);
+  }
+  assert.equal(paintedCode("\t" + "x".repeat(16380) + "🌘abc", "🌘abc"), "🌘abc");
+});
+
+test("A cropped code preview keeps the indexed occurrence even when a repeated match straddles its start", () => {
+  const query = "abc".repeat(73);
+  assert.equal(paintedCode(query.repeat(81), query), query);
+});
+
+test("An extremely long code match highlights its visible prefix without exceeding preview limits", () => {
+  const query = "a".repeat(17000);
+  const active = paintedCode("header" + query, query);
+  assert.equal(active.length, 16384);
+  assert.ok(query.startsWith(active));
 });
