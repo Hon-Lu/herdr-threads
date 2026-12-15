@@ -1228,8 +1228,8 @@ export default class Chat extends View {
     if (path.startsWith("file://")) path = decodeURIComponent(path.slice(7));
     path = path.replace(/\\ /g, " ");
     if (!path.startsWith("/") || path.includes("\n") || !IMAGE_EXT.test(path)) return;
-    // A chip's text is its path: a chip just added is not a paste.
-    if ((this.input.content().tokens ?? []).some((s) => s.token.text === path)) return;
+    // A chip's text is its path: a chip just added, or a pasted picture saved here, is not a paste.
+    if (path.startsWith(`${dataDir()}/`) || (this.input.content().tokens ?? []).some((s) => s.token.text === path)) return;
     this.input.set_selected_range({ start: head, end: now.length - tail });
     this.addImage(path, cx);
   }
