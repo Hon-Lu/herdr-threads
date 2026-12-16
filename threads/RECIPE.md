@@ -618,8 +618,10 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   session and preserve them while hidden. A queue from a retired view has only an
   address and must never be delivered automatically. Pause the queue for questions,
   approvals and pending confirmation.
-  Match each submission to one new transcript entry after its dispatch point. Distinguish
-  duplicate text, interruptions and restored drafts. An idle prompt alone cannot confirm
+  Match each submission to one new transcript entry after its dispatch point. On reopen,
+  use the original byte offset and last record ID if a large image pushed the previous
+  prompt out of the loaded tail. Compare picture counts and ignore spacing beside inline
+  picture marks. Distinguish duplicate text, interruptions and restored drafts. An idle prompt alone cannot confirm
   delivery. For **Not confirmed**, offer **Terminal** and **Dismiss** without resending.
   Honor a matching log entry even if the paste reports a late error. On a failed automatic
   preflight, keep the item marked **Not sent** until the user edits it to retry or removes it.

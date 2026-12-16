@@ -181,7 +181,9 @@ While Claude works, choose how to follow up.
   the edit and restores your draft.
 
 **Sent to terminal** means Agent Console is waiting for the message to appear in
-the conversation log. If you see **Not confirmed**, use **Terminal** to check before
+the conversation log. When you return to a tab after sending pictures, Agent Console
+checks the log from the point you sent them, even if only the reply fits on the last page.
+If you see **Not confirmed**, use **Terminal** to check before
 sending anything again. **Dismiss** clears the notice without resending the message.
 If a queued message shows **Not sent**, edit and save it to retry or remove it to
 let the queue continue. If you reopen a session with an uncertain queue, check the

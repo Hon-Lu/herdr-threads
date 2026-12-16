@@ -199,6 +199,42 @@ for (const runtime of ["node", "python3"]) {
     assert.equal(await log.more(), true);
     assert.deepEqual(log.records, [{ id: 6, text: "重寫" }]);
   });
+
+  test(runtime + " reopens from the dispatch byte when a three-image prompt falls outside the tail", { skip }, async t => {
+    const f = fixture(t, runtime);
+    const image = n => ({ type: "image", source: { type: "base64", media_type: "image/png", data: "Z".repeat(n) } });
+    const line = (uuid, type, text, ...images) => JSON.stringify({
+      uuid, type, message: { content: [...images, { type: "text", text }] },
+    }) + "\r\n";
+    const prior = line("old", "user", "先前的圖 🌙", image(850000));
+    const prompt = line("new", "user", "核對三張圖", image(450000), image(450000), image(450000));
+    const answer = line("reply", "assistant", "收到");
+    mkdirSync(dirname(f.log), { recursive: true });
+    writeFileSync(f.log, prior);
+    const before = new f.Log(f.log, "target");
+    await before.more();
+    const since = before.end;
+    assert.equal(since, Buffer.byteLength(prior));
+    appendFileSync(f.log, prompt + answer);
+    const tail = new f.Log(f.log, "target");
+    await tail.more();
+    assert.deepEqual(tail.records.map(r => r.uuid), ["reply"]);
+
+    const log = new f.Log(f.log, "target");
+    assert.equal(await log.more(since), true);
+    assert.deepEqual(log.records.map(r => r.uuid), ["new", "reply"]);
+    assert.deepEqual(log.records[0].message.content.filter(b => b.type === "image").map(b => b.source.data), ["", "", ""]);
+    assert.equal(log.records[0].message.content.at(-1).text, "核對三張圖");
+    assert.equal(log.start, since);
+    assert.equal(log.end, Buffer.byteLength(prior + prompt + answer));
+    assert.equal(await log.more(), false);
+    appendFileSync(f.log, line("next", "user", "下一步"));
+    assert.equal(await log.more(), true);
+    assert.equal(await log.older(), 1);
+    assert.deepEqual(log.records.map(r => r.uuid), ["old", "new", "reply", "next"]);
+    assert.equal(await log.more(), false);
+    assert.ok(f.transfers.every(out => !out.includes("Z".repeat(300))));
+  });
 }
 
 test("An older SSH page arriving after more() reopens a truncated log cannot enter the replacement history", async () => {

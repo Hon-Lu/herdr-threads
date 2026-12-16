@@ -40,12 +40,12 @@ async function helper() {
 }
 
 /** One range read: { size, from, to, records } (from/to: the bytes of the whole lines read). */
-async function readRange(path, mode, a, b, machine) {
+async function readRange(path, mode, a, b, machine, initial = CHUNK) {
   const h = machine == null ? await helper() : { run: args => remoteRange(machine, args) };
   // A remote line can contain several large images. Remove the bytes before
   // transfer and fail on an oversized record rather than advancing past it.
   const limit = machine == null ? MOST : 32 * CHUNK;
-  for (let max = CHUNK; max <= limit; max *= 2) {
+  for (let max = initial; max <= limit; max *= 2) {
     const r = await h.run([path, mode, String(a), String(b), String(max)]).catch(() => null);
     if (r?.code !== 0) return null;
     const nl = r.stdout.indexOf("\n");
@@ -118,17 +118,27 @@ export class Log {
     this.prepended = 0;   // loading history leaves the cursor at the tail unchanged
   }
 
+  get lastRecordId() { return this.records.at(-1)?.uuid; }
+  indexOfRecord(id) { return this.records.findLastIndex(r => r.uuid === id); }
+
   /** The last part of the log, the first time. */
-  async open() {
-    const r = await readRange(this.path, "tail", 0, 0, this.machine);
+  async open(since) {
+    let r = await readRange(this.path, "tail", 0, 0, this.machine);
     if (!r) throw new Error("Couldn't open the conversation log");
+    // A large attachment can push its entire prompt out of the tail, leaving
+    // only the reply. Try one bounded read from the last known line boundary.
+    // Never lose the visible tail if the extra read fails or the log shrinks.
+    if (Number.isSafeInteger(since) && since >= 0 && since < r.from) {
+      const recent = await readRange(this.path, "after", since, 0, this.machine, r.to - since);
+      if (recent?.from === since && recent.to >= r.to) r = recent;
+    }
     Object.assign(this, { prepended: 0, records: r.records, start: r.from, end: r.to, size: r.size });
     return true;
   }
 
   /** What was added since the last read; true when something was. */
-  async more() {
-    if (this.end == null) return this.open();
+  async more(since) {
+    if (this.end == null) return this.open(since);
     const r = await readRange(this.path, "after", this.end, 0, this.machine);
     if (!r) throw new Error("Couldn't read the conversation log");
     // A smaller file is a new one (rewritten): start over.

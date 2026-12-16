@@ -32,6 +32,9 @@ const holdKey = key => "pending:" + key;
 // Herdr shared values are serialized. Keep stable row ids in the queue and session-scoped
 // handles in memory, separate from the message text and images sent to Claude.
 const queueRows = new WeakMap();
+function dispatchCursor({ position, after, logEnd, lastRecord, at, steer }) {
+  return { position, after, logEnd, lastRecord, at, steer };
+}
 let queueSerial = 0;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 const zoom = () => settings().zoom ?? 1;
@@ -456,7 +459,7 @@ export default class AgentConsole extends View {
     const log = this.log, end = log.end, first = end == null;
     if (first) { this.loading = true; cx.notify(); }
     try {
-      const more = await log.more();
+      const more = await log.more(first ? this.pendingLogStart() : undefined);
       if (log !== this.log) return false;
       if ((more || first) && this.activity && this.p.backgroundTasks) {
         const tasks = this.p.backgroundTasks(log.records);
@@ -507,8 +510,8 @@ export default class AgentConsole extends View {
     this.lastSent = saved.last;
     this.sendSeq = saved.seq;
     this.claimed = saved.claimed;
-    // Opening a long log again can load a different tail. Rebase by the
-    // preceding prompt, without retaining whole transcripts for inactive tabs.
+    // Reopening a long log can load a different tail. Keep the dispatch
+    // boundary without retaining whole transcripts for inactive tabs.
     this.rebaseDelivery = true;
   }
 
@@ -570,13 +573,34 @@ export default class AgentConsole extends View {
     return this.pending_sends.findLast((p) => p.position != null && p.state !== "unconfirmed") ?? this.lastSent;
   }
 
+  pendingLogStart() {
+    const queued = this.queue().map(m => queueRows.get(m).cursor);
+    const ends = [...this.pending_sends, ...queued].map(p => p?.logEnd).filter(Number.isSafeInteger);
+    return ends.length ? Math.min(...ends) : undefined;
+  }
+
+  // An image can evict the previous prompt. Prefer the original byte boundary
+  // or the last record before dispatch, including a reply after that prompt.
+  dispatchPosition(cursor, above) {
+    if (cursor.logEnd != null && this.log.start === cursor.logEnd) return -above;
+    if (cursor.lastRecord) {
+      const index = this.log.indexOfRecord?.(cursor.lastRecord);
+      if (index >= 0) return index + 1 - above;
+    }
+    const prev = this.rows.find(r => r.key === cursor.after);
+    if (prev) return prev.recordIndex + 1 - above;
+    if (!cursor.after && !this.log.start) return cursor.position;
+    return null;
+  }
+
   claimSent() {
     const above = this.log.prepended ?? 0;
     if (this.rebaseDelivery) {
       this.rebaseDelivery = false;
       for (const job of this.pending_sends) {
-        const prev = this.rows.find(r => r.key === job.after);
-        if (prev) job.position = prev.recordIndex + 1 - above;
+        if (job.position == null) continue;
+        const position = this.dispatchPosition(job, above);
+        if (position != null) job.position = position;
         else if (this.log.start) job.position = this.log.records.length - above;
       }
       if (this.lastSent) {
@@ -591,9 +615,8 @@ export default class AgentConsole extends View {
     for (const m of queue) {
       const cursor = queueRows.get(m).cursor;
       if (!cursor) continue;
-      const prev = this.rows.find(r => r.key === cursor.after);
-      if (!prev && (cursor.after || this.log.start)) continue;
-      candidates.push({ ...m, ...cursor, queued: m, position: prev ? prev.recordIndex + 1 - above : cursor.position });
+      const position = this.dispatchPosition(cursor, above);
+      if (position != null) candidates.push({ ...m, ...cursor, queued: m, position });
     }
     candidates.sort((a, b) => a.at - b.at);
     const accepts = (job, row) => job.recovered
@@ -722,11 +745,11 @@ export default class AgentConsole extends View {
       for (const h of holds) {
         if (h.at >= dispatch.at) dispatch.at = this.sendSeq = Math.max(this.sendSeq, h.at) + 1;
       }
-      const { after, position, at, dispatchedAt, command, steer, images, text } = dispatch;
+      const { at, dispatchedAt, command, images, text } = dispatch;
       const hold = dispatch.hold = dispatchedAt + "-" + (++queueSerial) + "-" + at;
-      const stamp = messageStamp(this.p.send.cleanText(text));
+      const stamp = messageStamp(this.p.send.receiptText(text, images.length));
       all[holdKey(key)] = [...holds,
-        { after, position, at, dispatchedAt, command, steer, hold, stamp, imageCount: images.length }];
+        { ...dispatchCursor(dispatch), dispatchedAt, command, hold, stamp, imageCount: images.length }];
     }
     setShared(QUEUE, all);
     if (key === this.sessionKey) {
@@ -1293,6 +1316,8 @@ export default class AgentConsole extends View {
         // Snapshot immediately before hc send, not on enqueue and not after its promise.
         job.position = (this.log?.records.length ?? 0) - (this.log?.prepended ?? 0);
         job.after = this.rows.findLast(r => r.recordIndex != null)?.key;
+        job.logEnd = this.log?.end;
+        job.lastRecord = this.log?.lastRecordId;
         job.dispatchedAt = Date.now();
         this.clearLast();
         for (const p of this.pending_sends) if (!steer && p.state === "unconfirmed") {
@@ -1333,7 +1358,7 @@ export default class AgentConsole extends View {
         if (failed) {
           const meta = queueRows.get(removed ? m : q[queueIndex]);
           meta.failed = true;
-          if (removed) meta.cursor = { position: job.position, after: job.after, at: job.at, steer };
+          if (removed) meta.cursor = dispatchCursor(job);
         }
         if (removed || failed) this.setQueue(q, key);
       }
@@ -1343,7 +1368,7 @@ export default class AgentConsole extends View {
         (scope !== this.scope || this.machine != null);
       if (uncertain) {
         const recovered = { text: job.text, images: job.images };
-        queueRows.set(recovered, { failed: true, cursor: { position: job.position, after: job.after, at: job.at, steer } });
+        queueRows.set(recovered, { failed: true, cursor: dispatchCursor(job) });
         this.setQueue([recovered, ...this.queue(key)], key);
       }
       if (scope !== this.scope) {
@@ -2547,6 +2572,8 @@ export default class AgentConsole extends View {
         // An empty range can be valid (only metadata or filtered lines).
         // The byte cursor, not the number of parsed records, proves progress.
         if (log.start >= before) { this.historyError = true; return; }
+        // A dispatch can predate the bounded tail read on reconnect.
+        if (this.pending_sends.some(p => p.logEnd >= log.start && p.logEnd < before)) this.rebaseDelivery = true;
         const fresh = this.fresh;
         if (this.activity && this.p.backgroundTasks) this.activity.read(this.p.backgroundTasks(log.records), true);
         this.rebuild(cx);

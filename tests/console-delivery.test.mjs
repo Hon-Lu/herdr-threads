@@ -390,3 +390,28 @@ test("a different draft is preserved even if it predates both screen reads", asy
   assert.ok(!f.events.includes("keys t1 ctrl+c"), "don't discard an unrelated terminal draft");
   assert.equal(f.view.rows.length, 1);
 });
+
+test("Picture receipts tolerate spacing around the marks only and require the attachment count", async () => {
+  const images = ["C:/demo/1.png", "C:/demo/2.png"], text = "A  B [Image 1]\nC [Image 2]";
+  const record = (id, value, n = 2) => user(id, [{ type: "text", text: value }, ...Array.from({ length: n }, () => ({ type: "image" }))]);
+  for (const cold of [false, true]) {
+    const f = fixture(), v = f.view;
+    v.sendNow({ text, images }, f.cx, false);
+    await f.finish();
+    if (cold) {
+      v.pending_sends = [];
+      v.restoreHolds();
+      assert.equal(v.pending_sends[0].recovered, true);
+    }
+    await f.step("working", "", record("one", text, 1), record("words", text.replace("A  B", "A B")),
+      record("order", "A  B [Image 2]\nC [Image 1]"));
+    assert.equal(v.pending_sends.length, 1);
+    v.dirty = true;
+    await f.step("working", "", record("ok", "A  B  [Image 1] \r\nC[Image 2]"));
+    assert.equal(v.pending_sends.length, 0);
+    assert.equal(v.lastSent.key, "u:ok");
+    await f.step("idle", "", reply);
+    assert.deepEqual(v.sharedHolds(), []);
+    assert.equal(f.events.filter(s => s.startsWith("send ")).length, 1);
+  }
+});

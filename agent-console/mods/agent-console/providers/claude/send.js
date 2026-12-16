@@ -43,6 +43,17 @@ export function returnedPrompt(job, prompt) {
   return job.sawWork && received.includes("\n") && received.replace(/\s+/g, "") === typed.replace(/\s+/g, "");
 }
 
+/** Pasting an image or joining Claude's text blocks can add spaces or a newline
+ *  beside a picture mark. Normalize only the composer's own sequence of marks. */
+export function receiptText(text, count) {
+  const value = cleanText(text);
+  if (!count) return value;
+  const parts = value.split(/(\[Image \d+\])/g);
+  if (parts.length !== 2 * count + 1) return value;
+  for (let i = 1; i <= count; i++) if (parts[2 * i - 1] !== "[Image " + i + "]") return value;
+  return parts.map(part => part.trim()).join("");
+}
+
 /** Exclude unrelated terminal input before assigning a receipt by order.
  *  Claude can qualify a command, expand a paste or turn paths into image blocks. */
 export function matchesReceipt(job, row) {
@@ -55,11 +66,12 @@ export function matchesReceipt(job, row) {
       ((!row.invocation && !command.args && name !== "/model" && name !== "/effort") || cleanText(command.args ?? "").replace(/\s+/g, " ") === args.join(" "));
   }
   if (row.kind === "bash") return text.startsWith("!") && cleanText(text.slice(1)) === cleanText(row.command);
-  const actual = cleanText(row.text);
-  if (actual === text && (text || row.images?.length === job.images?.length)) return true;
-  if (job.images?.length && !row.images?.length && actual === messageText(text, job.images)) return true;
-  if (job.images?.length && row.images?.length === job.images.length &&
-      actual === cleanText(text.replace(/\[Image \d+\]/g, ""))) return true;
+  const actual = cleanText(row.text), count = job.images?.length ?? 0;
+  if (count && !row.images?.length) return actual === messageText(text, job.images);
+  if ((row.images?.length ?? 0) !== count) return false;
+  if (actual === text) return true;
+  if (count && (receiptText(actual, count) === receiptText(text, count) ||
+      actual === cleanText(text.replace(/\[Image \d+\]/g, "")))) return true;
   return /^\[Pasted text #\d+[^\]]*\]$/.test(actual) && (text.length > 800 || text.includes("\n"));
 }
 
@@ -69,7 +81,10 @@ export function matchesStamp(job, row, stamp) {
   const command = row.kind === "command" ? row : row.invocation;
   const text = command ? [command.name, command.args].filter(Boolean).join(" ")
     : row.kind === "bash" ? "!" + row.command : row.text;
-  return job.imageCount === (row.images?.length ?? 0) && stamp(cleanText(text)) === job.stamp;
+  if (job.imageCount !== (row.images?.length ?? 0)) return false;
+  // Older views stored the exact text checksum, including spaces around marks.
+  return stamp(cleanText(text)) === job.stamp ||
+    (job.imageCount > 0 && stamp(receiptText(text, job.imageCount)) === job.stamp);
 }
 
 /** What a message pastes as: each picture's path on its own line, then the text. */

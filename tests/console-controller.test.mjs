@@ -2416,3 +2416,76 @@ test("SSH slash lists include entries after sixty and reselect the exact skill a
   assert.equal(v.text(), "請使用 /chrome-browser ");
   assert.deepEqual(f.writes, []);
 });
+
+test("A split three-image receipt clears the pending message after Bash and a reply", async () => {
+  const f = await fixture(), v = f.view;
+  const paths = ["C:/demo/c1.png", "C:/demo/c2.png", "C:/demo/c3.png"];
+  const images = paths.map(() => ({ type: "image", source: { type: "base64", media_type: "image/png", data: "" } }));
+  const block = text => ({ type: "text", text });
+  const first = "C1 [Image 1]\nC2 [Image 2]\n", last = "C3 [Image 3]\nC4 哪個 SQL";
+  const promptText = first + last;
+  f.log.one.push(user("prior", [block(promptText), ...images]));
+  v.dirty = true; await f.step(); await f.finish();
+
+  v.setText(promptText, f.cx, paths);
+  v.submit(f.cx); await f.finish();
+  const pending = v.pending_sends[0];
+  f.status = "working";
+  f.log.one.push(user("other", [block(first + "C3 [Image 3]\nC4 哪個 API"), ...images]));
+  v.dirty = true; await f.step(); await f.finish();
+  assert.equal(v.pending_sends[0], pending, "neither an old match nor a different question with three images is a receipt");
+  assert.equal(pending.state, "running");
+
+  // The first text block already ends with the user's newline. Joining the
+  // blocks with another newline must not leave a duplicate pending row.
+  f.log.one.push(user("sql", [block("[Image #18] [Image #19] [Image #20]\n" + first), block(last), ...images]),
+    { ...user("paths", paths.map(path => block("[Image: source: " + path + "]"))), isMeta: true },
+    { type: "assistant", uuid: "call", message: { content: [{ type: "tool_use", id: "sql-tool", name: "Bash", input: { command: "cat query.sql" } }] } });
+  v.dirty = true; await f.step(); await f.finish();
+  f.log.one.push(user("result", [{ type: "tool_result", tool_use_id: "sql-tool", content: "SELECT 1" }]),
+    { type: "assistant", uuid: "answer", message: { content: [block("C2 的查詢。")], stop_reason: "end_turn" } });
+  f.status = "idle"; v.dirty = true; await f.step(); await f.finish();
+  assert.deepEqual(v.pending_sends.map(p => p.state), []);
+  assert.equal(pending.key, "u:sql");
+  assert.equal(v.activeSend(), null);
+  assert.deepEqual(v.sharedHolds(), []);
+  assert.deepEqual(f.writes, [["send", "t1", [...paths, promptText].join("\n")]]);
+});
+
+test("A new three-image prompt can be the first row of a reopened tail, even with identical prior text", async () => {
+  const f = await fixture(), v = f.view;
+  const paths = ["C:/demo/1.png", "C:/demo/2.png", "C:/demo/3.png"];
+  const text = "核對三張圖 [Image 1] [Image 2] [Image 3]";
+  const receipt = id => user(id, [...paths.map(() => ({ type: "image" })), { type: "text", text }]);
+  // Each prompt occupies 800 KiB on disk before the reader discards image bytes.
+  // Reopening a 1 MiB tail therefore returns only the last complete prompt.
+  const bytes = 800 * 1024;
+  f.log.one = [receipt("old")];
+  v.p.Log = class extends v.p.Log {
+    async more(since) {
+      if (this.path === "one" && this.end == null && f.log.one.length > 1) assert.equal(since, bytes);
+      const changed = await super.more();
+      if (this.path === "one") {
+        this.start = (this.records.length - 1) * bytes;
+        this.end = this.size = this.start + bytes;
+        this.records = this.records.slice(-1);
+      }
+      return changed;
+    }
+  };
+  const visit = async id => { f.id = id; await f.step(); await f.finish(); };
+  await visit("two"); await visit("one");
+  v.setText(text, f.cx, paths); v.submit(f.cx); await f.finish();
+  const pending = v.pending_sends[0];
+  await visit("two"); f.status = "working"; await visit("one");
+  assert.equal(v.pending_sends[0], pending, "an identical prompt from before dispatch must not count");
+  assert.equal(pending.state, "running");
+  await visit("two"); f.log.one.push(receipt("new")); await visit("one");
+  assert.equal(v.log.start, bytes);
+  assert.deepEqual(v.rows.filter(r => r.kind === "user").map(r => r.key), ["u:new"]);
+  f.status = "idle"; await visit("one");
+  assert.deepEqual(v.pending_sends.map(p => p.state), []);
+  assert.equal(pending.key, "u:new");
+  assert.deepEqual(v.sharedHolds(), []);
+  assert.equal(f.writes.length, 1);
+});
