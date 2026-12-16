@@ -15,6 +15,7 @@ import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, PROVIDERS, FIRST } from "./providers/index.js";
 import { menuItems, menuOf, fileItems, effortsOf, effortAt, stepAt, modelName, MODE_LIST, placeholders } from "./menus.js";
+import { DraftPictures } from "./draft-pictures.js";
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
 import { chatTheme, readingColumn, resolveAppearance } from "./appearance.js";
@@ -74,7 +75,6 @@ const catalogs = new Map();     // cwd -> { at, catalog }
 const onDisk = new Map();       // cwd -> { at, found }: the skill folders, looked at when the / menu opens
 const fileLists = new Map();    // cwd -> { at, files }
 const thumbs = new Map();       // picture path -> app-relative copy, or null while copying
-const picSizes = new Map();     // thumbnail path -> { w, h }, or null while reading
 
 // Each agent's unsent message, by terminal address: the box is one, the drafts are each agent's.
 const drafts = new Map();
@@ -85,6 +85,7 @@ export default class Chat extends View {
     // An overlay with no agent named (the palette's): it opens the chat as a pane, then closes.
     this.launcher = !this.where.terminal && !this.where.follow;
     if (this.launcher) { if (!checking()) cx.timer.after(0, (cx) => this.launch(cx)); return; }
+    this.draftPics = new DraftPictures(dataDir(), { readFile, writeFile, mkdir, unlink }, () => { this.redraw = true; });
     this.p = FIRST;
     this.addr = null;
     this.reset(null);
@@ -114,6 +115,7 @@ export default class Chat extends View {
 
   /** Forget the shown session (another agent, or none). */
   reset(addr) {
+    this.draftPics?.keep([]);
     this.addr = addr;
     this.sess = null; this.sessAt = 0; this.log = null; this.loading = false;
     this.rows = []; this.tl = null; this.dirty = true; this.readAt = 0;
@@ -137,11 +139,13 @@ export default class Chat extends View {
 
   start(cx) {
     if (this.loop) return;
+    this.draftPics.hidden = false;
     this.loop = cx.timer.every(500, (cx) => { this.tick(cx); });
     cx.timer.after(0, (cx) => { this.tick(cx); this.focusInput(); });
   }
 
   stop() {
+    if (this.draftPics) { this.draftPics.hidden = true; this.draftPics.keep([]); }
     this.loop?.cancel(); this.loop = null;
     this.watchHandle?.cancel(); this.watchHandle = null; this.watching = null;
     this.handOver();
@@ -513,6 +517,7 @@ export default class Chat extends View {
     const content = messageToContent(slash ? "" : v, slash ? [] : images, () => `img-${++this.tokenN}`);
     this.input.set_value(content);
     this.images = contentToMessage(content).images;
+    this.draftPics?.keep(this.images);
     this.single.set_value(slash ? v : "");
     this.slash = slash;
     const end = slash ? v.length : content.text.length;
@@ -597,6 +602,7 @@ export default class Chat extends View {
   syncImages() {
     const content = this.input.content();
     this.images = contentToMessage(content).images;
+    this.draftPics?.keep(this.images);
     const spans = [...(content.tokens ?? [])].sort((a, b) => a.range.start - b.range.start);
     let k = 0;
     const labels = spans.map((s) => (isFileToken(s.token) ? s.token.label : `Image ${++k}`));
@@ -1312,6 +1318,7 @@ export default class Chat extends View {
     if (!list.length) return;
     this.preview = { paths: list, at: Math.min(at, list.length - 1), label, scale: null, dx: 0, dy: 0, sizes: new Map(Object.entries(sizes ?? {})), drag: null };
     const pv = this.preview;
+    pv.draft = paths === this.images;
     for (const p of list) if (!pv.sizes.has(p)) cx.spawn(async (cx) => {
       const size = await readFile(p).then(imageSize).catch(() => null);
       pv.sizes.set(p, size);
@@ -1326,7 +1333,7 @@ export default class Chat extends View {
   previewLayer(t) {
     const pv = this.preview;
     const path = pv.paths[pv.at];
-    const rel = this.thumb(path);
+    const rel = pv.draft ? this.draftPics.get(path).rel : this.thumb(path);
     const n = pv.paths.length, many = n > 1;
     const z = this.z || 1, W = Math.max(160, this.W), H = Math.max(160, this.H);
     const size = pv.sizes.get(path) ?? null;
@@ -1564,28 +1571,6 @@ export default class Chat extends View {
     if (p >= 1) { this.anim = null; this.wheel(cx); }
     else cx.timer.after(0, (cx) => cx.notify());
     return res;
-  }
-
-  /** A picture's size, for its thumbnail: an SVG's viewBox (or width and height), a PNG's header, else 640 x 360. */
-  picSize(rel) {
-    if (picSizes.has(rel)) return picSizes.get(rel);
-    picSizes.set(rel, null);
-    (async () => {
-      const file = `${appHome().replace(/\\/g, "/")}/${rel}`;
-      let size = { w: 640, h: 360 };
-      if (/\.svg$/i.test(rel)) {
-        const text = await readFile(file, "utf8");
-        const vb = /viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(text);
-        const wh = /<svg[^>]*\swidth="([\d.]+)"[^>]*\sheight="([\d.]+)"/.exec(text);
-        const m = vb ?? wh;
-        if (m) size = { w: Number(m[1]), h: Number(m[2]) };
-      } else if (/\.png$/i.test(rel)) {
-        const bytes = new Uint8Array(await readFile(file));
-        if (bytes.length > 24) size = { w: (bytes[16] << 24 | bytes[17] << 16 | bytes[18] << 8 | bytes[19]) >>> 0, h: (bytes[20] << 24 | bytes[21] << 16 | bytes[22] << 8 | bytes[23]) >>> 0 };
-      }
-      picSizes.set(rel, size);
-    })().catch(() => picSizes.set(rel, { w: 640, h: 360 })).finally(() => { this.forget(); this.redraw = true; });
-    return null;
   }
 
   /** Every drawn height measured again. The measuring wrappers get new ids: one keeping its id

@@ -247,11 +247,10 @@ export function askDrawer(view, t) {
 /** The pictures waiting to go, as chips over the text (each also a token where it was pasted):
  *  a click shows it large, ✕ takes it out of the text too. */
 const attachRow = (view, t) => h_flex().px(14).pt(10).gap(8).flex_wrap().children(view.images.map((p, i) => {
-  const rel = view.thumb(p);
-  const size = rel ? view.picSize(rel) : null;
+  const { rel, size } = view.draftPics.get(p);
   const k = size ? Math.min(72 / size.w, 48 / size.h, 1) : 0;
   return div().id(`img-${i}`).relative().h(56).min_w(56).px(4).rounded(R.sm).border_1().border_color(t.input)
-    .flex().items_center().justify_center().cursor_pointer().hover((s) => s.bg(t.raised)).tooltip(`Image ${i + 1}`)
+    .flex().items_center().justify_center().cursor_pointer().hover((s) => s.bg(t.raised)).tooltip(`Image ${i + 1} · ${String(p).split(/[\\/]/).pop()}`)
     .on_click((_e, cx) => view.openPreview(view.images, i, cx))
     .child(rel && size ? image(rel).w(Math.max(1, Math.round(size.w * k))).h(Math.max(1, Math.round(size.h * k))) : icon("image", 16))
     .child(div().id(`img-x-${i}`).absolute().top(2).right(2).size(16).rounded(R.full).bg(t.raised).flex().items_center().justify_center()

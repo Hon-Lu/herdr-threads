@@ -686,8 +686,9 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     the chat with a queue hands it to Claude Code's own queue.
   - Above the box, 12 px `muted`: Claude has exited in this terminal (Show the terminal), Can't
     read new messages… (trying again), and a note (why a send was refused, `circle-alert`, ✕).
-  - The box (composer): `surface`, 1 px 9% white, radius 16. Pictures waiting to go as 24 px
-    chips (Image k, the file's name, ✕; a click shows it large); Editing a queued message · Cancel;
+  - The box (composer): `surface`, 1 px 9% white, radius 16. Pictures waiting to go in 56 px chips with
+    a preview up to 72 × 48 px. Hover for the number and filename, click to enlarge, or use ✕ to remove.
+    External draft previews are released when removed or hidden. Editing a queued message · Cancel;
     the text (14 px, 1 to 8 rows, 8 px over the chips; the textarea's own placeholder, which gives way to text being
     composed with an input method, says what a message does now: Message Claude, Queue a message
     for Claude · Ctrl+Enter to steer now while it works, or declining / keeping planning /
@@ -771,8 +772,8 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     mid-sentence opens it with skills only, as Claude Code runs only those there, and Tab or a
     click puts the name in; a / inside a word, https:// or C:/, opens nothing), the @ menu (the folder's
     files, the same keys), and Claude's question (AskUserQuestion: its
-    header, 1/2 with arrows, fold, skip; radios or boxes in `accent`, each with Alt+n; the box is
-    the own-words field). Chip cards: the model card (270 px, 14 px inside; the mock-up's direction B): a
+    header, 1/2 with arrows, fold, skip, radios or boxes in `accent`, each with Alt+n or ⌥n on Mac).
+    Picking an option enables Send even without a typed answer. The question stays open while typing. Chip cards: the model card (270 px, 14 px inside; the mock-up's direction B): a
     centred button (radius 8, `hover`) with the effort in `accent` 600 over "Opus 5.5 ›", which
     turns the card to the model list (‹ Back, the models as 32 px rows, the current one ticked,
     "it also becomes the default for new sessions"; a pick is typed as /model and the card goes
