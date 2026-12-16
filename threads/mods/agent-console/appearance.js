@@ -49,7 +49,7 @@ export function resolveAppearance(s, mode, installed, width, prefs = {}) {
 export function consoleTheme(t) {
   const { text, canvas, bubble } = LOOK.reading;
   return t.canvas?.toLowerCase() === "#111113"
-    ? { ...t, canvas, messageText: text, messageBubble: bubble, inlineInk: LOOK.color.highlight, codeInk: LOOK.color.codeInline,
+    ? { ...t, canvas, messageText: text, messageBubble: bubble, inlineInk: LOOK.color.highlight, codeInk: LOOK.color.codeInline, skillInk: LOOK.color.skill,
         agent: LOOK.color.agent, agentLine: LOOK.color.agentLine, agentText: LOOK.color.agentText,
         question: "#1e1e23", prompt: "#9ec1fc", author: "#f0a47c", rule: "#373943" }
     : { ...t, messageText: t.foreground, messageBubble: t.popover, question: t.raised, prompt: t.accent, author: t.foreground, rule: t.border };

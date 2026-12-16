@@ -10,6 +10,8 @@ import * as sent from "../threads/mods/agent-console/sent.js";
 import * as menus from "../threads/mods/agent-console/menus.js";
 import * as content from "../threads/mods/agent-console/content.js";
 import * as send from "../threads/mods/agent-console/providers/claude/send.js";
+import { Activity } from "../threads/mods/agent-console/activity.js";
+import { backgroundTasks } from "../threads/mods/agent-console/providers/claude/tasks.js";
 import * as screen from "../threads/mods/agent-console/providers/claude/live.js";
 import { projectSlug, isClaude, buildTimeline, modelLabel } from "../threads/mods/agent-console/providers/claude/parse.js";
 import { fallbackCatalog, opensInTerminal, withFound } from "../threads/mods/agent-console/providers/claude/catalog.js";
@@ -90,7 +92,7 @@ async function fixture(store = new Map()) {
     spawn(fn) { tasks.push(fn(cx)); },
   };
   const provider = {
-    name: "Claude", send, screen, buildTimeline, modelLabel,
+    name: "Claude", send, screen, buildTimeline, modelLabel, backgroundTasks,
     commands: {
       fallback: fallbackCatalog, withFound, opensInTerminal,
       scan: async (dir, machine) => {
@@ -120,7 +122,7 @@ async function fixture(store = new Map()) {
     },
   };
   const host = {
-    ...sent, ...menus, ...content, quoted, wantedKeys, home, appHome: home, window: () => ({ platform: "windows" }),
+    Activity, ...sent, ...menus, ...content, quoted, wantedKeys, home, appHome: home, window: () => ({ platform: "windows" }),
     View: class {}, TextareaState: { new: editor }, Diagrams: class {}, exec: () => assert.fail("unexpected helper"), notify: (n) => f.notifications.push(n),
     terminals, activeTab, agents: () => f.agents ?? [], panes: () => f.panes ?? [],
     machines: () => f.machines ?? [],
@@ -227,6 +229,230 @@ test("SSH history, skill scans, usage and idle polling stay on the selected host
   assert.notEqual(v.search.history, v.log);
   assert.equal(v.search.history.machine, "loop");
   assert.equal(v.search.history.path, v.log.path);
+});
+
+const footer = counts => prompt() + "\n  ⏵⏵ auto mode on" + (counts ? " · " + counts : "");
+const runningShell = id => [
+  { type: "assistant", uuid: id + "call", message: { content: [{ type: "tool_use", name: "Bash", id, input: { description: "Run tests" } }] } },
+  { type: "user", uuid: id + "result", message: { content: [{ type: "tool_result", tool_use_id: id, content: "started" }] },
+    toolUseResult: { backgroundTaskId: id } },
+];
+const taskFailure = id => ({ type: "attachment", uuid: id + "fail", attachment: { type: "queued_command", commandMode: "task-notification",
+  prompt: `<task-notification><task-id>${id}</task-id><status>failed</status></task-notification>` } });
+
+test("the task card never types into SSH, and Esc closes it before it could stop work", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.remoteLog.one.push(...runningShell("sh"));
+  f.status = "working";
+  f.screen = "✽ Undulating… (4m 32s · ↓ 21.4k tokens)\n" + footer("1 shell, 1 monitor · esc to interrupt");
+  await f.step();
+  assert.equal(v.status, "working");
+  assert.equal(v.activity.label, "1 shell, 1 monitor");
+  assert.deepEqual(v.activity.details().map(x => x.name), ["Run tests"]);
+  v.setText("original", f.cx);
+  v.toggleActivity(f.cx);
+  assert.equal(v.menu.kind, "activity");
+  assert.equal(v.wantedKeys().has("escape"), true);
+  f.key("escape");
+  assert.equal(v.menu, null);
+  assert.equal(v.text(), "original");
+  assert.deepEqual(f.writes, []);
+  f.submit("wait for me");
+  await f.step(); await f.finish();
+  assert.deepEqual(v.queue().map(m => m.text), ["wait for me"]);
+  assert.equal(v.canSteer(v.queue()[0]), true);
+  assert.deepEqual(f.writes, []);
+  f.screen = footer("1 shell, 1 monitor");
+  await f.step(); await f.finish();
+  assert.equal(v.status, "idle");
+  assert.equal(v.activity.count, 2);
+  assert.deepEqual(f.writes, [["send", "loop/t1", "wait for me"]]);
+});
+
+test("the same terminal id on SSH and locally cannot exchange counts, names or drafts", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.screen = footer("1 shell");
+  f.remoteLog.one.push(...runningShell("remote")); v.dirty = true;
+  await f.step();
+  v.setText("remote draft", f.cx);
+  v.toggleActivity(f.cx);
+  f.screen = ""; await f.step();
+  assert.equal(v.activity.stale, true);
+  assert.equal(v.activity.count, 1);
+  assert.deepEqual(v.activity.details(), []);
+  f.select("local"); f.screen = footer("1 shell"); await f.step();
+  assert.equal(v.menu, null);
+  assert.equal(v.text(), "");
+  assert.deepEqual(v.activity.details(), []);
+  f.select("loop/local"); await f.step();
+  assert.equal(v.activity.stale, false);
+  assert.equal(v.activity.details()[0].id, "remote");
+  assert.equal(v.text(), "remote draft");
+  v.toggleActivity(f.cx);
+  f.machines = []; await f.step();
+  assert.equal(v.menu, null);
+  assert.equal(v.activity, null);
+  f.machines = [{ name: "loop", layout: "ready" }];
+  f.screen = footer(""); await f.step();
+  assert.equal(v.activity.visible, false);
+  assert.equal(v.text(), "remote draft");
+  f.screen = footer("1 shell"); await f.step();
+  assert.deepEqual(v.activity.details(), [], "a new count cannot resurrect the stopped shell");
+  assert.deepEqual(f.writes, []);
+});
+
+test("a delayed remote screen is dropped even after switching to the same address again", async () => {
+  const f = await remoteFixture(), v = f.view;
+  let resume;
+  const original = v.p.send;
+  v.p.send = { ...original, readScreen: () => new Promise(resolve => { resume = resolve; }) };
+  const pending = f.step(); await turn();
+  v.p.send = original;
+  f.select("local"); await f.step();
+  f.select("loop/local"); f.screen = footer("1 monitor"); await f.step();
+  resume(footer("23 shells")); await pending;
+  assert.equal(v.activity.label, "1 monitor");
+  assert.deepEqual(f.writes, []);
+});
+
+test("a new failure survives a tab switch until reviewed, without replaying old failures", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.remoteLog.two.push(...runningShell("old"), taskFailure("old"), ...runningShell("now"));
+  f.id = "two"; v.remoteVerifiedAt = 0;
+  f.screen = footer("1 shell"); await f.step();
+  assert.equal(v.activity.failed.length, 0);
+  f.remoteLog.two.push(taskFailure("now")); v.dirty = true;
+  f.screen = footer(""); await f.step();
+  assert.equal(v.activity.count, 0);
+  assert.equal(v.activity.visible, true);
+  f.select("local"); await f.step();
+  assert.equal(v.activity.visible, false);
+  f.select("loop/local"); await f.step();
+  assert.deepEqual(v.activity.failed.map(t => t.id), ["now"]);
+  v.toggleActivity(f.cx);
+  f.remoteLog.two.push(...runningShell("later"), taskFailure("later")); v.dirty = true;
+  await f.step();
+  f.key("escape");
+  assert.deepEqual(v.activity.failed.map(t => t.id), ["later"]);
+  v.toggleActivity(f.cx); f.key("escape");
+  assert.equal(v.activity.visible, false);
+  f.remoteLog.two.push(taskFailure("later")); v.dirty = true; await f.step();
+  assert.equal(v.activity.visible, false);
+  assert.deepEqual(f.writes, []);
+});
+
+test("launch receipts refresh the screen promptly and completion closes an open card", async () => {
+  const f = await fixture(), v = f.view;
+  f.log.one.push(...runningShell("sh")); f.screen = footer("1 shell"); v.dirty = true;
+  await v.step(f.cx);
+  assert.equal(v.activity.count, 1);
+  v.toggleActivity(f.cx);
+  f.screen = footer(""); v.screenAt = Date.now() - 3200;
+  await v.step(f.cx);
+  assert.equal(v.activity.visible, false);
+  assert.equal(v.menu, null);
+  assert.deepEqual(f.writes, []);
+});
+
+test("a launch receipt can precede the first painted count, including an idle SSH prompt", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.remoteLog.one.push(...runningShell("sh")); v.dirty = true; f.screen = footer("");
+  await v.step(f.cx);
+  assert.equal(v.activity.visible, false);
+  f.screen = footer("1 shell"); v.screenAt = Date.now() - 1500;
+  await v.step(f.cx);
+  assert.equal(v.activity.details()[0]?.name, "Run tests");
+  f.screen = footer(""); await f.step();
+  f.select("local"); await f.step();
+  f.select("loop/local"); f.screen = footer("1 shell"); await f.step();
+  assert.deepEqual(v.activity.details(), []);
+});
+
+test("a remote resume with the same PID and shell count refreshes the session before merging names", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.remoteLog.one.push(...runningShell("before")); v.dirty = true;
+  f.screen = footer("1 shell"); await f.step();
+  assert.equal(v.activity.details()[0].id, "before");
+  v.toggleActivity(f.cx);
+  f.id = "two"; f.remoteLog.two.push(...runningShell("after"));
+  v.remoteVerifiedAt = Date.now() - 2100;
+  v.screenAt = Date.now() - 2100;
+  f.status = "working";
+  await v.step(f.cx);
+  assert.equal(v.activity.details()[0].id, "after");
+  assert.equal(v.menu, null);
+});
+
+test("activity actions stay bound to the original session and never send task commands", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.screen = footer("1 shell"); await f.step();
+  v.setText("draft", f.cx);
+  const nodes = new Map(), el = recordElements(nodes);
+  const { activityButton, activityCard } = load("composer.js", {
+    LOOK, div: el, v_flex: el, h_flex: el, icon: el, Popup: { new: el }, shortPath: s => s,
+  }, "{activityButton, activityCard}");
+  v.H = 500;
+  activityButton(v, {}, 190);
+  nodes.get("bg-toggle").on_click({}, f.cx);
+  activityCard(v, {}, 810);
+  const delayedClick = nodes.get("bg-terminal").on_click;
+  delayedClick({}, f.cx);
+  assert.equal(f.exposed, 1);
+  assert.equal(v.text(), "draft");
+  assert.equal(v.menu, null);
+  f.select("local"); await f.step();
+  delayedClick({}, f.cx);
+  assert.equal(f.exposed, 1);
+  assert.deepEqual(f.writes, []);
+});
+
+test("Steer now goes to the remote foreground once while its shell and monitor stay visible", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.status = "working";
+  f.screen = "✽ Undulating… (4m 32s · ↓ 21.4k tokens)\n" + footer("1 shell, 1 monitor · esc to interrupt");
+  await f.step();
+  f.submit("later");
+  v.setText("priority", f.cx);
+  v.toggleActivity(f.cx);
+  v.submit(f.cx, { steer: true });
+  await f.finish();
+  assert.equal(v.menu, null);
+  assert.equal(v.activity.count, 2);
+  assert.deepEqual(v.queue().map(m => m.text), ["later"]);
+  assert.deepEqual(f.writes, [["send", "loop/t1", "priority"]]);
+});
+
+test("native permission prompts take precedence over background details without losing the count", async () => {
+  const f = await fixture(), v = f.view;
+  f.screen = footer("1 background task"); await f.step();
+  v.toggleActivity(f.cx);
+  f.status = "blocked"; f.screen = approvalScreen("npm test"); await f.step();
+  assert.equal(v.menu, null);
+  assert.ok(v.dialog);
+  assert.equal(v.activity.stale, true);
+  assert.equal(v.activity.count, 1);
+  v.toggleActivity(f.cx);
+  assert.equal(v.menu, null);
+  f.status = "idle"; f.screen = footer(""); await f.step();
+  assert.equal(v.activity.visible, false);
+  assert.deepEqual(f.writes, []);
+});
+
+test("a total alone never gets names from a different category or an ambiguous group", () => {
+  const a = new Activity();
+  a.read(backgroundTasks([...runningShell("a"), ...runningShell("b")]), true);
+  for (const counts of ["1 background task", "1 shell", "3 shells"]) {
+    a.observe(screen.backgroundActivity(footer(counts)));
+    assert.equal(a.visible, true);
+    assert.deepEqual(a.details(), []);
+  }
+  a.observe(screen.backgroundActivity(footer("2 shells")));
+  assert.deepEqual(a.details().map(t => t.id), ["a", "b"]);
+});
+
+test("failed SSH reads cannot supply cached stdout as a live footer", async () => {
+  const io = { hc: async () => ({ code: 1, stdout: footer("9 shells") }) };
+  assert.equal(await send.readScreen(io, "loop/t1"), "");
 });
 
 test("SSH drafts and queues stay separate from the same PID and session on this computer", async () => {

@@ -92,7 +92,10 @@ export async function stateOf(io, terminal) {
   return { live: true, status };
 }
 
-export const readScreen = async (io, terminal) => (await io.hc(["read", terminal, "--lines", "0"]).catch(() => null))?.stdout ?? "";
+export async function readScreen(io, terminal) {
+  const result = await io.hc(["read", terminal, "--lines", "0"]).catch(() => null);
+  return result?.code === 0 ? result.stdout ?? "" : "";
+}
 
 /**
  * Sends a message as if typed in the terminal's prompt, then Enter. `steer`: also while Claude

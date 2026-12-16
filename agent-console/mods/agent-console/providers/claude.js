@@ -2,7 +2,8 @@
 import { appHome, exec, readTextFile, home } from "herdr";
 import { readdir } from "fs/promises";
 import { isClaude, buildTimeline, askQuestions, askAnswers, modelLabel } from "./claude/parse.js";
-import { parseDialog, dialogOn, background, spinner, statusLine, dialogKind, promptBody, optionLabel } from "./claude/live.js";
+import { backgroundTasks } from "./claude/tasks.js";
+import { parseDialog, dialogOn, background, backgroundActivity, spinner, statusLine, dialogKind, promptBody, optionLabel } from "./claude/live.js";
 import * as send from "./claude/send.js";
 import { fallbackCatalog, withFound, frontmatter, opensInTerminal, bundleNames, scannedCommands } from "./claude/catalog.js";
 import { Log, findSession } from "./claude/reader.js";
@@ -60,12 +61,13 @@ export const claude = {
   findSession,
   Log,
   buildTimeline,
+  backgroundTasks,
   askQuestions,
   askAnswers,
   modelLabel,
 
   // The screen: a question it asks, its spinner, its status lines, what is typed at its prompt.
-  screen: { parseDialog, dialogOn, background, spinner, statusLine, dialogKind, promptBody, optionLabel },
+  screen: { parseDialog, dialogOn, background, backgroundActivity, spinner, statusLine, dialogKind, promptBody, optionLabel },
 
   // Typing into it: messages, commands, answers, keys (each takes io: { hc, pause }).
   send,

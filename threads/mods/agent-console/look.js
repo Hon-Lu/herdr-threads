@@ -10,7 +10,9 @@ export const LOOK = {
     card: 0.02,               // a tool card's fill: this much white in the chat's background (opaque)
     line: "#ffffff17",        // a border: 9% white (a card, the box, a code block)
     lineStrong: "#ffffff29",  // a card popped over the chat (a chip's menu): 16% white
-    codeInline: "#b1b9f9", highlight: "#8bd5e2",
+    codeInline: "#b9c0fa", skill: "#edc589", highlight: "#8bd5e2",
+    activity: { live: "#a4c1fa", unknown: "#d1b88b", failed: "#f0a19b", selected: "#2a3342",
+      card: "#222328", border: "#41444f", rule: "#34363e", action: "#aecafa" },
     agent: "#83d9ca", agentLine: "#44746c", agentText: "#d6dae1",
     selected: "#ffffff1c",
   },

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { Activity } from "../threads/mods/agent-console/activity.js";
 import * as menus from "../threads/mods/agent-console/menus.js";
 import * as content from "../threads/mods/agent-console/content.js";
 import * as sent from "../threads/mods/agent-console/sent.js";
@@ -54,7 +55,7 @@ function fixture() {
     sleep(ms) { return ms === 900 ? f.probe?.promise : Promise.resolve(); },
   };
   const host = {
-    ...sent, ...menus, ...content, wantedKeys, View: class {}, Diagrams: class {}, appHome: () => "", exec() {},
+    Activity, ...sent, ...menus, ...content, wantedKeys, View: class {}, Diagrams: class {}, appHome: () => "", exec() {},
     home: () => "C:/Users/a", window: () => ({ platform: "windows" }),
     terminals: () => [terminal()], agents: () => [], activeTab: () => "tab1",
     panes: () => [{ mod: "agent-console", pane: "p1", tab: "tab1" }],

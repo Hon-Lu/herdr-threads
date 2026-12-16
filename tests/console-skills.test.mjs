@@ -42,7 +42,7 @@ test("Only successful Skill calls matching a command in the same user turn count
     assert.deepEqual(marks(prompt(user(text), tool, result())), []);
 });
 
-function card(row, { query, ink = "#8bd5e2", pending = false } = {}) {
+function card(row, { query, ink = "#edc589", pending = false } = {}) {
   const documents = [], tips = [];
   const el = (id, text) => {
     const props = { id, text, highlights: [] };
@@ -63,7 +63,7 @@ function card(row, { query, ink = "#8bd5e2", pending = false } = {}) {
   const [item] = ledger([row]);
   const view = { scope: {}, search: query ? { query, at: 0, hits: findEntries([item], query) } : null };
   if (pending) item.kind = "pending";
-  render(view, item, { inlineInk: ink, messageText: "#eee" }, 640, turnLayout(640), "p", "You");
+  render(view, item, { skillInk: ink, messageText: "#eee" }, 640, turnLayout(640), "p", "You");
   assert.equal(documents.length, 1);
   return { document: documents[0], tips, view };
 }
@@ -73,7 +73,7 @@ test("A confirmed skill stays in one selectable and searchable document, includi
   const { document: doc, tips, view } = card(row, { query: "/demo:quick-check" });
   assert.equal(doc.text.replace(/<mark color="#18181b01">|<\/mark>/g, ""), plainMd(row.text));
   assert.ok(doc.text.startsWith("/demo:quick\\-check <mark"));
-  assert.equal(doc.text_color, "#8bd5e2");
+  assert.equal(doc.text_color, "#edc589");
   assert.equal(doc.raw_html, true);
   assert.deepEqual(doc.highlights, [[0, "/demo:quick\\-check".length, activeMark]]);
   doc.on_selection_change({ text: row.text }, { notify() {} });

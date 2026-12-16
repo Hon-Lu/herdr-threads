@@ -514,7 +514,8 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   fold the response and its tools. Keep the prompt visible and use its gutter to reopen.
   Keep the top and bottom insets inside the scroll range so the final line clears the
   composer even when the draft grows. Inline code in regular Markdown uses lavender
-  (`#b1b9f9`) in Threads dark. Keep search and skill accents cyan (`#8bd5e2`).
+  (`#b9c0fa`) in Threads dark. Use pale gold (`#edc589`) for confirmed skills and
+  keep the search accent cyan (`#8bd5e2`).
   Complex or unfinished markup keeps native rendering.
 - **Reading settings.** The eye toggles tools. The gear to its right opens the same card
   in Threads and standalone panes. Keep the live preview, searchable system fonts, size
@@ -525,6 +526,14 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   Use the same type size, weight, line spacing and language-based font choice in the
   draft and slash editors. Allow at least 20 px per line for inline attachment chips.
   Keep buttons and menus at their normal size.
+- **Background tasks.** Show the terminal's current counts beside the foreground state.
+  Collapse the breakdown to a count in narrow panes. Open the card above the editor
+  with the count. Use the verified session's log for matching descriptions, elapsed
+  times and explicit failures. Leave failures visible until reviewed. Hide the badge
+  when no work or failures remain. Treat a missing screen as unknown. Keep local
+  and SSH sessions separate, including when both have the same terminal ID.
+  **View terminal** returns to the existing terminal. Never type a task command or
+  change queue readiness based on these counts.
 - **Activity.** Group consecutive successful tools in one summary. Expand it to see each
   step, then expand a step for output or a diff. Show running and failed tools separately.
   Keep sub-agent reports and subsequent replies on the current turn's rail. Fold them

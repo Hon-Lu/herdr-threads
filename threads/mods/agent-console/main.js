@@ -17,6 +17,7 @@ import { findEntries, revealEntry } from "./search.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
 import { LOOK } from "./look.js";
+import { Activity } from "./activity.js";
 import { remoteFiles, remotePicture } from "./remote-files.js";
 import { fileProbe } from "./open-link.js";
 import { checkFileBatch, withFileRows } from "./file-links.js";
@@ -134,6 +135,14 @@ export default class AgentConsole extends View {
   /** Forget the shown session (another agent, or none). */
   reset(addr) {
     this.closeSearch();
+    // Only resume a badge for the same machine, terminal, PID and session.
+    if (this.sessionKey && (this.activity?.visible || this.activity?.retired.size)) {
+      const saved = this.savedActivity ??= new Map();
+      this.activity.observe(null);
+      saved.set(this.sessionKey, this.activity);
+      if (saved.size > 16) saved.delete(saved.keys().next().value);
+    }
+    this.activity = null;
     this.addr = addr;
     this.machine = machineOf(addr);
     this.remoteVerifiedAt = 0;
@@ -183,7 +192,9 @@ export default class AgentConsole extends View {
     this.releasePictures();
     this.closeSearch();
     this.keepDraft();
-    if (this.menu?.kind === "reading") this.menu = this.drawerOn = this.drawerWant = null;
+    if (this.menu?.kind === "reading" || this.menu?.kind === "activity") this.menu = this.drawerOn = this.drawerWant = null;
+    this.activity?.observe(null);
+    this.screenAt = 0;
     this.paused = true; this.ticking = 0;
     this.sourceIssue = "Checking the Claude Code session…";
     this.loop?.cancel(); this.loop = null;
@@ -236,6 +247,10 @@ export default class AgentConsole extends View {
       this.rememberDelivery();
       this.reset(addr);
       this.sessionKey = key;
+      if (key) {
+        this.activity = this.savedActivity?.get(key) ?? new Activity();
+        this.savedActivity?.delete(key);
+      }
       this.resumeDelivery(key);
       // Classify the saved queue before the user can add a new message during the initial read.
       if (key) this.restoreHolds();
@@ -277,6 +292,10 @@ export default class AgentConsole extends View {
 
   async tick(cx) {
     // One step at a time; one that never ends (its program hung) is given up after 30 s.
+    if (this.activity?.count && !this.activity.stale && Date.now() - this.screenAt > 10000) {
+      this.activity.observe(null);
+      cx.notify();
+    }
     if (this.ticking && Date.now() - this.ticking < 30000) return;
     if (!shownNow(this.where)) { this.stop(); return; }
     const mine = this.ticking = Date.now();
@@ -319,7 +338,9 @@ export default class AgentConsole extends View {
     // /clear and /resume may change sessions without changing the terminal or even the PID.
     const cwd = k.foreground?.cwd ?? k.cwd;
     const machine = this.machine;
-    const reuse = machine && !this.sourceIssue && this.sess?.pid === pid && this.sess.path &&
+    // Don't pair a fresh remote footer with names cached before /resume.
+    const verifyTasks = this.activity?.count && now - this.screenAt >= 2000;
+    const reuse = machine && !verifyTasks && !this.sourceIssue && this.sess?.pid === pid && this.sess.path &&
       this.remoteCwd === cwd && now - this.remoteVerifiedAt < 3000;
     let failure;
     const s = reuse ? this.sess : await this.p.findSession(pid, this.sess, cwd, machine).catch(e => {
@@ -368,11 +389,13 @@ export default class AgentConsole extends View {
     }
     // The screen: the question while it asks, the spinner while it works, the status lines.
     // Until delivery is resolved, keep checking even when the initial hc send is still pending.
-    const every = checkingModel ? 500 : this.activeSend() ? 1000 : raw === "working" ? 2000 : status === "blocked" || this.dialog ? 1500 : 20000;
+    const watchingTasks = this.activity.count > 0 || this.menu?.kind === "activity";
+    const every = checkingModel ? 500 : this.activeSend() || this.activity.recheck ? 1000 : raw === "working" ? 2000 :
+      status === "blocked" || this.dialog ? 1500 : watchingTasks ? 2000 : 20000;
     if (moved || now - this.screenAt >= every) {
       this.screenAt = now;
       const screen = await this.p.send.readScreen(this.sourceIO(cx), addr);
-      if (!current()) return;
+      if (!current() || this.ticking !== tick) return;
       if (raw === "working") {
         const bg = this.p.screen.background(screen);
         if ((bg?.label ?? null) !== (this.bg?.label ?? null)) { this.bg = bg; changed = true; }
@@ -381,9 +404,11 @@ export default class AgentConsole extends View {
       }
       // A question on screen, reported blocked or not (a confirm like "Switch model?" isn't).
       const d = status === "working" ? null : this.p.screen.dialogOn(screen, status === "blocked");
+      this.activity.observe(d ? null : this.p.screen.backgroundActivity(screen));
+      if (!this.activity.visible && this.menu?.kind === "activity") this.closeMenu(cx);
       if ((d?.sig ?? null) !== (this.dialog?.sig ?? null)) {
         // A native confirmation must not leave an invisible picker eating its keys.
-        if (d && (this.menu?.kind === "model" || this.menu?.kind === "reading")) {
+        if (d && ["model", "reading", "activity"].includes(this.menu?.kind)) {
           this.closeMenu(cx);
           this.focusInput();
         }
@@ -426,11 +451,15 @@ export default class AgentConsole extends View {
 
   async readLogRange(cx, moved) {
     this.dirty = false; this.readAt = Date.now();
-    const log = this.log, first = log.end == null;
+    const log = this.log, end = log.end, first = end == null;
     if (first) { this.loading = true; cx.notify(); }
     try {
       const more = await log.more();
       if (log !== this.log) return false;
+      if ((more || first) && this.activity && this.p.backgroundTasks) {
+        const tasks = this.p.backgroundTasks(log.records);
+        if (this.activity.read(tasks, first || log.end < end)) this.screenAt = 0;
+      }
       if (more || first || moved || this.rebaseDelivery) this.rebuild(cx);
       const recovered = this.readError != null;
       this.readError = null;
@@ -965,7 +994,7 @@ export default class AgentConsole extends View {
 
   /** Each change: the menus follow the text; a / at the start moves to the one-row line. */
   typed(cx) {
-    if (this.menu?.kind === "model" || this.menu?.kind === "reading") this.closeMenu(cx);
+    if (["model", "reading", "activity"].includes(this.menu?.kind)) this.closeMenu(cx);
     const v = this.slash ? this.single.value() : this.input.value();
     if (this.histAt >= 0 && !this.slash && v === this.histText) return;
     this.endHistory();
@@ -1024,6 +1053,9 @@ export default class AgentConsole extends View {
   /** `outside`: a press outside a chip's card closed it, so that chip's own click right after
    *  doesn't open it again. */
   closeMenu(cx, outside = false) {
+    if (this.menu?.kind === "activity" && this.activity) {
+      this.activity.failed = this.activity.failed.filter(row => !this.menu.seen.has(row.id));
+    }
     if (outside && this.menu) this.menuShut = { kind: this.menu.kind, at: Date.now() };
     this.menu = null; this.drawerOn = null; this.drawerWant = null; cx.notify();
   }
@@ -1076,6 +1108,7 @@ export default class AgentConsole extends View {
 
   wantedKeys() {
     if (this.search) return new Set(["up", "down", "escape", "ctrl-f"]);
+    if (this.menu?.kind === "activity") return new Set(["escape", "ctrl-f"]);
     if (this.menu?.kind === "reading") return new Set(["escape"]);
     if (this.menu?.kind === "model") return new Set(["up", "down", "left", "right", "tab", "shift-tab", "escape"]);
     const editor = this.slash ? this.single : this.input;
@@ -1142,6 +1175,7 @@ export default class AgentConsole extends View {
   submit(cx, { steer = false } = {}) {
     if (this.uploading) return;
     if (this.search) return;
+    if (this.menu?.kind === "activity") this.closeMenu(cx);
     if (this.menu?.kind === "reading") { this.closeMenu(cx); return; }
     if (!this.sourceReady() || (steer && this.held() && !this.editing)) return;
     if (this.menu?.kind === "model") {
@@ -1505,6 +1539,17 @@ export default class AgentConsole extends View {
 
   /** The usage card: open it (fading in), or close it. A press outside closes it
    *  first, so the chip's own click right after doesn't open it again. */
+  toggleActivity(cx) {
+    if (this.menu?.kind === "activity") return this.closeMenu(cx);
+    if (!this.activity?.visible || !this.sourceReady() || this.justShut("activity") || this.dialog) return;
+    this.closeUsage(cx);
+    this.menu = { kind: "activity", items: [], seen: new Set(this.activity.failed.map(t => t.id)) };
+    this.drawerOn = null;
+    this.showDrawer("activity");
+    this.focusInput();
+    cx.notify();
+  }
+
   toggleUsage(cx, from = "ctx") {
     if (this.usageOpen) return this.closeUsage(cx);
     if (Date.now() - this.usageClosedAt < 300) return;
@@ -2474,6 +2519,7 @@ export default class AgentConsole extends View {
         const n = await log.older();
         if (log !== this.log || !n) return;
         const fresh = this.fresh;
+        if (this.activity && this.p.backgroundTasks) this.activity.read(this.p.backgroundTasks(log.records), true);
         this.rebuild(cx);
         this.fresh = fresh;
         if (this.firstKey === first) this.showPage({ before: first }, cx);

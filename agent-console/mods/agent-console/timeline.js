@@ -191,14 +191,14 @@ function prompt(view, it, t, w, geometry, id, source) {
   };
   const parts = pics.length ? imageParts(r.text, pics.length) : [{ text: r.text }];
   const skills = !sending && r.skillMarks;
-  const ink = skills?.length && t.inlineInk && !pics.length ? skillInk(r.text.trimEnd(), skills, plainMd) : null;
+  const ink = skills?.length && t.skillInk && !pics.length ? skillInk(r.text.trimEnd(), skills, plainMd) : null;
   pics.forEach((_, i) => { if (!parts.some(p => p.image === i)) thumb(i, "top" + i); });
   parts.forEach((p, i) => {
     if (p.image != null) thumb(p.image, i);
     else if (p.text.trim()) {
       const text = row.length ? p.text.replace(/^(?:[^\S\r\n]*(?:\r\n?|\n))+/, "") : p.text;
       flush();
-      body.child(plain(view, id + "-" + i, text.trimEnd(), source, ink ? t.inlineInk : t.messageText,
+      body.child(plain(view, id + "-" + i, text.trimEnd(), source, ink ? t.skillInk : t.messageText,
         { paragraphs: true, key: it.key, field: "body" + i, ink }));
     }
   });
@@ -209,7 +209,7 @@ function prompt(view, it, t, w, geometry, id, source) {
     .when(!sending && !!r.at, h => h.child(timestamp(t, r.at)))
     .when(!!skills?.length && !ink, h => h.child(div().id("skills-" + id).flex_none()
       .tooltip("Skill invoked · " + skills.map(x => r.text.slice(x.start, x.end)).join(", "))
-      .child(icon("sparkles", 14, t.inlineInk ?? t.accent))));
+      .child(icon("sparkles", 14, t.skillInk ?? t.accent))));
   const column = v_flex().w(w - left).min_w(0).rounded(5).bg(t.question).border_l_2().border_color(t.prompt)
     .pl(pad - 2).pr(right).pt(compact ? 6 : 10).pb(compact ? 8 : 12).gap(6)
     .child(heading).child(body);

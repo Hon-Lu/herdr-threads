@@ -26,7 +26,9 @@ test("The approved rail leaves equal prose widths in wide and narrow panes", () 
     assert.equal(style.weight, 400);
   }
   assert.equal(consoleTheme({canvas:"#111113"}).inlineInk, "#8bd5e2");
-  assert.equal(consoleTheme({canvas:"#111113"}).codeInk, "#b1b9f9");
+  assert.equal(consoleTheme({canvas:"#111113"}).codeInk, "#b9c0fa");
+  assert.equal(consoleTheme({canvas:"#111113"}).skillInk, "#edc589");
+  assert.equal(consoleTheme({canvas:"#ffffff"}).skillInk, undefined);
   assert.equal(consoleTheme({canvas:"#ffffff"}).inlineInk, undefined);
   assert.equal(consoleTheme({canvas:"#ffffff"}).codeInk, undefined);
 });
@@ -184,10 +186,10 @@ function timeline() {
   return { render, view, cx, nodes, timers, active };
 }
 
-test("Inline code uses the terminal shade while normal prose and controls keep their colours", () => {
+test("Inline code uses the brighter lavender while normal prose and controls keep their colours", () => {
   const { render, nodes } = timeline();
   render([{ kind:"reply", key:"r", parts:[{md:"請執行 `git status`"}, {md:"結束"}] }]);
-  assert.equal(nodes.get("log-md_r_0").text_color, "#b1b9f9");
+  assert.equal(nodes.get("log-md_r_0").text_color, "#b9c0fa");
   assert.equal(nodes.get("log-md_r_1").text_color, LOOK.reading.text);
   assert.equal(consoleTheme({canvas:"#111113"}).inlineInk, "#8bd5e2");
 });

@@ -119,7 +119,7 @@ Consecutive successful tools share an expandable line. Running and failed steps 
 visible. Commands from the terminal have a separate **Terminal** row at the point they
 occurred. Expand repeated `/model` entries to inspect the individual receipts. A skill
 you invoke at the start of a prompt gets its own numbered turn. A confirmed skill
-appears in cyan, or with a sparkles icon when the text has complex formatting.
+appears in pale gold in Threads dark, or with a sparkles icon when the text has complex formatting.
 A name mentioned mid-sentence stays plain until a matching skill call succeeds.
 Attached images fit together in order and
 wrap onto another line when space is tight. Click a thumbnail to open the image.
@@ -136,7 +136,14 @@ the same reading settings as messages. **Follow terminal** temporarily
 uses the terminal font settings. Turn it off to resume your choices. **Restore** clears
 your changes in all Agent Console panes and returns to 14 px text on a 24 px line.
 The terminal keeps its own settings. In the Threads dark theme, inline code uses
-lavender text to match the terminal.
+light lavender text.
+
+When Claude Code shows background work, the footer lists counts such as **1 shell, 1 monitor**.
+Click the count to see available names, elapsed times and failures. **View terminal** takes
+you to the same terminal to manage the jobs. Esc closes the card and keeps your draft.
+The main conversation can be **Ready** while these tasks run. If the terminal only reports
+a total, the card shows that total. **Status unknown** means the latest count could not
+be verified. The same controls work in a Herdr SSH space.
 
 When you scroll up, **Scroll to end** appears above the prompt. It counts new entries
 while you read and returns to the newest message when clicked.

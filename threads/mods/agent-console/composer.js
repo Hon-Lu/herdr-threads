@@ -6,7 +6,7 @@ import { div, svg } from "gpui-kit";
 import { settings } from "herdr";
 import { v_flex, h_flex, Textarea, Input, Popup } from "gpui-base";
 import { icon, ICON } from "./ui.js";
-import { shortPath } from "./text.js";
+import { duration, shortPath } from "./text.js";
 import { isFileToken } from "./content.js";
 import { mix } from "./mermaid.js";
 import { openReading, readingCard } from "./reading.js";
@@ -339,16 +339,108 @@ function usageCard(view, t, w, u) {
   return popCard(t, "usage", Boolean(view.usageOn), Math.min(w, PW.pop), [body], cx => view.closeUsage(cx, true));
 }
 
+const TASK_KINDS = {
+  shell: ["terminal", "Shell"], monitor: ["monitor", "Monitor"], agent: ["bot", "Agent"],
+  mcp: ["layers", "MCP"], task: ["circle-dot", "Task"],
+};
+
+function taskColors(t) {
+  return t.canvas === LOOK.reading.canvas ? K.activity : {
+    live: t.accent, unknown: t.working, failed: t.blocked, selected: t.selected,
+    card: t.popover, border: t.border, rule: t.border, action: t.accent,
+  };
+}
+
+function activityButton(view, t, room) {
+  const a = view.activity, colors = taskColors(t), failures = a.failed.length;
+  const open = view.menu?.kind === "activity";
+  const color = a.stale ? colors.unknown : failures ? colors.failed : colors.live;
+  const label = a.stale ? "Status unknown" : failures
+    ? (a.count ? a.count + " running · " : "") + failures + " failed" : a.label;
+  const short = a.stale ? "Unknown" : failures ? (a.count ? a.count + " + " : "") + failures + " failed" : String(a.count);
+  const text = room >= 47 + label.length * 6 ? label : short;
+  return h_flex().id("bg-toggle").items_center().h(23).px(6).gap(5).flex_none().rounded(5).text_size(12)
+    .text_color(color).tooltip("Background tasks · " + label)
+    .when(open, h => h.bg(colors.selected))
+    .when(!view.dialog, h => h.cursor_pointer().hover(s => s.bg(colors.selected)).on_click((_e, cx) => view.toggleActivity(cx)))
+    .child(icon(a.stale || failures ? "circle-alert" : "layers", 14, color))
+    .child(text).when(!view.dialog, h => h.child(icon(open ? "chevron-down" : "chevron-up", 11, color)));
+}
+
+// Anchor to the top of the editor, not to a fixed line count. This keeps
+// even a multi-line draft and its Queue / Steer now buttons unobstructed.
+function activityCard(view, t, w) {
+  const a = view.activity, c = taskColors(t), width = Math.min(410, w), slim = w < 510;
+  const on = view.drawerOn === "activity", tint = a.stale ? c.unknown : a.failed.length ? c.failed : c.live;
+  const title = a.stale ? "Unconfirmed" : a.count + " running";
+  const rows = v_flex().w_full().gap(5);
+  const known = a.details(), missing = a.count - known.length;
+  for (const task of [...a.failed, ...known]) {
+    const failed = task.status === "failed", ink = failed ? c.failed : c.action;
+    const [sym, kind] = TASK_KINDS[task.kind] ?? TASK_KINDS.task;
+    const end = failed ? task.ended : Date.now();
+    const elapsed = task.started != null && end != null && end >= task.started ? duration(end - task.started) : "";
+    rows.child(h_flex().h(36).flex_none().w_full().items_center().gap(8).border_t_1().border_color(c.rule)
+      .child(icon(sym, 14, t.muted))
+      .when(!slim && !!task.name, h => h.child(div().w(48).text_size(12).text_color(t.muted).child(kind)))
+      .child(div().flex_1().min_w(0).truncate().tooltip(task.name || kind).child(task.name || kind))
+      .when(!!elapsed && width > 310, h => h.child(div().font_family(MONO()).text_size(12).text_color(t.muted).child(elapsed)))
+      .child(icon(failed ? "circle-x" : "circle-dot", 12, ink))
+      .child(div().text_size(12).text_color(ink).child(failed ? "Failed" : "Running")));
+  }
+  if (a.stale || missing > 0) {
+    const summary = a.stale ? "Waiting for a fresh update" : !known.length ? a.label :
+      missing + (missing === 1 ? " other task" : " other tasks");
+    const hint = a.stale ? "Last seen on " + view.addr + " · " + a.count + " running" : "Only the total is available.";
+    rows.child(h_flex().w_full().gap(9).min_h(37).items_center()
+      .child(icon(a.stale ? "refresh-cw" : "layers", 14, tint))
+      .child(div().flex_1().min_w(0).font_weight(500).child(summary)))
+      .child(div().text_color(t.muted).text_size(12).child(hint));
+  }
+  const card = v_flex().id("pop-activity").relative().top(on ? 0 : M.rise).opacity(on ? 1 : 0)
+    .transition("opacity", M.fade).spring("top", M.pop)
+    .w(width).bg(c.card).border_1().border_color(c.border).rounded(9).px(13).pt(10).pb(8).shadow_lg().gap(5)
+    .text_size(13).text_color(t.foreground)
+    .on_mouse_down_out((_e, cx) => view.closeMenu(cx, true))
+    .child(h_flex().w_full().items_center().gap(8).h(22)
+      .child(icon("layers", 15, c.action)).child(div().font_weight(600).child("Background tasks"))
+      .child(div().flex_1().min_w(0).text_color(tint).text_size(12).truncate().child(title))
+      .child(div().id("bg-close").p(3).cursor_pointer().tooltip("Close (Esc)").on_click((_e, cx) => view.closeMenu(cx))
+        .child(icon("x", 14, t.muted))))
+    .child(div().id("bg-list").w_full().max_h(Math.max(46, Math.min(266, view.H * 0.45)))
+      .overflow_y_scrollbar().child(rows))
+    .child(h_flex().items_center().gap(7).w_full().pt(6).pb(1).border_t_1().border_color(c.rule).text_size(12)
+      .child(icon("terminal", 13, t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).tooltip(view.addr).child(view.addr))
+      .when(!a.stale, h => h.child(h_flex().id("bg-terminal").gap(6).items_center().text_color(c.action)
+        .cursor_pointer().hover(s => s.underline()).on_click((_e, cx) => {
+          if (a !== view.activity || !view.sourceReady()) return;
+          view.closeMenu(cx);
+          view.toTerminal();
+        }).child("View terminal").child(icon("arrow-up", 12, c.action)))));
+  return div().absolute().top(0).left(slim ? 0 : Math.min(173, w - width))
+    .child(withCard("activity", div().size(1), div().pb(7).child(card)));
+}
+
 /** A single status line under the prompt. Split panes keep a full row for the destination. */
 function statusLine(view, t, w, ready) {
-  const narrow = w < fs(480), compact = w < fs(720);
+  const activity = view.activity?.visible;
+  const selection = Boolean(view.selection?.text?.trim());
+  const usage = usageOf(view);
+  const { ctx, chip } = usage;
+  const extra = activity && chip ? 58 : 0;
+  const narrow = w < fs(activity ? (selection ? 620 : 525) + extra : 480);
+  const compact = w < fs(activity && selection ? 875 + extra : 720 + extra);
   const line = view.modelState();
   const model = line.model || "Model";
   const modelLabel = line.effort ? `${model} · ${effortName(line.effort)}` : model;
   const mode = view.modeNow();
   const [modeLabel, modeIcon] = MODES[mode] ?? MODES.default;
   const modeColor = mode === "default" ? t.muted : mode === "plan" ? t.accent : t.working;
-  const selection = Boolean(view.selection?.text?.trim());
+  // Leave the host and status readable before spending spare width on the breakdown.
+  const controlsWidth = (compact ? 212 : 262 + Math.min(140, modelLabel.length * 7)) + extra;
+  const room = w - (narrow ? 0 : controlsWidth + (selection ? 116 : 0))
+    - 150 - Math.min(view.addr.length * 8, 105);
   const status = !ready ? (view.gone ? "Exited" : "Read only")
     : view.editing ? "Editing queue"
     : view.status === "working" ? "Working"
@@ -357,18 +449,17 @@ function statusLine(view, t, w, ready) {
   const identity = h_flex().flex_1().min_w(0).gap(7).items_center().text_size(TS.meta()).text_color(t.muted)
     .child(svg("mods/agent-console/spark.svg").size(14).flex_none().text_color("#ed956e"))
     .child(div().flex_none().font_weight(600).text_color(t.foreground).child(view.p.name))
-    .child(div().id("console-destination").max_w(Math.min(w * 0.32, fs(170))).font_family(MONO()).truncate()
+    .child(div().id("console-destination").min_w(0).max_w(Math.min(w * 0.32, fs(activity ? 105 : 170))).font_family(MONO()).truncate()
       .tooltip(view.addr).child(view.addr))
     .child(div().flex_none().text_color(t.dim).child("/"))
-    .child(div().id("console-state").flex_1().min_w(0).truncate().tooltip(status)
-      .text_color(!ready || view.status === "blocked" ? t.working : view.status === "error" ? t.blocked : t.muted).child(status));
+    .child(div().id("console-state").when(!activity, d => d.flex_1()).min_w(0).truncate().tooltip(status)
+      .text_color(!ready || view.status === "blocked" ? t.working : view.status === "error" ? t.blocked : t.muted).child(status))
+    .when(activity, h => h.child(activityButton(view, t, room)).child(div().flex_1().min_w(0)));
   const button = (id, tip, action, enabled = true) => h_flex().id(id).h(24).px(compact ? 4 : 6).gap(4).flex_none()
     .items_center().rounded(R.xs).text_size(TS.meta()).text_color(t.muted).tooltip(tip)
     .when(enabled, (h) => h.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
       .on_click((_e, cx) => action(cx)))
     .when(!enabled, (h) => h.opacity(0.5));
-  const usage = usageOf(view);
-  const { ctx, chip } = usage;
   const usageButton = button("ctx", "Context and usage limits", cx => view.toggleUsage(cx))
     .when(!!ctx && (!chip || w >= fs(280)), h => h.child(div().text_color(usageColor(t, ctx.pct, t.muted)).child(`${ctx.pct}%`)))
     .when(!!ctx && !!chip && w >= fs(280), h => h.child(div().w(1).h(12).mx(3).bg(t.input)))
@@ -525,7 +616,7 @@ export function composer(view, t, w) {
   const line = content?.tokens?.length ? Math.max(20, view.reading.line) : view.reading.line;
   const firstLine = Math.max(29, line);
   const editorMin = Math.min(line * rows, Math.max(firstLine, view.H * 0.36));
-  return v_flex().w_full().flex_none()
+  return v_flex().w_full().flex_none().relative()
     .when(!!view.excerpt, v => v.child(panel(view, "quote", quoteBar(view, t))))
     .when(view.images.length > 0, (v) => v.child(attachRow(view, t).pb(6)))
     .when(view.editing != null, (v) => v.child(h_flex().px(11).py(6).gap(6).text_size(TS.meta()).text_color(t.muted)
@@ -544,7 +635,8 @@ export function composer(view, t, w) {
         .when(choices && inline, h => h.child(workingActions(view, t, w, enabled)))
         .when(!choices, h => h.child(send))))
     .when(choices && !inline, v => v.child(h_flex().w_full().pt(6).pr(4).justify_end().child(workingActions(view, t, w, enabled))))
-    .child(statusLine(view, t, w, ready));
+    .child(statusLine(view, t, w, ready))
+    .when(view.menu?.kind === "activity" && view.activity?.visible, v => v.child(activityCard(view, t, w)));
 }
 
 /** The permission waiting on a tool, as that tool's line in the timeline (T3): what it will

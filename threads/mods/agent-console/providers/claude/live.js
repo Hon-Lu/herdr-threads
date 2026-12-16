@@ -139,6 +139,62 @@ export function background(screen) {
   return m ? { count: Number(m[1]), label: `${m[1]} ${m[2]} running` } : null;
 }
 
+// Display only. A busy foreground turn may share its footer with live tasks.
+// Never use these counts in place of background() to decide when to send.
+const activityLabels = { shell: "shell", monitor: "monitor", agent: "agent", mcp: "MCP task", task: "background task" };
+
+function readCounts(line, counts, done = false) {
+  for (const part of line.split(/[·,]/)) {
+    const m = /^(\d+)\s+(background\s+)?(shell|monitor|agent|MCP task|task)s?(?:\s+(?:still )?running)?(?:\s+\(?↓(?: to manage)?\)?)?$/i.exec(part.trim());
+    if (!m) continue;
+    const kind = m[3].toLowerCase().split(" ")[0];
+    // A plain "N tasks" also occurs in Claude's todo list.
+    if (kind === "task" && !m[2] && !done && !/↓ to manage/.test(line)) continue;
+    const n = Number(m[1]);
+    if (Number.isSafeInteger(n)) counts[kind] = Math.max(counts[kind] ?? 0, n);
+  }
+}
+
+/** Current background work, or null when the footer isn't observable.
+ *  Only an identifiable live footer can give a definite zero. */
+export function backgroundActivity(screen) {
+  const ls = lines(screen), rules = rulesOf(ls);
+  if (rules.length < 2 || !/^❯/.test(ls[rules.at(-2) + 1])) return null;
+  const footer = ls.slice(rules.at(-1) + 1).map(s => s.trim()).filter(Boolean);
+  const counts = {};
+  let known = false, panel = false, agents = 0;
+  for (const line of footer) {
+    if (/^[❯›>]|esc to (?:cancel|go back|deselect)|enter to (?:confirm|select)|tab to amend|↑\/↓ to (?:navigate|select)/i.test(line)) return null;
+    if (/^●\s+main(?:\s|$)/i.test(line)) { panel = true; continue; }
+    if (panel && /^[│├└─\s]*[◯○]\s+\S/.test(line)) {
+      if (!/(?:\s{2,}| · )(?:done|completed|failed|stopped|cancelled)$/i.test(line)) agents++;
+      continue;
+    }
+    if (/mode on\b|permissions on\b|\? for shortcuts|esc to interrupt|\/tasks to see subagents/i.test(line)) known = true;
+    readCounts(line, counts);
+  }
+  if (agents) counts.agent = Math.max(agents, counts.agent ?? 0);
+  if (!Object.keys(counts).length) {
+    if (!known && !panel) return null;
+    // The completion line can repeat the same counts or describe an older turn.
+    // Use it only as a fallback immediately above the prompt, never as a sum.
+    const end = rules.at(-2);
+    const above = ls.slice(Math.max(0, end - 8), end).findLast(s => s.trim()) ?? "";
+    if (!panel && !footer.some(s => s.includes("/tasks")) &&
+        /^\s*\S\s+.+·\s*done\b.*·.*still running$/i.test(above) && !spinner(screen)) readCounts(above, counts, true);
+  }
+  // Generic task counts can include the named categories. Only the
+  // difference is unclassified, even if a repeated total is smaller.
+  let count = 0;
+  const groups = [];
+  for (const kind of Object.keys(activityLabels)) {
+    const n = (counts[kind] ?? 0) - (kind === "task" ? count : 0);
+    if (n > 0) { groups.push({ kind, count: n }); count += n; }
+  }
+  const label = groups.map(g => `${g.count} ${activityLabels[g.kind]}${g.count === 1 ? "" : "s"}`).join(", ");
+  return { count, groups, label };
+}
+
 /** The last lines above the prompt (what a tool prints while it runs), without tips. */
 export function livePreview(screen, count = 4) {
   const ls = lines(screen);
