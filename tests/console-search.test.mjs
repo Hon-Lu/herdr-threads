@@ -52,6 +52,7 @@ const host = {
   findEntries, revealEntry, ledger, wantedKeys, keyContext, pageOf,
   div: element, v_flex: element, h_flex: element, idOf: key => key, TS: { meta: () => 12 },
   draw: (_view, it) => it, prepareMotion() {}, presentPage: items => items,
+  historySkeleton: (t, w, loading, retry) => element().h(168),
   withFileRows: items => items.flatMap(it => it.r.file ? [it, { key: "file|" + it.key, r: { height: 32 } }] : [it]),
 };
 const Console = new Function(...Object.keys(host), source + "\nreturn AgentConsole;")(...Object.values(host));
@@ -374,7 +375,7 @@ const longRows = () => Array.from({ length: 206 }, (_, i) => ({
 test("Search retains context on both sides and never seeks again on ordinary renders", () => {
   const f = scrolling(longRows());
   const { v, results, render } = f;
-  assert.equal(results.offset().y, 680, "the live Earlier messages link occupied 30 px");
+  assert.equal(results.offset().y, 710, "opening search keeps the live transcript at the same offset");
   f.search("needle");
   const rows = render();
   const match = rows.find(it => it.key === "user|u:103");
@@ -438,8 +439,7 @@ test("Blank and missing queries scroll independently, even with a late wheel eve
   assert.equal(v.list, live);
   assert.equal(live.offset().y, 710);
   assert.equal(v.firstKey, "user|u:70");
-  assert.ok(ordinary.some(row => row.id === "older"));
-  assert.ok(ordinary.some(row => row.id === "newer"));
+  assert.ok(!ordinary.some(row => row.id === "older" || row.id === "newer"));
 });
 
 test("A long result settles once after measuring in scaled pixels; user scrolling cancels delayed adjustments", () => {
@@ -581,4 +581,292 @@ test("Find follows focus in the transcript and is never a global or terminal bin
   v.preview = null;
   v.menu = {kind:"reading"};
   assert.equal(v.bindConsoleFind(null), null);
+});
+
+test("Live reading crosses overlapping windows in both directions and pins again only at the end", () => {
+  const f = scrolling(longRows());
+  const { v, live, cx, render } = f;
+  f.keys("escape");
+  f.tick();
+  let rows = render();
+  assert.equal(v.firstKey, "user|u:70");
+  const cross = up => {
+    const first = v.firstKey;
+    const edge = up ? first : v.tail;
+    const position = () => rows.find(row => row.key === edge)[up ? "top" : "bottom"] - live.offset().y;
+    live.set(up ? 58 : live.content_size().height - live.viewport_size().height - 67);
+    const before = position();
+    v.scrolled(cx, up ? 1 : -1);
+    v.scrolled(cx, up ? 1 : -1);
+    f.tick();
+    rows = render();
+    assert.notEqual(v.firstKey, first, "crossing the threshold should shift the visible window");
+    assert.equal(v.pageRows.length, 48);
+    assert.equal(position(), before, "the shared edge must not move, including the appended file row");
+    assert.equal(v.pinned, false);
+  };
+  for (let i = 0; i < 3; i++) cross(true);
+  assert.equal(v.firstKey, "user|u:0");
+  assert.equal(v.earlier, false);
+  let windows = 0;
+  while (v.nextPage) {
+    assert.ok(++windows < 12, "each downward crossing must make progress");
+    cross(false);
+  }
+  assert.ok(windows > 3);
+  assert.equal(v.tail, "file|user|u:205");
+  v.fresh = 2;
+  live.set(live.content_size().height - live.viewport_size().height);
+  v.scrolled(cx, -1);
+  f.tick();
+  render();
+  assert.equal(v.pinned, true);
+  assert.equal(v.fresh, 0);
+  assert.equal(live.offset().y + live.viewport_size().height, live.content_size().height);
+});
+
+for (const search of [false, true]) {
+  test((search ? "Search" : "Live reading") + " ignores a wheel moving away from either edge, including a same-frame reversal", () => {
+    const f = scrolling(longRows());
+    const { v, render, cx } = f;
+    if (!search) f.keys("escape");
+    f.tick();
+    render();
+    const list = v.list, first = v.firstKey, tail = v.tail, calls = list.calls;
+    assert.ok(v.earlier && v.nextPage);
+    for (const toward of [1, -1]) {
+      const y = toward > 0 ? 58 : list.content_size().height - list.viewport_size().height - 67;
+      for (const batch of [[0], [-toward], [toward, toward, -toward]]) {
+        list.set(y);
+        for (const delta of batch) v.scrolled(cx, delta);
+        f.tick();
+        render();
+        assert.equal(v.firstKey, first, "unexpected page change for " + batch.join(", "));
+        assert.equal(v.tail, tail);
+        assert.equal(list.offset().y, y);
+        assert.equal(list.calls, calls, "reading away from an edge must not issue a compensating scroll");
+      }
+    }
+  });
+}
+
+test("Ctrl+F preserves a live middle window and its exact reading position without navigation rows", () => {
+  const f = scrolling(longRows());
+  const { v, live, results, render } = f;
+  f.keys("escape");
+  f.tick();
+  const ordinary = render();
+  assert.equal(v.pageRows.length, 48);
+  assert.ok(v.earlier && v.nextPage);
+  const position = (rows, list) => rows.find(row => row.key === "user|u:76").top - list.offset().y;
+  const y = position(ordinary, live);
+  assert.ok(!ordinary.some(row => row.id === "older" || row.id === "newer"));
+  f.keys("ctrl-f");
+  f.tick();
+  const found = render();
+  assert.equal(v.list, results);
+  assert.equal(results.offset().y, live.offset().y);
+  assert.equal(position(found, results), y);
+  assert.ok(!found.some(row => row.id === "older" || row.id === "newer"));
+  f.keys("escape");
+  f.tick();
+  assert.equal(position(render(), live), y);
+});
+
+// A live SSH log can deliver earlier records well after the wheel gesture.
+// Use the native-style handle above so hidden jumps also fail these checks.
+function delayedHistory(rows = longRows().slice(0, 90)) {
+  const f = fixture(rows);
+  const { v, cx } = f, list = scrollHandle(), reads = [];
+  const log = {
+    records: rows.slice(), start: 300,
+    older() {
+      return new Promise((resolve, reject) => reads.push({ reject, deliver(batch, start = 0) {
+        log.records.unshift(...batch);
+        log.start = start;
+        resolve(batch.length);
+      } }));
+    },
+  };
+  Object.assign(v, { list, log, machine: "loop", W: 900, H: 500, z: 1.25, fresh: 2,
+    seek: null, pageAnchor: ledger(rows)[0]?.key,
+    p: { Log: class {}, buildTimeline: records => ({ rows: records.slice() }) },
+    rebuild() { this.rows = this.log.records.slice(); this.fresh += 5; },
+    checkLinks() {},
+  });
+  const paint = (shown = false) => list.layout(v.renderLedger({}, 860, 20, shown, cx));
+  const scroll = (y, delta) => { list.set(y); v.scrolled(cx, delta); f.tick(); };
+  paint();
+  return { ...f, reads, list, log, paint, scroll };
+}
+const priorRows = () => longRows().slice(100, 180);
+
+test("live history prefetch is single flight and keeps the measured boundary below the placeholder", async () => {
+  const f = delayedHistory();
+  const { v, reads, list, paint, scroll, cx } = f;
+  assert.equal(v.historySpace, 168);
+  const edge = v.firstKey;
+  const first = paint().find(r => r.key === edge);
+  first.resize({ height: (first.bottom - first.top) * v.z }, cx);
+  scroll(620, 1);
+  assert.equal(reads.length, 0);
+  scroll(480, 1);
+  scroll(20, 1);
+  assert.equal(reads.length, 1);
+  assert.equal(v.older, true);
+  assert.equal(paint().find(r => r.key === edge).top, first.top);
+  const y = first.bottom - list.offset().y;
+  reads[0].deliver(priorRows());
+  await f.settle();
+  const next = paint();
+  assert.equal(v.older, false);
+  assert.equal(v.historySpace, 0);
+  assert.equal(next.find(r => r.key === edge).bottom - list.offset().y, y);
+  assert.equal(v.fresh, 2, "history must not count as live arrivals");
+  assert.equal(v.firstKey, "user|u:156");
+  const before = v.firstKey;
+  v.rows = [...v.rows, { kind: "user", key: "new", text: "new" }];
+  paint();
+  assert.equal(v.firstKey, before);
+});
+
+test("a delayed older range does not pull the live window back after reversal, returning to end or switching sessions", async () => {
+  for (const mode of ["reverse", "latest", "switch", "search"]) {
+    const f = delayedHistory(), { v, reads, list, paint, scroll, cx } = f;
+    const first = v.firstKey;
+    scroll(350, 1);
+    if (mode === "reverse") scroll(391, -1);
+    if (mode === "latest") { v.goLatest(cx); paint(); }
+    if (mode === "switch") v.reset(null);
+    if (mode === "search") { v.searchList = scrollHandle(); v.openSearch(cx); paint(); }
+    reads[0].deliver(priorRows());
+    await f.settle();
+    if (mode === "switch") { assert.deepEqual(v.rows, []); continue; }
+    if (mode === "search") { assert.ok(v.search); v.closeSearch(cx); }
+    const before = list.offset().y;
+    paint();
+    assert.equal(v.firstKey, mode === "latest" ? "user|u:42" : first);
+    assert.equal(list.offset().y, before);
+    assert.equal(v.pinned, mode === "latest");
+    assert.equal(v.older, false);
+    if (mode === "reverse") {
+      scroll(75, 1); paint();
+      assert.notEqual(v.firstKey, first, "prefetched rows are available on the next upward gesture");
+    }
+    assert.equal(reads.length, 1);
+  }
+});
+
+test("no progress and failed reads keep history in place and retry only on request", async () => {
+  for (const reject of [false, true]) {
+    const f = delayedHistory(), { v, reads, paint, scroll } = f;
+    scroll(0, 1);
+    if (reject) reads[0].reject(new Error("timeout"));
+    else reads[0].deliver([], 300);
+    await f.settle();
+    const first = v.firstKey;
+    const before = paint().find(r => r.key === first).top;
+    assert.equal(v.historyError, true);
+    scroll(0, 1); scroll(0, 1);
+    assert.equal(reads.length, 1);
+    v.loadOlder(f.cx);
+    assert.equal(v.historyError, false);
+    assert.equal(paint().find(r => r.key === first).top, before);
+    reads[1].deliver(priorRows());
+    await f.settle(); paint();
+    assert.notEqual(v.firstKey, first);
+    assert.equal(v.historyError, false);
+  }
+});
+
+test("a short live tail reads through metadata-only ranges without requiring a wheel", async () => {
+  const f = delayedHistory([]), { v, paint, reads } = f;
+  v.pinned = true;
+  paint(true); f.tick();
+  assert.equal(reads.length, 1);
+  reads[0].deliver([], 50); await f.settle();
+  paint(true); f.tick();
+  assert.equal(reads.length, 2);
+  reads[1].deliver(priorRows()); await f.settle();
+  paint(true); f.tick();
+  assert.equal(v.pinned, true);
+  assert.equal(v.historySpace, 0);
+  assert.equal(v.pageRows.length, 48);
+  assert.equal(reads.length, 2);
+});
+
+test("a merged first command and a final empty range do not lose a reversed reader's place", async () => {
+  const command = key => ({ kind: "command", name: "/model", key, args: "one" });
+  for (const merged of [true, false]) {
+    const f = delayedHistory([command("first"), ...longRows()]), { list, scroll, paint, reads } = f;
+    const second = rows => rows.find(r => r.key === "user|u:0");
+    scroll(220, 1); scroll(390, -1);
+    const y = second(paint()).top - list.offset().y;
+    reads[0].deliver(merged ? [...priorRows(), command("before")] : []);
+    await f.settle();
+    assert.equal(second(paint())?.top - list.offset().y, y);
+  }
+});
+
+test("Ctrl+F after sending from an older window opens at the latest logged message", () => {
+  const f = scrolling(longRows());
+  const { v, results, render, cx } = f;
+  f.keys("escape");
+  f.tick();
+  render();
+  assert.equal(v.firstKey, "user|u:70");
+  // Keep delivery pending without starting a terminal. Search omits that row.
+  v.currentTarget = () => () => true;
+  v.busy = () => {};
+  v.sendNow({ text: "follow up", images: [] }, cx, false);
+  render();
+  assert.equal(v.pinned, true);
+  assert.equal(v.pageRows.at(-1).kind, "pending");
+  f.keys("ctrl-f");
+  f.tick();
+  render();
+  assert.equal(v.list, results);
+  assert.equal(v.tail, "file|user|u:205");
+  assert.equal(results.offset().y + results.viewport_size().height, results.content_size().height);
+});
+
+test("Ctrl+F between a native wheel movement and its deferred callback keeps the new offset", () => {
+  const f = scrolling(longRows());
+  const { v, live, results, render, cx } = f;
+  f.keys("escape");
+  f.tick();
+  v.goLatest(cx);
+  render();
+  const y = live.offset().y - 120;
+  live.set(y);
+  v.scrolled(cx, 1);
+  f.keys("ctrl-f");
+  f.tick();
+  render();
+  assert.equal(v.list, results);
+  assert.equal(results.offset().y, y);
+  f.keys("escape");
+  f.tick();
+  render();
+  assert.equal(v.pinned, false);
+  assert.equal(live.offset().y, y);
+});
+
+test("Ctrl+F and Esc before a scheduled window shift is painted preserve the visible row", () => {
+  const f = scrolling(longRows());
+  const { v, live, results, render, cx } = f;
+  f.keys("escape");
+  f.tick();
+  const position = (rows, list) => rows.find(row => row.key === "user|u:70").top - list.offset().y;
+  const ordinary = render();
+  live.set(58);
+  const y = position(ordinary, live);
+  v.scrolled(cx, 1);
+  f.tick(); // The wheel callback has run, but the native list still shows the original window.
+  f.keys("ctrl-f");
+  f.tick();
+  assert.equal(position(render(), results), y);
+  f.keys("escape");
+  f.tick();
+  assert.equal(position(render(), live), y);
 });

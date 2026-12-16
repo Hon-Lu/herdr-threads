@@ -98,8 +98,16 @@ export function ledger(rows, { folded, quiet, blockedId, knownTurn } = {}) {
 // Anchor older pages by identity. New results should not shift the slice.
 export function pageOf(items, anchor, limit = PAGE) {
   const before = anchor?.before, around = anchor?.around;
-  const i = anchor == null ? -1 : items.findIndex(x => x.key === (around ?? before ?? anchor));
-  // Search windows overlap by half a page. Near either end use spare space
+  const target = around ?? before ?? anchor;
+  let i = target == null ? -1 : items.findIndex(x => x.key === target);
+  // Prepending older log records can merge the first tool group or command.
+  // The previous head is still part of that row, under a different key.
+  if (i < 0 && target?.startsWith("command|"))
+    i = items.findIndex(x => x.records?.some(r => "command|" + r.key === target));
+  if (i < 0 && target?.startsWith("ops|"))
+    i = items.findIndex(x => x.tools?.some(tool => "ops|" + tool.id === target));
+  if (i < 0 && anchor?.fallback) i = items.findIndex(x => x.key === anchor.fallback);
+  // Reading windows overlap by half a page. Near either end use spare space
   // for the opposite direction instead of stranding the match at an edge.
   const from = around == null ? i : Math.max(0, Math.min(i - Math.floor(limit / 2), items.length - limit));
   const end = i < 0 ? items.length : Math.min(items.length, before && i > 0 ? i : from + limit);

@@ -120,6 +120,8 @@ test("Files continue the rail, while terminal events end a reply and cannot ente
   const original = structuredClone(input);
   const result = presentPage([input[0], input[1], {kind:"file",key:"f"}, ...input.slice(2)]);
   assert.deepEqual(input, original);
+  assert.equal(presentPage(input, 3)[0].digits, 3);
+  assert.equal(presentPage([{ ...input[0], n: 1000 }], 3)[0].digits, 4);
   assert.ok(result[1].connectDown);
   assert.ok(result[2].connectUp);
   assert.equal(result[2].connectDown, false);
@@ -164,6 +166,7 @@ function timeline() {
         props[op] = args[0];
         if (op === "id") nodes.set(args[0], props);
         if (op === "child" && props.bg === activeMark) active.push(args[0]);
+        if (op === "highlight_range" && args[2] === activeMark) active.push(props.markdown.slice(args[0], args[1]));
       }
       return api;
     } });
@@ -414,4 +417,53 @@ test("An extremely long code match highlights its visible prefix without exceedi
   const active = paintedCode("header" + query, query);
   assert.equal(active.length, 16384);
   assert.ok(query.startsWith(active));
+});
+
+test("A single code document supports a partial multiline quote, with tabs, soft wraps and literal markup", () => {
+  const { render, view, nodes, cx, timers } = timeline();
+  const part = "\tconst name = '🌘';\n\treturn name + '" + "中文".repeat(64) + "';";
+  const code = "function demo() {\n" + part + "\n}\n~~~\n```\n~~~~~\n<img src='x'>";
+  const record = { kind:"reply", key:"demo", parts:[{md:"Example"}, {lang:"js", code}] };
+  render([record], true, 320);
+  const block = nodes.get("log-code_demo_1");
+  assert.equal(block.selectable, true);
+  assert.equal(block.scrollable, false);
+  assert.equal(block.raw_html, false);
+  assert.equal(block.markdown, "~~~~~~\n" + code + "\n~~~~~~");
+  const start = block.markdown.indexOf(part);
+  block.on_selection_change({ text:part.trim(), range:{start, end:start + part.length} }, cx);
+  assert.deepEqual(view.selection, { id:"log-code_demo_1", source:"Claude", text:part });
+  let quote, copy;
+  view.quoteSelection = () => { quote = view.selection.text; };
+  view.copy = (_, text) => { copy = text; };
+  block.on_selection_change(null, cx);
+  nodes.get("quote-log-md_demo_0").on_click({}, cx);
+  assert.equal(quote, part);
+  nodes.get("copy-code-demo_1").on_click({}, cx);
+  assert.equal(copy, code);
+  block.on_selection_change({text:"name"}, cx);
+  timers.forEach(fn => fn());
+  assert.equal(view.selection.text, "name");
+  view.scope = {};
+  block.on_selection_change({text:"old"}, cx);
+  assert.equal(view.selection.text, "name");
+});
+
+test("Search and partial selection in a shortened preview leave Copy bound to the full reply", () => {
+  const { render, view, nodes, cx, active } = timeline();
+  const code = "header\n".repeat(140) + "\t🌕\tlet needle = 1;\n" + "tail\n".repeat(100);
+  const item = { kind:"reply", key:"deep", parts:[{lang:"js",code}] };
+  const query = "needle", hits = findEntries(ledger([item]), query);
+  view.search = { query, hits, at:0, aim:{key:hits[0].key,ratio:0.5} };
+  render([item]);
+  const doc = nodes.get("log-code_deep_0");
+  assert.ok(doc.markdown.includes("\t🌕\tlet needle"));
+  assert.ok(doc.markdown.length < code.length);
+  assert.deepEqual(active, ["needle"]);
+  doc.on_selection_change({text:"let needle"}, cx);
+  assert.equal(view.selection.text, "let needle");
+  let copy;
+  view.copy = (_, text) => { copy = text; };
+  nodes.get("copy-code-deep_0").on_click({}, cx);
+  assert.equal(copy, code);
 });

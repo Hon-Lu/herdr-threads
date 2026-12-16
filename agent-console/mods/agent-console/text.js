@@ -104,7 +104,7 @@ export function codeRows(line, lang, columns) {
     let part = "";
     for (const c of run.text) {
       const n = c.codePointAt(0);
-      const width = n >= 0x1100 && (n <= 0x11ff || n >= 0x2e80) ? 2 : 1;
+      const width = c === "\t" ? 4 : n >= 0x1100 && (n <= 0x11ff || n >= 0x2e80) ? 2 : 1;
       if (used + width > columns && used) {
         if (part) rows.at(-1).push({ kind: run.kind, text: part });
         rows.push([]);
@@ -121,7 +121,7 @@ export function codeRows(line, lang, columns) {
  *  The original code remains on the reply for Copy, including tabs and hidden rows. */
 export function codePreview(code, lang, columns, most = 80) {
   const source = String(code);
-  const lines = source.slice(0, 65536).replace(/\t/g, "  ").split("\n");
+  const lines = source.slice(0, 65536).split("\n");
   const rows = [];
   let remaining = 4096;
   for (const line of lines.slice(0, most)) {

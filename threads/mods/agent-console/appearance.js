@@ -82,9 +82,9 @@ export function turnLayout(w, digits = 2) {
 // Files are inserted after pagination, so attach them to their originating
 // row here. One pair of controls belongs to the visible response, including
 // its text before/after tools. Never serialize the display markup to the draft.
-export function presentPage(items) {
+export function presentPage(items, minDigits = 2) {
   let parent, reply;
-  const digits = Math.max(2, String(items.reduce((n, it) => Math.max(n, it.n || 0), 0)).length);
+  const digits = Math.max(minDigits, String(items.reduce((n, it) => Math.max(n, it.n || 0), 0)).length);
   return items.map((it, i) => {
     const file = it.kind === "file" || it.kind === "file-page";
     const row = file && parent

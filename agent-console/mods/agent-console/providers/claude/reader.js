@@ -143,8 +143,10 @@ export class Log {
   /** The part before what is loaded; the number of records added at the front. */
   async older() {
     if (!this.start) return 0;
-    const r = await readRange(this.path, "before", 0, this.start, this.machine);
-    if (!r) return 0;
+    const { start, records } = this;
+    const r = await readRange(this.path, "before", 0, start, this.machine);
+    // A concurrent tail read can reopen a truncated log while SSH is pending.
+    if (!r || records !== this.records || this.start !== start || r.to !== start || r.from >= start) return 0;
     this.records.unshift(...r.records);
     this.prepended += r.records.length;
     this.start = r.from;

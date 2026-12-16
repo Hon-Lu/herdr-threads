@@ -200,3 +200,34 @@ for (const runtime of ["node", "python3"]) {
     assert.deepEqual(log.records, [{ id: 6, text: "重寫" }]);
   });
 }
+
+test("An older SSH page arriving after more() reopens a truncated log cannot enter the replacement history", async () => {
+  // Both files happen to start their visible tail at the same byte. Checking
+  // only the offset would let a response from the previous file slip through.
+  const start = 1300000, oldSize = 2000000, newSize = 1700000;
+  const reply = (size, from, to, id) => ({
+    code: 0, stdout: [size, from, to].join(" ") + "\n" + (id ? JSON.stringify({ id }) + "\n" : ""),
+  });
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const modes = [];
+  const remoteRange = async (machine, [path, mode]) => {
+    assert.equal(machine, "target");
+    assert.equal(path, "/remote/chat.jsonl");
+    modes.push(mode);
+    if (mode === "before") return pending;
+    if (mode === "after") return reply(newSize, newSize, newSize);
+    return modes.length === 1 ? reply(oldSize, start, oldSize, "old") : reply(newSize, start, newSize, "new");
+  };
+  const { Log } = load("providers/claude/reader.js", { parseLines, remoteRange }, "Log");
+  const log = new Log("/remote/chat.jsonl", "target");
+  await log.open();
+  const earlier = log.older();
+  assert.equal(await log.more(), true);
+  assert.deepEqual(modes, ["tail", "before", "after", "tail"]);
+  assert.deepEqual(log.records, [{ id: "new" }]);
+  release(reply(oldSize, 510000, start, "stale"));
+  assert.equal(await earlier, 0);
+  assert.deepEqual(log.records, [{ id: "new" }]);
+  assert.deepEqual([log.start, log.end, log.size, log.prepended], [start, newSize, newSize, 0]);
+});

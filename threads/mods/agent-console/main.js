@@ -11,7 +11,7 @@ import { menuItems, menuOf, fileItems, modelReceipts, modelChoices, stepAt, MODE
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState, messageStamp } from "./sent.js";
 import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
-import { draw, idOf, prepareMotion, setFont, font, fs, TS } from "./timeline.js";
+import { draw, idOf, prepareMotion, setFont, font, fs, TS, historySkeleton } from "./timeline.js";
 import { ledger, pageOf, quoted } from "./ledger.js";
 import { findEntries, revealEntry } from "./search.js";
 import { Diagrams } from "./mermaid.js";
@@ -162,6 +162,8 @@ export default class AgentConsole extends View {
     this.rebaseDelivery = false;
     this.open = new Set(); this.mw = 0; this.diagrams = diagramsOf();
     this.pageAnchor = null; this.seek = "end"; this.tail = null;
+    this.scrollTurn = null; this.scrollDirection = 0; this.dragY = null;
+    this.historyError = false; this.historySpace = 0; this.headSize = null; this.turnDigits = 2;
     this.ledgerCache = null; this.knownTurn = null; this.fileGroups = new Map();
     this.pinned = true; this.older = false; this.copied = null; this.images = []; this.seen = null;
     this.preview = null; this.withdrawn = new Set(); this.takingBack = false; this.claimed = new Set(); this.lastSent = null; this.sendSeq = 0;
@@ -195,7 +197,7 @@ export default class AgentConsole extends View {
     if (this.menu?.kind === "reading" || this.menu?.kind === "activity") this.menu = this.drawerOn = this.drawerWant = null;
     this.activity?.observe(null);
     this.screenAt = 0;
-    this.paused = true; this.ticking = 0;
+    this.paused = true; this.ticking = 0; this.scrollTurn = null; this.scrollDirection = 0;
     this.sourceIssue = "Checking the Claude Code session…";
     this.loop?.cancel(); this.loop = null;
     this.watchHandle?.cancel(); this.watchHandle = null; this.watching = null;
@@ -2308,7 +2310,7 @@ export default class AgentConsole extends View {
   // Search never borrows the draft editor or advances the live transcript
   // cursor. New messages keep arriving there while these results stay still.
   openSearch(cx) {
-    if (!this.sourceReady() || this.preview || this.older || this.loading) return;
+    if (!this.sourceReady() || this.preview || this.loading) return;
     if (this.search) {
       this.searchInput.focus();
       this.searchInput.set_selected_range({ start: 0, end: this.searchInput.value().length });
@@ -2316,7 +2318,11 @@ export default class AgentConsole extends View {
     }
     this.closeMenu(cx);
     this.closeUsage(cx);
-    const { list, open, folded, fileGroups, quiet, pageAnchor, pinned, firstKey, tail, lastIndex } = this;
+    // Ctrl+F can run after native scrolling but before the wheel callback or
+    // its next render. Snapshot the window actually on screen for Esc.
+    if (this.scrollTurn && !this.seek) this.updatePin(cx);
+    const { list, open, folded, fileGroups, quiet, pinned, firstKey, tail, lastIndex } = this;
+    const pageAnchor = pinned ? null : this.pageAnchor?.around ? firstKey : this.pageAnchor;
     const previous = { list, open, folded, fileGroups, quiet, pageAnchor, pinned, firstKey, tail, lastIndex,
       pageRows: this.pageRows, turnAnchor: this.turnAnchor, nextPage: this.nextPage, earlier: this.earlier };
     this.searchInput.set_value("");
@@ -2332,12 +2338,13 @@ export default class AgentConsole extends View {
     // Use the private handle even before typing and when nothing matches.
     // Scrolling a blank search must not move the live conversation.
     this.list = this.searchList;
+    this.scrollTurn = null; this.scrollDirection = 0;
     this.pinned = false;
-    this.pageAnchor = pageAnchor ?? firstKey;
+    this.pageAnchor = pinned ? null : pageAnchor ?? firstKey;
     s.height = list.viewport_size?.().height;
     s.heights = new Map();
     this.seek = pinned ? "end" : firstKey ? {
-      key: firstKey, y: (this.W <= 670 ? 13 : 17) + (this.earlier ? 30 : 0) - list.offset().y,
+      key: firstKey, y: (this.W <= 670 ? 13 : 17) + this.historySpace - list.offset().y,
     } : "start";
     cx.timer.after(0, () => { if (this.search === s) this.searchInput.focus(); });
     cx.notify();
@@ -2348,6 +2355,7 @@ export default class AgentConsole extends View {
     if (!s) return;
     this.search = null;
     Object.assign(this, s.previous);
+    this.scrollTurn = null; this.scrollDirection = 0;
     this.hoverRail = this.selection = this.seek = null;
     if (this.fresh && this.firstKey) {
       if (this.pinned || !this.pageAnchor) this.pageAnchor = this.firstKey;
@@ -2408,7 +2416,7 @@ export default class AgentConsole extends View {
       s.items = null;
       if (!log.start || s.error) s.history = null;
       this.updateSearch(cx, true);
-      if (browsing && !s.query && !s.error && this.pageAnchor === anchor) this.shiftSearch(s, cx, true, true);
+      if (browsing && !s.query && !s.error && this.pageAnchor === anchor && this.scrollDirection > 0) this.shiftWindow(cx, true, true);
       // Once the full history is known, keep its turn numbers on the live
       // tail too, without retaining earlier messages after search closes.
       if (!log.start && !s.error) {
@@ -2500,6 +2508,7 @@ export default class AgentConsole extends View {
   }
 
   goLatest(cx) {
+    this.scrollTurn = null; this.scrollDirection = 0;
     this.pageAnchor = null; this.pinned = true; this.fresh = 0;
     this.selection = null; this.seek = "end"; cx.notify();
   }
@@ -2511,74 +2520,89 @@ export default class AgentConsole extends View {
   }
 
   loadOlder(cx) {
-    if (this.search || this.older || !this.log?.start) return;
-    const log = this.log, first = this.firstKey;
+    if (this.search || this.older || !this.log?.start || this.paused) return;
+    const log = this.log, first = this.firstKey, before = log.start, records = log.records;
     this.older = true;
+    this.historyError = false;
+    cx.notify();
     cx.spawn(async cx => {
       try {
-        const n = await log.older();
-        if (log !== this.log || !n) return;
+        await log.older();
+        if (log !== this.log || records !== log.records) return;
+        // An empty range can be valid (only metadata or filtered lines).
+        // The byte cursor, not the number of parsed records, proves progress.
+        if (log.start >= before) { this.historyError = true; return; }
         const fresh = this.fresh;
         if (this.activity && this.p.backgroundTasks) this.activity.read(this.p.backgroundTasks(log.records), true);
         this.rebuild(cx);
         this.fresh = fresh;
-        if (this.firstKey === first) this.showPage({ before: first }, cx);
-      } catch (e) {
-        if (log === this.log) this.note = "Could not load older messages. " + e.message;
+        // Reading ahead is not a navigation request. In particular a late
+        // SSH reply must not pull someone back after they reversed direction.
+        if (this.firstKey === first && this.scrollDirection > 0 && !this.pinned &&
+            !this.paused && !this.search && !this.seek) this.shiftWindow(cx, true, true);
+      } catch {
+        if (log === this.log && records === log.records) this.historyError = true;
       } finally {
         if (log === this.log) { this.older = false; cx.notify(); }
       }
     });
   }
 
-  // Slide by half a window, keeping the common edge at the same screen Y.
-  // The actual rendered tail may be a file row appended to a message.
-  shiftSearch(s, cx, earlier, loaded = false) {
-    const list = this.searchList, height = list.viewport_size().height;
+  // Slide by half a window. Keep the shared edge at the same screen Y,
+  // including file rows, the unread-history placeholder and the two insets.
+  shiftWindow(cx, earlier, loaded = false) {
+    const list = this.list, s = this.search, height = list.viewport_size().height;
     const y = list.offset().y, below = list.content_size().height - y - height;
-    const edge = Math.min(240, height / 2);
+    const head = s ? 0 : this.historySpace;
+    const edge = head && earlier ? head + 400 : Math.min(260, height / 2);
     const key = earlier ? this.firstKey : this.pageRows.at(-1)?.key;
     if (!key || !height || (earlier ? y : below) > edge) return;
-    if (earlier && !this.earlier && s.history && !loaded) {
-      if (!s.loading && !s.error) {
+    if (earlier && !this.earlier && !loaded) {
+      if (s?.history && !s.loading && !s.error) {
         s.loading = true;
         cx.spawn(cx => this.searchHistory(s, cx, true));
-      }
+      } else if (!s && !this.historyError) this.loadOlder(cx);
       return;
     }
+    if (!earlier && !this.nextPage) return;
     const gap = this.W <= 670 ? 13 : 17;
-    this.pageAnchor = { around: key };
-    this.seek = earlier ? { key, y: gap - y }
-      : { key: this.tail, fallback: key, after: true, y: height + below - (gap - 5) };
+    // A clipped head can gain top padding or lose a repeated speaker label.
+    // Its bottom is the stable edge when we know the old measured height.
+    const measured = earlier && !s && this.headSize?.key === key ? this.headSize.height : 0;
+    const fallback = earlier ? this.pageRows[1]?.key : key;
+    this.pageAnchor = { around: key, fallback };
+    this.seek = earlier ? { key, fallback, after: !!measured, y: gap + head + measured - y, height }
+      : { key: this.tail, fallback, after: true, y: height + below - (gap - 5), height };
+    this.pinned = false;
+    cx.notify();
+  }
+
+  updatePin(cx) {
+    const list = this.list;
+    const bottom = !this.nextPage && list.offset().y + list.viewport_size().height >= list.content_size().height - 3;
+    if (bottom === this.pinned) return;
+    this.pinned = bottom; this.pageAnchor = bottom ? null : this.firstKey;
+    if (bottom) this.fresh = 0;
     cx.notify();
   }
 
   scrolled(cx, delta = 0) {
-    const s = this.search;
+    const s = this.search, list = this.list, scope = this.scope, anchor = this.pageAnchor;
     if (s) {
       if (this.seek?.corrected && this.seek === s.aim) this.seek = null;
       s.aim = null;
-      const anchor = this.pageAnchor;
-      cx.timer.after(0, cx => {
-        if (this.search !== s || this.pageAnchor !== anchor || this.seek) return;
-        const list = this.searchList;
-        const above = list.offset().y;
-        const below = list.content_size().height - list.viewport_size().height - above;
-        const up = above === below ? delta > 0 : above < below;
-        if (up ? this.earlier || s.history : this.nextPage) this.shiftSearch(s, cx, up);
-      });
-      return;
     }
-    const scope = this.scope;
+    // Several wheel events can arrive before native layout catches up.
+    // Only the latest intent may move the window, even at a shared edge.
+    const turn = this.scrollTurn = {};
+    this.scrollDirection = Math.sign(delta);
     cx.timer.after(0, cx => {
-      if (this.search || this.scope !== scope || this.seek) return;
-      const list = this.list;
-      const bottom = !this.nextPage && list.offset().y + list.viewport_size().height >= list.content_size().height - 3;
-      if (bottom !== this.pinned) {
-        this.pinned = bottom; this.pageAnchor = bottom ? null : this.firstKey;
-        if (bottom) this.fresh = 0;
-        cx.notify();
-      }
+      if (turn !== this.scrollTurn) return;
+      this.scrollTurn = null;
+      if (this.search !== s || this.scope !== scope || this.list !== list ||
+          this.pageAnchor !== anchor || this.seek || this.paused) return;
+      if (!s) this.updatePin(cx);
+      if (delta) this.shiftWindow(cx, delta > 0);
     });
   }
 
@@ -2591,36 +2615,68 @@ export default class AgentConsole extends View {
       const options = { blockedId, quiet: this.quiet, folded: this.folded, knownTurn: this.knownTurn };
       const searchable = !this.quiet && !this.folded.size && this.search?.items;
       this.ledgerCache = { ...options, rows: source, items: searchable || ledger(source, options) };
+      // Reserve a third digit before reading earlier turns. Keep the gutter stable
+      // when switching pages or searching back across turn 100.
+      const last = this.ledgerCache.items.findLast(it => it.n);
+      this.turnDigits = Math.max(this.turnDigits || 2, this.log?.start ? 3 : 2, String(last?.n || 0).length);
     }
     const pending = this.search ? [] : this.pending_sends;
     const steps = pending.length ? this.ledgerCache.items.slice() : this.ledgerCache.items;
     for (const r of pending) steps.push({ kind: "pending", key: "pending|" + r.at, r });
     const page = pageOf(steps, this.pinned && !this.search ? null : this.pageAnchor);
+    const previousHead = this.firstKey;
     this.pageRows = page.rows;
     this.firstKey = page.rows[0]?.key;
+    const retained = this.pageAnchor === previousHead;
+    if (!search && !this.pinned && (this.pageAnchor?.around || retained)) this.pageAnchor = this.firstKey;
     this.turnAnchor = page.rows.find(x => x.kind !== "ops")?.key;
     this.nextPage = page.next;
-    const rows = presentPage(withFileRows(page.rows, this.fileIndex, page.rows.length, this.localFiles, this.fileGroups));
+    const rows = presentPage(withFileRows(page.rows, this.fileIndex, page.rows.length, this.localFiles, this.fileGroups), this.turnDigits);
     prepareMotion(this, rows, onScreen, cx);
     if (onScreen) this.checkLinks(rows, cx);
-    const nav = (id, title, click) => h_flex().id(id).w_full().flex_none().h(30).justify_center()
-      .text_color(t.muted).text_size(TS.meta()).cursor_pointer().hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => click(cx)).child(title);
     // GPUI excludes the scroller's own margin from its scroll range. Keep
     // both insets inside the tracked children so the last line stays visible.
     const gap = this.W <= 670 ? 13 : 17;
     const elements = [div().h(gap).flex_none()];
-    this.earlier = !!(page.previous || (!search && this.log?.start));
-    if (!search && this.earlier) elements.push(nav("older", this.older ? "Loading…" : "↑ Earlier messages",
-      cx => page.previous ? this.showPage(page.previous, cx) : this.loadOlder(cx)));
+    this.earlier = !!page.previous;
+    if (!search) {
+      // Keep the reserved space if a prefetch finished after a direction
+      // change. Removing it before the next window shift moves every row.
+      const waiting = !page.previous && this.log?.start > 0;
+      const reserved = this.historySpace;
+      const buffered = page.previous && reserved && retained && !this.pinned;
+      this.historySpace = waiting || buffered ? 168 : 0;
+      if (reserved && !this.historySpace && retained && !this.seek && !this.pinned && this.firstKey) {
+        // The final range may consist entirely of metadata. Remove the
+        // placeholder without moving the text underneath the reader.
+        this.seek = { key: this.firstKey, y: gap + reserved - this.list.offset().y, height: this.list.viewport_size().height };
+      }
+      if (this.historySpace) {
+        const log = this.log;
+        const retry = waiting && this.historyError ? cx => {
+          if (log !== this.log) return;
+          this.scrollDirection = 1;
+          this.loadOlder(cx);
+        } : null;
+        elements.push(historySkeleton(t, w, this.older, retry, this.turnDigits));
+        // A tail of metadata or one short message may not have a scrollbar.
+        if (onScreen && waiting && !this.historyError && !this.older && this.pinned) {
+          cx.timer.after(0, cx => {
+            if (log !== this.log || this.search || !this.pinned || this.historyError || !this.historySpace) return;
+            const height = this.list.viewport_size().height;
+            if (height && this.list.content_size().height <= height + this.historySpace) this.loadOlder(cx);
+          });
+        }
+      }
+    }
     const firstRow = elements.length;
     // A panel resize reflows the rows before the highlighted text. Keep
     // the result visible only until the reader scrolls away from it.
     const last = search?.aim;
     if (!this.seek && last?.ratio != null && (last.width !== w || last.paneHeight !== this.H))
       this.seek = { key: last.key, ratio: last.ratio };
-    const aim = search && this.seek?.key ? this.seek : null;
-    if (aim) {
+    const aim = this.seek?.key ? this.seek : null;
+    if (search && aim) {
       aim.width = w;
       aim.paneHeight = this.H;
       search.aim = aim;
@@ -2644,11 +2700,11 @@ export default class AgentConsole extends View {
         .child(draw(this, it, t, w))
         .on_size_change((_size, cx) => {
           if (search) return measured(_size, it.key, cx);
+          if (!this.search && it.key === this.firstKey) this.headSize = { key: it.key, height: _size.height / (this.z || 1) };
           // Markdown and pictures can gain height after their first layout.
           if (this.pinned && !this.search && this.lastIndex != null) this.list.scroll_to_item(this.lastIndex);
         }));
     }
-    if (!search && page.next) elements.push(nav("newer", "More recent messages ↓", cx => this.showPage(page.next, cx)));
     elements.push(div().h(gap - 5).flex_none()); // The composer adds 5 px above its border.
     if (aim) {
       let i = rows.findIndex(it => it.key === aim.key);
@@ -2656,12 +2712,12 @@ export default class AgentConsole extends View {
       if (i >= 0) {
         // scroll_to_item only reveals a direct child. A transparent viewport-
         // sized marker with zero net height gives it an exact interval to show.
-        const height = aim.height = search.height || Math.max(1, this.H - 70);
-        const row = search.heights.get(aim.key) ?? 0;
+        const height = aim.height = search?.height || aim.height || Math.max(1, this.H - 70);
+        const row = search?.heights.get(aim.key) ?? 0;
         const head = aim.head ?? 0, tail = aim.tail ?? 0;
         const within = head + Math.max(0, row - head - tail) * (aim.ratio ?? 0);
         const y = aim.y ?? height * 0.35 - (row > height / 2 ? within : 0);
-        const at = firstRow + i + (aim.after ? 1 : 0);
+        const at = firstRow + i + (aim.after && (rows[i].key === aim.key || aim.key === this.tail) ? 1 : 0);
         elements.splice(at, 0, div().w(1).h(height).flex_none().mt(-y).mb(y - height));
         this.list.scroll_to_item(at);
       }
@@ -2681,9 +2737,16 @@ export default class AgentConsole extends View {
         if (search) return measured(_size, null, cx);
         if (this.pinned && !this.search) this.list.scroll_to_item(this.lastIndex);
       })
-      .on_mouse_down("left", () => this.consoleFocus.focus())
-      .on_scroll_wheel((e, cx) => this.scrolled(cx, e?.delta?.y))
-      .on_mouse_up("left", (_e, cx) => this.scrolled(cx))
+      .on_mouse_down("left", () => {
+        this.consoleFocus.focus();
+        this.dragY = this.list.offset().y;
+      })
+      .on_scroll_wheel((e, cx) => { if (e?.delta?.y) this.scrolled(cx, e.delta.y); })
+      .on_mouse_up("left", (_e, cx) => {
+        const y = this.list.offset().y;
+        this.scrolled(cx, (this.dragY ?? y) - y);
+        this.dragY = null;
+      })
       .children(elements);
   }
 
@@ -2736,7 +2799,7 @@ export default class AgentConsole extends View {
     const W = this.W, H = this.H;
     const { inset, w } = readingColumn(W);
     this.mw = w;
-    const hasRows = this.rows.length || this.pending_sends.length;
+    const hasRows = this.rows.length || this.pending_sends.length || this.log?.start > 0;
     const z = zoom();
     const root = v_flex().size_full().bg(t.canvas).rounded(8).overflow_hidden().relative().font_weight(font().weight)
       .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })

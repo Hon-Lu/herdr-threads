@@ -553,10 +553,17 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
 - **Images.** Fit each thumbnail to its original aspect ratio. Group adjacent images
   in reading order with a 6 px gap. Wrap to the available width and reserve only the
   height of the tallest thumbnail on each line. Text between images starts a new line.
-- **Selection.** Page by row identity so arriving results leave the older page in place.
+- **History.** Follow the scroll direction in the conversation and in search. Overlap
+  adjacent windows and preserve the position of the shared row. Reserve 168 px above
+  the oldest loaded messages for a loading placeholder and an inline Retry action.
+  Read one earlier range at a time. Keep the reader in place if they reverse direction
+  or return to the end while waiting for an SSH read.
   When away from the end, float **Scroll to end** and the new entry count at the bottom
   center of the transcript. Give new rows and opened panels a short entrance. Keep existing
-  rows still on history loads and session changes. Use a reply arrow to quote a selection
+  rows still on history loads and session changes.
+- **Selection.** Render each code preview as one selectable document. Preserve source
+  indentation and soft wraps. Keep Copy bound to the full block, including hidden lines.
+  Use a reply arrow to quote a selection
   or the response. Keep the quote separate from the draft. Show the source and a removable
   preview. Prefix quoted lines with `>` on submission.
 - **Search.** Ctrl+F and the magnifying glass in the footer open a local snapshot of the

@@ -129,6 +129,10 @@ choose **Quote selection**. The reply arrow next to Claude quotes the selected p
 or the whole reply. Expand the quote above the draft to check the source or remove it
 with **×**. The quote is included only when you send the message.
 
+Drag across a code block to select part of a line or several lines. You can copy the
+selection or quote it in your draft. **Copy** in the block header always copies the
+entire source, including lines beyond a shortened preview.
+
 The eye in the footer hides or shows tool details. Open the **gear** beside it to
 choose installed fonts for Latin text, Chinese or mixed text, and code blocks. Adjust
 text size, weight and line spacing with a live preview. Drafts and slash commands use
@@ -145,8 +149,11 @@ The main conversation can be **Ready** while these tasks run. If the terminal on
 a total, the card shows that total. **Status unknown** means the latest count could not
 be verified. The same controls work in a Herdr SSH space.
 
-When you scroll up, **Scroll to end** appears above the prompt. It counts new entries
-while you read and returns to the newest message when clicked.
+Scroll up to load older messages automatically. During a slow read, a placeholder
+appears above the conversation. Scroll back down at any time to read newer messages.
+If a read fails, click **Retry** to continue from the same place.
+**Scroll to end** appears above the prompt while you read older messages. It counts
+new entries and returns to the newest message when clicked.
 
 Press `Ctrl+F` while reading the transcript or writing a prompt to search a local
 snapshot of this conversation. You can also click the magnifying glass in the footer. A highlighted search bar replaces the prompt at the bottom.

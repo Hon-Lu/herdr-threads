@@ -121,12 +121,17 @@ const action = (id, label, t, click) => h_flex().id(idOf(id)).h(24).px(5).gap(5)
   .text_color(t.muted).text_size(TS.meta()).cursor_pointer().tooltip(label).hover(s => s.bg(t.hover).text_color(t.foreground))
   .on_click((_e, cx) => click(cx));
 
-function select(view, el, id, source) {
+function select(view, el, id, source, code) {
   const scope = view.scope;
   return el.on_selection_change((sel, cx) => {
     if (scope !== view.scope) return;
     if (sel?.text) {
-      view.selection = { id, source, text: sel.text };
+      let text = sel.text;
+      if (code && sel.range) {
+        const raw = code.text.slice(Math.max(0, sel.range.start - code.prefix), Math.max(0, sel.range.end - code.prefix));
+        if (raw.trim() === text.trim()) text = raw;
+      }
+      view.selection = { id, source, text };
       cx.notify();
     } else if (view.selection?.id === id) {
       // The click on Quote can itself clear the native selection before mouse-up.
@@ -454,6 +459,23 @@ function eventRow(view, it, t, w, id, geometry) {
       })))));
 }
 
+// Reserve one prompt and a reply while the previous byte range is read.
+// The retry state occupies exactly the same space, including in a split pane.
+export function historySkeleton(t, w, loading, retry, digits = 2) {
+  const { left, pad, rail } = turnLayout(w, digits);
+  const width = Math.max(24, w - left - 2 * pad);
+  const bar = fraction => div().h(9).w(Math.round(width * fraction)).rounded(4).bg(t.muted).opacity(0.16);
+  const status = h_flex().items_center().gap(7).text_size(TS.meta()).text_color(t.muted).h(28)
+    .when(loading, row => row.child(icon("spinner", 13, t.muted).spin(900)).child("Loading earlier messages…"))
+    .when(!!retry, row => row.id("history-retry").rounded(5).px(7).cursor_pointer().hover(b => b.bg(t.hover))
+      .on_click((_e, cx) => retry(cx)).child(icon("refresh-cw", 13, t.accent)).child("Couldn't load history · Retry"));
+  return v_flex().id("history-placeholder").relative().w(w).h(168).flex_none().pl(left).gap(10)
+    .child(div().absolute().top(17).bottom(54).left(rail).w(1).bg(t.rule))
+    .child(h_flex().h(37).w_full().pl(pad).items_center().bg(t.question).rounded(5).child(bar(0.48)))
+    .child(v_flex().pl(pad).pt(3).gap(9).child(bar(0.87)).child(bar(0.72)).child(bar(0.36)))
+    .child(h_flex().w_full().justify_center().child(status));
+}
+
 export function draw(view, it, t, w) {
   const { r, kind } = it, id = "log-" + idOf(it.key);
   const g = turnLayout(w, it.digits);
@@ -562,19 +584,19 @@ function content(view, it, t, w, id, source) {
   if (kind === "md") return prose(view, it, t, id, source);
   if (kind === "code") {
     const block = v_flex().w_full().py(5);
-    if (!isMermaid(it.p) || !view.diagrams) return block.child(codeBlock(view, it, t, w));
+    if (!isMermaid(it.p) || !view.diagrams) return block.child(codeBlock(view, it, t, w, source));
     const key = "mmd:" + r.key + ":" + it.i;
     const d = { ...it, src: view.open.has(key), state: view.diagrams.peek(it.p.code, diagramColors())?.state ?? "wait" };
     return block.child(diagramHead(view, d, t).id(id + "-diagram").cursor_pointer().on_click((_e, cx) => { toggle(view.open, key); cx.notify(); }))
-      .child(d.src ? codeBlock(view, { ...it, under: true }, t, w) : diagramBody(view, d, t, w));
+      .child(d.src ? codeBlock(view, { ...it, under: true }, t, w, source) : diagramBody(view, d, t, w, source));
   }
   if (kind === "working") return h_flex().gap(6).text_color(t.muted).text_size(TS.meta()).child(spinner(t)).child("Working…");
   return div().w_full().py(5).text_size(TS.meta()).text_color(t.dim).child(label(view, it, id, r.text ?? "", "body"));
 }
 
-/** A fenced code block: its language and Copy, then the lines coloured (colorLine). `it.under`:
+/** A fenced code block: its language and Copy, then selectable source. `it.under`:
  *  a diagram's source, under its header (diagramHead). */
-function codeBlock(view, it, t, w) {
+function codeBlock(view, it, t, w, source) {
   const p = it.p;
   const id = `${it.r.key}:${it.i}`;
   const card = it.under ? v_flex().w_full().rounded_b(R.md).border_l_1().border_r_1().border_b_1() : v_flex().w_full().rounded(R.md).border_1();
@@ -583,7 +605,7 @@ function codeBlock(view, it, t, w) {
       .child(div().flex_1().child(it.under ? "Source" : p.lang || "code"))
       .child(action("copy-code-" + id, "Copy code", t, cx => view.copy(id, p.code, cx))
         .child(icon(view.copied === id ? "check" : "copy", 12)).child(view.copied === id ? "Copied" : "Copy")))
-    .child(codeLines(p.code, it.under ? null : p.lang, t, w, view.search, it.key));
+    .child(codeLines(view, it, source, p.code, t, w, view.search));
 }
 
 const previewLength = rows => rows.reduce((n, row, i) =>
@@ -591,7 +613,7 @@ const previewLength = rows => rows.reduce((n, row, i) =>
 
 // A match may span syntax tokens or soft wraps. Split just those runs,
 // keeping the language colours and the original code used by Copy.
-function markCode(rows, text, query, active) {
+function markCode(el, prefix, text, query, active) {
   // An excerpt can start inside an earlier occurrence of a repeating term,
   // or end in the middle of a very long one. Anchor to the full-source hit.
   const ranges = matchRanges(active < 0 ? text : text.slice(0, active), query);
@@ -600,72 +622,64 @@ function markCode(rows, text, query, active) {
     ranges.push({ start: active, end });
     for (const r of matchRanges(text.slice(end), query)) ranges.push({ start: end + r.start, end: end + r.end });
   }
-  if (!ranges.length) return;
-  let pos = 0, i = 0, index;
-  for (const [j, row] of rows.entries()) {
-    if (j && !row.indent) pos++;
-    const pieces = [];
-    for (const run of row.runs) {
-      const start = pos, end = start + run.text.length;
-      while (pos < end) {
-        while (ranges[i]?.end <= pos) i++;
-        const match = ranges[i], inside = match && match.start <= pos;
-        const stop = Math.min(end, inside ? match.end : match?.start ?? end);
-        if (pos === active) index = j;
-        const bg = inside ? (match.start === active ? activeMark : otherMark) : null;
-        const last = pieces.at(-1), part = run.text.slice(pos - start, stop - start);
-        if (last && last.bg === bg && last.kind === run.kind) last.text += part;
-        else pieces.push({ text: part, kind: run.kind, bg });
-        pos = stop;
-      }
-    }
-    row.runs = pieces;
-  }
-  return index;
+  for (const r of ranges) el.highlight_range(prefix + r.start, prefix + r.end, r.start === active ? activeMark : otherMark);
 }
 
-/** Keep continuation rows inside the card. Leave some room for wider mono fonts;
- *  the inner runs may also wrap natively, including a single long unbroken identifier. */
-function codeLines(code, lang, t, w, search, key) {
+// One native selection spans all lines, including soft wraps. Keep offsets in
+// the original UTF-16 source so tabs and astral characters survive quoting.
+function codeLines(view, it, source, code, t, w, search) {
+  const key = it.key, id = "log-" + idOf(key);
   const size = scaled(LOOK.reading.codeSize, reading.size / 14);
   const cols = Math.max(8, Math.floor((w - 52) / (size * 0.64)));
-  let { rows, clipped } = codePreview(code, lang, cols, CODE_LINES);
+  let { rows, clipped } = codePreview(code, null, cols, CODE_LINES);
+  let start = 0, active = -1;
   if (search?.query || search?.preview?.key === key) {
     const current = search.hits[search.at], hit = current ?? search.preview;
-    const active = hit?.key === key ? hit.offset : -1;
-    const query = search.query.replace(/\t/g, "  ");
+    const at = hit?.key === key ? hit.offset : -1;
+    const query = search.query;
     // Preserve the preview limits even when the match is deep in a minified file.
-    const expanded = code.replace(/\t/g, "  ");
-    const at = active < 0 ? -1 : code.slice(0, active).replace(/\t/g, "  ").length;
-    let start = 0;
     if (clipped && at >= 0 && at + Math.max(1, query.length) > previewLength(rows)) {
       // Keep the lines leading up to the match when space permits. Limit
       // the look-back for minified files so the target still fits on screen.
       const lower = Math.max(0, at - Math.min(4096, cols * 20));
-      let cursor = expanded.lastIndexOf("\n", at - 1) + 1;
+      let cursor = code.lastIndexOf("\n", at - 1) + 1;
       for (let i = 0; i < 20 && cursor > 0; i++) {
-        const prev = expanded.lastIndexOf("\n", cursor - 2) + 1;
+        const prev = code.lastIndexOf("\n", cursor - 2) + 1;
         if (prev < lower || prev >= cursor) break;
         cursor = prev;
       }
       start = cursor < lower ? Math.max(0, at - cols * 2) : cursor;
-      if (/[\uDC00-\uDFFF]/.test(expanded[start])) start--;
-      rows = codePreview(expanded.slice(start), lang, cols, CODE_LINES).rows;
+      if (/[\uDC00-\uDFFF]/.test(code[start])) start--;
+      rows = codePreview(code.slice(start), null, cols, CODE_LINES).rows;
       // Give up leading context before truncating the match itself.
       if (at > start && at + query.length > start + previewLength(rows)) {
         start = at;
-        rows = codePreview(expanded.slice(start), lang, cols, CODE_LINES).rows;
+        rows = codePreview(code.slice(start), null, cols, CODE_LINES).rows;
       }
     }
-    const index = markCode(rows, expanded.slice(start, start + previewLength(rows)), query, current?.key === key ? at - start : -1);
-    if (index != null && search.aim?.key === key && search.aim.ratio != null)
-      search.aim.ratio = (index + 0.5) / rows.length;
+    if (current?.key === key) active = at - start;
+    if (active >= 0 && search.aim?.key === key && search.aim.ratio != null) {
+      let end = 0;
+      for (const [i, row] of rows.entries()) {
+        if (i && !row.indent) end++;
+        for (const run of row.runs) end += run.text.length;
+        if (end > active) { search.aim.ratio = (i + 0.5) / rows.length; break; }
+      }
+    }
   }
-  return v_flex().w_full().min_w(0).px(14).py(12).font_family(reading.code).font_weight(reading.weight).text_size(size).line_height(`${size * reading.leading}px`).text_color(CODE_FG)
-    .children(rows.map(({ runs, indent }) =>
-      h_flex().w_full().min_w(0).items_start().flex_wrap().pl(indent ? 16 : 0)
-        .children(runs.length ? runs.map((r) => div().min_w(0).text_color(r.kind ? C.syntax[r.kind] : CODE_FG).when(!!r.bg, d => d.bg(r.bg)).child(r.text)) : [div().child(" ")])))
-    .when(clipped, (v) => v.child(div().pt(4).text_size(TS.meta()).text_color(t.dim).child("… Preview shortened · Copy includes all code")));
+  const text = clipped ? code.slice(start, start + previewLength(rows)) : code;
+  // Use a fence longer than any possible closing fence in the excerpt.
+  // Never interpret the agent's markup, links or embedded images.
+  let length = 3;
+  for (const m of text.matchAll(/~{3,}/g)) length = Math.max(length, m[0].length + 1);
+  const fence = "~".repeat(length), prefix = length + 1;
+  const el = TextView.markdown(id, fence + "\n" + text + "\n" + fence)
+    .raw_html(false).selectable(true).scrollable(false).w_full().min_w(0)
+    .font_family(reading.code).font_weight(reading.weight).text_size(size).line_height(`${size * reading.leading}px`).text_color(CODE_FG);
+  if (search?.query) markCode(el, prefix, text, search.query, active);
+  return v_flex().w_full().min_w(0)
+    .child(select(view, el, id, source, { text, prefix }))
+    .when(clipped, v => v.child(div().px(12).py(6).text_size(TS.meta()).text_color(t.dim).child("… Preview shortened · Copy includes all code")));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -688,7 +702,7 @@ function diagramHead(view, it, t) {
 
 /** A diagram: the picture (a click shows it large), else while it's drawn or when it can't be,
  *  its text (beautiful-mermaid's ASCII drawing, or the source). */
-function diagramBody(view, it, t, w) {
+function diagramBody(view, it, t, w, source) {
   const e = view.diagrams.want(it.p.code, diagramColors());
   const card = v_flex().w_full().rounded_b(R.md).border_l_1().border_r_1().border_b_1().border_color(t.border).bg(C.code).overflow_hidden();
   if (e?.state === "ok" && it.state === "ok") {
@@ -701,7 +715,7 @@ function diagramBody(view, it, t, w) {
   const text = e?.state === "text" && e.ascii ? e.ascii : it.p.code;
   return card
     .when(e?.state === "text", (v) => v.child(div().px(14).pt(10).text_size(TS.meta()).text_color(t.dim).child(`Not drawn: ${e.error}`)))
-    .child(codeLines(text, null, t, w));
+    .child(codeLines(view, it, source, text, t, w));
 }
 
 export { clock, baseName };
