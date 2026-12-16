@@ -530,7 +530,7 @@ check("fallback catalog", fallbackCatalog([{ name: "tidy", description: "Tidy up
   check("window from the screen's share", [contextWindow({ used: 197000, screenPct: 20 }), contextWindow({ used: 40000, screenPct: 20 })], [1000000, 200000]);
   check("window by default", contextWindow({ used: 50000 }), 200000);
   check("window by model", [contextWindow({ model: "claude-haiku-5-5", used: 5000 }), contextWindow({ model: "claude-sonnet-4-5-20250929", used: 5000 })], [1000000, 200000]);
-  check("context numbers", contextInfo(197000, 1000000), { used: 197000, window: 1000000, pct: 20, compactAt: 967000, left: 770000 });
+  check("context numbers", contextInfo(197000, 1000000), { used: 197000, window: 1000000, pct: 20, compactAt: 367000, left: 170000 });
   check("context past auto-compact", contextInfo(180000, 200000), { used: 180000, window: 200000, pct: 90, compactAt: 167000, left: 0 });
   const now = Date.UTC(2026, 11, 11, 15, 28, 0);
   check("countdown", [countdown(now + (4 * 60 + 2) * 60000, now), countdown(now + 3 * 3600000, now), countdown(now + 18 * 60000 - 5000, now),

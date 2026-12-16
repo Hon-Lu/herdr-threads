@@ -31,7 +31,8 @@ export function contextWindow({ saved = null, model = null, used = null, screenP
 /** The context in numbers: { used, window, pct, compactAt, left } (left: tokens until auto-compact). */
 export function contextInfo(used, window) {
   if (!Number.isFinite(used) || !Number.isFinite(window) || window <= 0) return null;
-  const compactAt = Math.max(0, window - COMPACT_RESERVE);
+  // Claude Code compacts a 1M model as if its window were 400K (seen at 369K-373K).
+  const compactAt = Math.max(0, Math.min(window, 400000) - COMPACT_RESERVE);
   return { used, window, pct: Math.min(100, Math.round(used / window * 100)), compactAt, left: Math.max(0, compactAt - used) };
 }
 
