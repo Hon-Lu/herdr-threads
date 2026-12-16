@@ -17,13 +17,17 @@ const usageOf = load("composer.js", "usageOf", { LOOK, level });
 const model = "us.anthropic.claude-opus-5-5";
 
 test("the card reads local, project and custom user settings without retaining other projects", async () => {
-  let probes = 0;
+  let probes = 0, versions = 0;
+  const exec = async (cmd, args) => {
+    assert.equal(cmd, "node");
+    if (args.includes("--version")) { versions++; return { code: 0, stdout: "v22.13.0" }; }
+    assert.ok(args.includes("--config-dir"));
+    probes++;
+    return { code: 0, stdout: "D:\\profile" };
+  };
+  const nodeBin = load("nodebin.js", "nodeBin", { exec });
   const settingsPath = load("providers/claude/relay.js", "settingsPath", {
-    appHome: () => "/fake",
-    exec: async (_cmd, args) => {
-      if (args.includes("--config-dir")) { probes++; return { code: 0, stdout: "D:\\profile" }; }
-      return { code: 0 };
-    },
+    appHome: () => "/fake", nodeBin, exec,
   });
   const files = {
     "D:/profile/settings.json": '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":1000000}}}',
@@ -37,6 +41,7 @@ test("the card reads local, project and custom user settings without retaining o
   files["C:/one/.claude/settings.local.json"] = "{";
   assert.equal(await compactWindow(model, "C:/one"), 300000);
   assert.equal(await compactWindow(model, "C:/two"), 1000000);
+  assert.equal(versions, 1);
   assert.equal(probes, 1);
 });
 
