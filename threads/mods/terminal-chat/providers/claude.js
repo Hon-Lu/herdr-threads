@@ -10,10 +10,23 @@ import { parseDialog, dialogOn, background, spinner, statusLine, dialogKind, pro
 import * as send from "./claude/send.js";
 import { parseCatalog, fallbackCatalog, withFound, frontmatter, opensInTerminal } from "./claude/catalog.js";
 import { Log, findSession } from "./claude/reader.js";
-import { syncRelay, relayResult, limitsOn, layoutSwitch, ownSwitch, setOwnSwitch, readUsage, loadOwnSwitch } from "./claude/relay.js";
-import { contextWindow, contextInfo, readSaved } from "./claude/usage.js";
+import { syncRelay, relayResult, limitsOn, layoutSwitch, ownSwitch, setOwnSwitch, readUsage, loadOwnSwitch, settingsPath } from "./claude/relay.js";
+import { contextWindow, contextInfo, compactSetting, readSaved } from "./claude/usage.js";
 
 const slash = (p) => String(p).replace(/\\/g, "/");
+
+// Only the resulting number belongs to the card. Never retain a project's settings in the provider.
+async function compactWindow(model, cwd) {
+  const files = [await settingsPath()];
+  if (cwd) {
+    const root = `${slash(cwd).replace(/\/+$/, "")}/.claude`;
+    files.unshift(`${root}/settings.local.json`, `${root}/settings.json`);
+  }
+  const scopes = await Promise.all(files.map(async (file) => {
+    try { return JSON.parse((await readTextFile(file)) ?? "null"); } catch { return null; }
+  }));
+  return compactSetting(scopes, model);
+}
 
 /** Claude Code's commands for a folder, asked of Claude Code itself (`initialize` in a short
  *  `claude -p`, about 2 s): a catalog ({ commands }), or null when it can't be asked. */
@@ -79,5 +92,5 @@ export const claude = {
   // Context and limits: the context window from what it said, and the limits its status line
   // relay saved (the switch: the layout's "usage_limits" option, else the chat's own). read gives
   // a session's saved text, parse what the card shows from it.
-  usage: { contextWindow, contextInfo, sync: syncRelay, result: relayResult, on: limitsOn, inLayout: layoutSwitch, own: ownSwitch, setOwn: setOwnSwitch, loadOwn: loadOwnSwitch, read: readUsage, parse: readSaved },
+  usage: { contextWindow, contextInfo, compactWindow, sync: syncRelay, result: relayResult, on: limitsOn, inLayout: layoutSwitch, own: ownSwitch, setOwn: setOwnSwitch, loadOwn: loadOwnSwitch, read: readUsage, parse: readSaved },
 };

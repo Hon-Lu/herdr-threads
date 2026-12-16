@@ -91,11 +91,17 @@ async function findRunner() {
   return null;
 }
 
-/** Claude's user settings: CLAUDE_CONFIG_DIR's when set where Herdr runs, else ~/.claude's. */
-async function settingsPath(r) {
-  const out = await r.ask(["--config-dir"]).catch(() => null);
+/** Claude's user settings: CLAUDE_CONFIG_DIR's when set where Herdr runs, else ~/.claude's.
+ *  The card can reuse a successful lookup. Installing the relay always checks again. */
+let userFile = null;
+export async function settingsPath(r) {
+  if (!r && userFile) return userFile;
+  r ??= await findRunner();
+  const out = r ? await r.ask(["--config-dir"]).catch(() => null) : null;
   const dir = out?.code === 0 ? out.stdout.trim() : "";
-  return `${slash(dir || `${home()}/.claude`)}/settings.json`;
+  const path = `${slash(dir || `${home()}/.claude`)}/settings.json`;
+  if (out?.code === 0) userFile = path;
+  return path;
 }
 
 async function readFrom(file) {

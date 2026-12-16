@@ -16,7 +16,7 @@ import { splitMarkdown, duration, colorLine, plainCode, shortPath, toolState, to
 import { promptBody, stashHeld, parseDialog, rawDialog, dialogOn, background, livePreview, statusLine, spinner, dialogKind, optionLabel } from "../threads/mods/terminal-chat/providers/claude/live.js";
 import { sendText, sendCommand, answer, interrupt, cancelDialog, stateOf, messageText, askKeys, answerAsk, declineWith, pressKey } from "../threads/mods/terminal-chat/providers/claude/send.js";
 import { contentToMessage, messageToContent, imageParts, isFileToken } from "../threads/mods/terminal-chat/content.js";
-import { contextWindow, contextInfo, limitOf, readSaved, relayCommand, ownCommand, isRelay, wrapSettings, unwrapSettings, members } from "../threads/mods/terminal-chat/providers/claude/usage.js";
+import { contextWindow, contextInfo, compactSetting, limitOf, readSaved, relayCommand, ownCommand, isRelay, wrapSettings, unwrapSettings, members } from "../threads/mods/terminal-chat/providers/claude/usage.js";
 import { level, tokens, clock, countdown } from "../threads/mods/terminal-chat/meter.js";
 import { plainMd, mathCode, fontFrom, scaled, mdChunks, chunkGap } from "../threads/mods/terminal-chat/rich.js";
 import { stemOf, runStart, measureOrder, centerFor, ease, frameOf, atEnd, edges, snapStep, snap } from "../threads/mods/terminal-chat/flow.js";
@@ -530,8 +530,36 @@ check("fallback catalog", fallbackCatalog([{ name: "tidy", description: "Tidy up
   check("window from the screen's share", [contextWindow({ used: 197000, screenPct: 20 }), contextWindow({ used: 40000, screenPct: 20 })], [1000000, 200000]);
   check("window by default", contextWindow({ used: 50000 }), 200000);
   check("window by model", [contextWindow({ model: "claude-haiku-5-5", used: 5000 }), contextWindow({ model: "claude-sonnet-4-5-20250929", used: 5000 })], [1000000, 200000]);
-  check("context numbers", contextInfo(197000, 1000000), { used: 197000, window: 1000000, pct: 20, compactAt: 967000, left: 770000 });
+  const native = { model: "claude-opus-5-5" };
+  check("context numbers", contextInfo(197000, 1000000, null, native), { used: 197000, window: 1000000, pct: 20, compactAt: 367000, left: 170000 });
+  check("native 1M models use the smaller auto window", ["claude-opus-4-7", "us.anthropic.claude-opus-4-8", "claude-sonnet-5", "claude-haiku-5-5", "claude-fable-5-2"]
+    .map((model) => contextInfo(197000, contextWindow({ model }), null, { model }).left), [170000, 170000, 170000, 170000, 170000]);
+  check("extended 4.6 and unknown models keep the full window", ["claude-sonnet-4-6[1m]", "claude-opus-4-6", "custom[1m]"]
+    .map((model) => contextInfo(197000, 1000000, null, { model }).left), [770000, 770000, 770000]);
+  check("the relay's smaller window still wins", contextWindow({ ...native, saved: { context_window: { context_window_size: 200000 } } }), 200000);
+  check("a conversation already past 400K can resume to 1M", contextInfo(450000, 1000000, null, native).left, 517000);
+  check("a chosen window still applies past 400K", contextInfo(450000, 1000000, 500000, native).left, 17000);
+  check("auto before and after the default changed", ["2.1.333", "2.1.334"].map((version) => {
+    const tl = buildTimeline([{ type: "assistant", version, message: { ...native, usage: { input_tokens: 197000 } } }]);
+    return contextInfo(tl.usage, 1000000, null, tl).left;
+  }), [770000, 170000]);
   check("context past auto-compact", contextInfo(180000, 200000), { used: 180000, window: 200000, pct: 90, compactAt: 167000, left: 0 });
+  check("context with /autocompact 1M", contextInfo(197000, 1000000, 1000000, native).compactAt, 967000);
+  check("a chosen window never expands the model's", contextInfo(120000, 200000, 1000000, native).compactAt, 167000);
+  check("auto-compact setting", [
+    compactSetting({ modelSettings: { "claude-opus-5-5": { autoCompactWindow: 300000 } }, autoCompactWindow: 500000 }, "claude-opus-5-5[1m]"),
+    compactSetting({ modelSettings: { "claude-opus-5-5": { autoCompactWindow: "auto" } }, autoCompactWindow: 500000 }, "claude-opus-5-5"),
+    compactSetting({ autoCompactWindow: 500000 }, "claude-sonnet-5-5-20260101"),
+    compactSetting({}, "claude-opus-5-5"),
+  ], [300000, null, 500000, null]);
+  const user = { modelSettings: { "claude-opus-5-5": { autoCompactWindow: 1000000 } }, autoCompactWindow: 500000 };
+  check("per-model window across providers and dated IDs", ["us.anthropic.claude-opus-5-5", "anthropic/claude-opus-5-5", "claude-opus-5-5@20260101", "claude-opus-5-5-20260101-v1:0", "claude-opus-5"]
+    .map((id) => compactSetting(user, id)), [1000000, 1000000, 1000000, 1000000, 500000]);
+  check("higher scope wins before per-model preference", [
+    compactSetting([{ autoCompactWindow: 300000 }, user], native.model),
+    compactSetting([{ modelSettings: { "claude-opus-5-5": { autoCompactWindow: "auto" } } }, user], native.model),
+    compactSetting([{ autoCompactWindow: 90000 }, user], native.model),
+  ], [300000, null, 1000000]);
   const now = Date.UTC(2026, 11, 11, 15, 28, 0);
   check("countdown", [countdown(now + (4 * 60 + 2) * 60000, now), countdown(now + 3 * 3600000, now), countdown(now + 18 * 60000 - 5000, now),
     countdown(now + 30000, now), countdown(now - 1000, now), countdown(now + (26 * 60) * 60000, now)],

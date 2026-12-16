@@ -131,7 +131,7 @@ export default class Chat extends View {
     this.localFiles = addr && !addr.includes("/") ? { home: home(), platform: window()?.platform } : null;
     this.checkingLinks = false;
     this.firstStem = null; this.stemH = new Map(); this.anim = null; this.atTop = false; this.lastShown = [];
-    this.limits = null; this.limitsText = null; this.usageOpen = false; this.usageOn = false; this.usageClosedAt = 0;
+    this.limits = null; this.limitsText = null; this.compact = null; this.usageOpen = false; this.usageOn = false; this.usageClosedAt = 0;
     this.menu = null; this.drawerOn = null; this.drawerWant = null; this.asks = new Map(); this.histAt = -1; this.editing = null; this.fresh = 0;
     this.watchHandle?.cancel(); this.watchHandle = null;
   }
@@ -224,6 +224,7 @@ export default class Chat extends View {
           this.withdrawn.clear(); this.claimed.clear(); this.lastSent = null;
         }
         this.sess = s; this.log = s.path ? new this.p.Log(s.path) : null; this.dirty = true;
+        this.limits = null; this.limitsText = null; this.compact = null;
         this.tl = null;
         this.rows = []; this.fileIndex = new Map(); this.checkingLinks = false; this.forget(); this.pinned = true; this.watching = null; this.seen = null; this.born.clear();
         this.firstStem = null; this.stemH.clear(); this.anim = null;
@@ -238,6 +239,7 @@ export default class Chat extends View {
     if (this.log && (this.dirty || moved || ((status === "working" || status === "blocked") && now - this.readAt > 3000))) {
       if (await this.readLog(cx, moved)) changed = true;
     }
+    if (this.usageOpen) this.readCompactWindow(cx);
     // The screen: the question while it asks, the spinner while it works, the status lines.
     // Until delivery is resolved, keep checking even when the initial hc send is still pending.
     const every = this.activeSend() ? 1000 : raw === "working" ? 2000 : status === "blocked" || this.dialog ? 1500 : 20000;
@@ -962,12 +964,29 @@ export default class Chat extends View {
     this.busy(cx, async (io) => { const r = await this.p.send.answer(io, this.addr, d.sig, n); this.dialog = null; return r; });
   }
 
+  /** Read the estimate's setting on opening the card and every 30 s while open,
+   *  independently of the limits switch. A late read must not replace a newer one. */
+  readCompactWindow(cx, force = false) {
+    const { sess, model, p, compact } = this;
+    if (!sess?.id || !this.usage || !p.usage.compactWindow) return;
+    const same = compact?.sess === sess && compact.model === model;
+    if (!force && same && Date.now() - compact.at < 30000) return;
+    const request = this.compact = { sess, model, at: Date.now(), value: same ? compact.value : undefined };
+    cx.spawn(async (cx) => {
+      const value = await p.usage.compactWindow(model, sess.cwd).catch(() => null);
+      if (this.compact !== request || this.sess !== sess || this.model !== model) return;
+      request.value = value;
+      cx.notify();
+    });
+  }
+
   /** The limits Claude's status line last sent for this session (the relay's file): read with the
    *  screen, so as often as that (2 s while Claude works, 20 s otherwise), and when the card opens. */
   async readLimits() {
-    if (!this.p.usage.on() || !this.sess?.id) return false;
-    const text = await this.p.usage.read(this.sess.id);
-    if (text === this.limitsText) return false;
+    const sess = this.sess;
+    if (!this.p.usage.on() || !sess?.id) return false;
+    const text = await this.p.usage.read(sess.id);
+    if (sess !== this.sess || text === this.limitsText) return false;
     this.limitsText = text; this.limits = this.p.usage.parse(text);
     return true;
   }
@@ -979,6 +998,7 @@ export default class Chat extends View {
     if (Date.now() - this.usageClosedAt < 300) return;
     if (this.menu) this.closeMenu(cx);
     this.usageFrom = from;
+    this.readCompactWindow(cx, true);
     this.usageOpen = true; this.usageOn = false; cx.notify();
     cx.timer.after(16, (cx) => { if (this.usageOpen) { this.usageOn = true; cx.notify(); } });
     cx.spawn(async (cx) => { if (await this.readLimits()) cx.notify(); });

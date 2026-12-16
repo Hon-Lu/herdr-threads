@@ -46,8 +46,9 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   below: `/` lists Claude Code's commands and skills, `@` the folder's files, the paperclip attaches files
   or pictures. Click a thumbnail to check a picture before sending or use × to remove it.
   The chips show and pick the model and effort (one menu) and the permission mode (a menu),
-  and how full the context is (a click shows how far auto-compact
-  is). Turn on **Usage limits in chat** in Settings > Look to see the 5-hour and 7-day limits there
+  and how full the context is. Click for an estimate of the tokens left before auto-compact.
+  The estimate uses available session and settings data. Launch flags and managed settings may differ.
+  Turn on **Usage limits in chat** in Settings > Look to see the 5-hour and 7-day limits there
   too: it puts a small relay in front of the status line command in Claude Code's settings.json
   (your status line looks the same), and turning it off puts your setting back. Turn it off before
   removing Threads or its chat mod (`terminal-chat`): otherwise Claude Code's status line runs a file

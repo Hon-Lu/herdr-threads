@@ -731,12 +731,14 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     "Usage limits in chat" on, the 5-hour limit (5h 24%). 70% turns a chip, number or bar amber
     (`working`), 90% red (`blocked`). Either chip opens its chip card (below)
     over that chip, its right edge on the chip's, 300 px, padding 10 / 12 inside: Context (197K / 1M · 20%, a
-    6 px bar on #2c2c31 in `accent`, a 2 px tick where auto-compact starts, Until auto-compact), then
+    6 px bar on #2c2c31 in `accent`, a 2 px tick at the estimated threshold, Until auto-compact (est.)), then
     5-hour limit (%, bar, Resets 19:30 (in 4 h 2 min)) and 7-day limit (%, bar, Resets Thu 09:00);
     sections 12 px apart with a `border` line, titles 13 px `dim`, numbers 20 px semibold. The
     tokens are the last reply's; the window is the status line's when saved, else 1M for Claude 5
-    models, [1m] or more than 200K used, else 200K; auto-compact starts 33K before the end (20K
-    for the summary, a 13K buffer, as /context's Autocompact buffer). With the switch off the card
+    models, [1m] or more than 200K used, else 200K. Estimate auto-compact with 33K reserved.
+    Current native 1M models normally use 400K. Older clients, extended windows and conversations
+    already above 400K may use the whole window. While open, the card reads numeric or auto
+    overrides in local, project and user settings. Launch flags and provider policies may differ. With the switch off the card
     says Turn on usage limits (opens Settings > Look where the layout has the
     switch; else it turns the chat's own on, and Turn off usage limits shows under the limits) and
     guesses no limits.
