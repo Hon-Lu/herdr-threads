@@ -3,7 +3,7 @@
 // all through its provider (providers/: Claude Code's is providers/claude.js). The look follows
 // T3 Code's chat (timeline.js, composer.js).
 // Where a copy sits (its props): a pane beside the terminal it shows ({ terminal }: any layout;
-// the palette's "Chat with agent" opens one), a layout block that shows the agent a shared map
+// the palette's "Open Agent Chat" opens one), a layout block that shows the agent a shared map
 // names for the shown tab ({ follow, stack, child }: Threads' "view" stack, whose header switch
 // keeps that map), or an overlay with neither (the palette's), which opens the pane and closes.
 // It does nothing until shown: no reads, no timers, no watches; it stops again when hidden or
@@ -53,21 +53,30 @@ const ioOf = (cx) => ({ hc: (args) => hc(args), pause: (ms) => cx.sleep(ms) });
 const asMessage = (m) => (typeof m === "string" ? { text: m, images: [] } : { text: m?.text ?? "", images: m?.images ?? [] });
 
 /** The agent this copy shows: its pane's terminal, or the follow map's for the shown tab; else null. */
+const localAddress = addr => typeof addr === "string" && /^t[\w-]+$/.test(addr) ? addr : null;
 function wanted(p) {
-  if (p?.terminal) return p.terminal;
+  if (p?.terminal) return localAddress(p.terminal);
   if (!p?.follow) return null;
   const tab = activeTab();
-  return tab ? (shared(p.follow) ?? {})[tab] ?? null : null;
+  return tab && !tab.includes("/") ? localAddress(shared(p.follow)?.[tab]) : null;
 }
 /** Whether this copy shows now (the window visible): the stack's chat child, or its pane in the
  *  shown tab. A pane only knows its terminal, so any chat pane of the shown tab showing that
  *  terminal counts. */
+function paneCovered() {
+  const v = findNode(layout(), "view");
+  return v?.children?.some(child => child.content?.props?.follow === "threads.chat") &&
+    (v.hidden || v.active !== "main");
+}
 function shownNow(p) {
   if (window()?.visible === false) return false;
-  if (p?.follow) { const v = findNode(layout(), p.stack); return v?.active === p.child && !v.hidden; }
-  if (!p?.terminal) return false;
+  if (p?.follow) {
+    const v = findNode(layout(), p.stack);
+    return v?.active === p.child && !v.hidden && (p.follow !== "threads.chat" || layoutOptions()?.conversation_view === "chat");
+  }
+  if (!p?.terminal || paneCovered()) return false;
   const tab = activeTab();
-  return panes().some((x) => x.mod === "terminal-chat" && x.tab === tab);
+  return !tab?.includes("/") && panes().some((x) => x.mod === "terminal-chat" && x.tab === tab);
 }
 /** Whether a pane of the shown tab already shows a chat (to focus it instead of opening another). */
 
@@ -143,14 +152,22 @@ export default class Chat extends View {
     if (this.loop) return;
     this.draftPics.hidden = false;
     this.loop = cx.timer.every(500, (cx) => { this.tick(cx); });
-    cx.timer.after(0, (cx) => { this.tick(cx); this.focusInput(); });
+    const loop = this.loop;
+    cx.timer.after(0, (cx) => {
+      if (loop !== this.loop || !shownNow(this.where)) return;
+      this.tick(cx); this.focusInput();
+    });
   }
 
   stop() {
     if (this.draftPics) { this.draftPics.hidden = true; this.draftPics.keep([]); }
     this.loop?.cancel(); this.loop = null;
     this.watchHandle?.cancel(); this.watchHandle = null; this.watching = null;
-    this.handOver();
+    // A preference change must not send the queue behind the other view.
+    if (this.where?.follow === "threads.chat") {
+      this.keepDraft();
+      this.sessAt = 0;
+    } else if (!this.where?.terminal || !paneCovered()) this.handOver();
   }
 
   /** Leaving with messages still queued: they go to Claude Code's own queue, so none is lost. */
@@ -189,14 +206,18 @@ export default class Chat extends View {
 
   async step(cx) {
     const now = Date.now();
-    const addr = wanted(this.where);
+    const addr = wanted(this.where), loop = this.loop;
+    const current = () => this.addr === addr && this.loop === loop &&
+      (this.where.follow ? shownNow(this.where) && wanted(this.where) === addr : !loop || !paneCovered());
     if (addr !== this.addr) {
-      this.keepDraft(); this.handOver(); this.watchHandle?.cancel(); this.watching = null; this.reset(addr); this.takeDraft(cx); this.focusInput(); cx.notify();
+      this.keepDraft();
+      if (this.where.follow !== "threads.chat") this.handOver();
+      this.watchHandle?.cancel(); this.watching = null; this.reset(addr); this.takeDraft(cx); this.focusInput(); cx.notify();
     }
     if (!addr) return;
-    // A chat pane is called Chat (Herdr names a mod pane after its folder). Every chat pane gets the
+    // A chat pane is called Agent Chat (Herdr names a mod pane after its folder). Every chat pane gets the
     // same name, so any unnamed one of this tab can be named; one the person renamed keeps theirs.
-    if (this.where.terminal) for (const x of panes()) if (x.mod === "terminal-chat" && !x.name && x.tab === activeTab()) run("pane.rename", { pane: x.pane, name: "Chat" });
+    if (this.where.terminal) for (const x of panes()) if (x.mod === "terminal-chat" && !x.name && x.tab === activeTab()) run("pane.rename", { pane: x.pane, name: "Agent Chat" });
     const k = terminals().find((x) => x.address === addr);
     const a = agents().find((x) => x.address === addr);
     this.p = providerOf(a, k) ?? this.p ?? FIRST;
@@ -216,6 +237,7 @@ export default class Chat extends View {
     if (!this.sess || now - this.sessAt > 5000) {
       this.sessAt = now;
       const s = await this.p.findSession(k?.foreground?.pid ?? k?.pid, this.sess, k?.cwd ?? k?.foreground?.cwd);
+      if (!current()) return;
       if (s && (s.id !== this.sess?.id || s.path !== this.sess?.path)) {
         const had = Boolean(this.sess?.id) && this.sess.id !== s.id;
         if (had) {
@@ -240,6 +262,7 @@ export default class Chat extends View {
     if (this.log && (this.dirty || moved || ((status === "working" || status === "blocked") && now - this.readAt > 3000))) {
       if (await this.readLog(cx, moved)) changed = true;
     }
+    if (!current()) return;
     if (this.usageOpen) this.readCompactWindow(cx);
     // The screen: the question while it asks, the spinner while it works, the status lines.
     // Until delivery is resolved, keep checking even when the initial hc send is still pending.
@@ -247,6 +270,7 @@ export default class Chat extends View {
     if (!gone && (moved || now - this.screenAt >= every)) {
       this.screenAt = now;
       const screen = await this.p.send.readScreen(ioOf(cx), addr);
+      if (!current()) return;
       if (raw === "working") {
         const bg = this.p.screen.background(screen);
         if ((bg?.label ?? null) !== (this.bg?.label ?? null)) { this.bg = bg; changed = true; }
@@ -268,9 +292,10 @@ export default class Chat extends View {
     }
     // The switch's change landed (or failed): its result shows in the usage card.
     if (this.p.usage.result() !== this.relay) { this.relay = this.p.usage.result(); changed = true; }
-    // The queue: the next message once Claude is free.
+    // A view switch during a screen or limits read must not drain the hidden queue.
+    if (!current()) return;
     const q = this.queue();
-    if (q.length && !gone && !this.sending && !this.takingBack && status !== "working" && !this.held() && this.editing == null) {
+    if (q.length && k && !gone && !this.sending && !this.takingBack && status !== "working" && !this.held() && this.editing == null) {
       // Use the same lane, cursor, Esc and unknown-command check as a direct submission.
       this.setQueue(q.slice(1));
       this.sendNow(q[0], cx, false, { queued: true });
@@ -418,10 +443,20 @@ export default class Chat extends View {
     } finally { this.takingBack = false; this.screenAt = 0; }
   }
 
-  queue() { return ((shared(QUEUE) ?? {})[this.addr] ?? []).map(asMessage); }
+  // A hidden tab can resume a different session at the same address.
+  queueKey() {
+    if (this.where?.follow !== "threads.chat") return this.addr;
+    return this.addr && this.sess?.id ? this.addr + "/" + this.sess.id : null;
+  }
+  queue() {
+    const key = this.queueKey();
+    return key ? ((shared(QUEUE) ?? {})[key] ?? []).map(asMessage) : [];
+  }
   setQueue(list) {
+    const key = this.queueKey();
+    if (!key) return;
     const all = { ...(shared(QUEUE) ?? {}) };
-    if (list.length) all[this.addr] = list; else delete all[this.addr];
+    if (list.length) all[key] = list; else delete all[key];
     setShared(QUEUE, all);
   }
 
@@ -811,6 +846,11 @@ export default class Chat extends View {
    *  in now, read at Claude's next step). A question: the answer, or for a permission, "no, do
    *  this instead". A command that draws in the terminal switches there. */
   submit(cx, { steer = false } = {}) {
+    if (this.where?.follow === "threads.chat" && (!this.queueKey() || !this.currentTarget()())) {
+      this.note = "Waiting for the current Claude Code session. Your draft is still here.";
+      cx.notify();
+      return;
+    }
     // Enter can beat the file check. Replay it only for this edit and this agent.
     if (this.imagePaste) { this.imagePaste.submit = { steer }; return; }
     // Enter in a chip's card: the row chosen in a list; on the slider (applied already), done.
@@ -987,7 +1027,7 @@ export default class Chat extends View {
     const sess = this.sess;
     if (!this.p.usage.on() || !sess?.id) return false;
     const text = await this.p.usage.read(sess.id);
-    if (sess !== this.sess || text === this.limitsText) return false;
+    if (sess !== this.sess || !this.p.usage.on() || text === this.limitsText) return false;
     this.limitsText = text; this.limits = this.p.usage.parse(text);
     return true;
   }
@@ -1021,12 +1061,16 @@ export default class Chat extends View {
   }
 
   /** Every provider's status line follows the switch (each does nothing while it is unchanged). */
-  syncUsage() { for (const p of PROVIDERS) p.usage?.sync?.(); }
+  syncUsage() {
+    if (activeTab()?.includes("/")) return;
+    for (const p of PROVIDERS) p.usage?.sync?.();
+  }
 
   /** A tab or its session may change while hc checks whether a key is still appropriate. */
   currentTarget() {
-    const { addr, sess, claimed } = this;
-    return () => Boolean(addr && this.claimed === claimed && this.addr === addr && wanted(this.where) === addr &&
+    const { addr, sess, claimed, loop } = this;
+    return () => Boolean(addr && loop === this.loop && (this.where.follow ? shownNow(this.where) : !loop || !paneCovered()) &&
+      this.claimed === claimed && this.addr === addr && wanted(this.where) === addr &&
       (!sess?.id || sess.id === this.sess?.id));
   }
 
@@ -1098,7 +1142,8 @@ export default class Chat extends View {
     const w = this.where, addr = this.addr;
     if (w.follow) {
       const tab = activeTab(), map = { ...(shared(w.follow) ?? {}) };
-      if (tab && tab in map) { delete map[tab]; setShared(w.follow, map); }
+      if (!tab || map[tab] !== addr || !shownNow(w)) return;
+      delete map[tab]; setShared(w.follow, map);
       if (w.stack && w.back) run("layout.select", { stack: w.stack, child: w.back });
     }
     const pane = addr && panes().find((x) => x.terminal === addr);
@@ -1783,6 +1828,9 @@ export default class Chat extends View {
     const root = v_flex().size_full().bg(t.canvas).rounded(8).overflow_hidden().relative().font_weight(font().weight)
       .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })
       .on_drop((e, cx) => this.dropped(e.paths, cx));
+    if (onScreen && this.where.follow && wanted(this.where) !== this.addr) {
+      return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child("Checking session…"));
+    }
     if (!this.addr) return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child(this.where.terminal ? "This agent's terminal has closed" : `This tab has no agent to chat with`));
     // Items waiting for their height, drawn where nothing shows at the real width. Each wrapper has
     // an id of its own (letters and digits: "|" or ":" in one and no size comes): without one a size
@@ -1856,7 +1904,7 @@ export default class Chat extends View {
   /** The shown tab's agents the chat can show (the focused one first). */
   candidates() {
     const tab = activeTab();
-    return agents().filter((a) => a.tab === tab && providerOf(a)).sort((x, y) => Number(y.focused) - Number(x.focused));
+    return agents().filter((a) => a.tab === tab && !tab?.includes("/") && localAddress(a.address) && !a.machine && providerOf(a)).sort((x, y) => Number(y.focused) - Number(x.focused));
   }
 
   /** From the palette: one agent in the tab opens at once; more show a list to pick from. */
@@ -1869,6 +1917,7 @@ export default class Chat extends View {
   /** The chat as a pane beside the agent's terminal (one already there takes the keyboard). */
   openPane(a) {
     const tab = activeTab();
+    if (!this.candidates().some(x => x.address === a.address)) return;
     const there = panes().find((x) => x.mod === "terminal-chat" && x.tab === tab);
     const term = panes().find((x) => x.terminal === a.address);
     if (there && this.candidates().length === 1) run("pane.focus", { pane: there.pane });
@@ -1885,7 +1934,7 @@ export default class Chat extends View {
       .child(programIcon(a.program, 14, t.muted) ?? div()).child(div().min_w(0).flex_1().truncate().child(agentTitle(a)))
       .child(div().size(6).flex_none().rounded(LOOK.radius.full).bg(t[a.status] ?? t.idle));
     return v_flex().size_full().p(4).gap(2).bg(t.popover).rounded(8).border_1().border_color(t.border)
-      .child(div().px(8).pt(4).pb(2).text_size(TS.meta()).text_color(t.dim).child(list.length ? "Chat with" : "No agent in this tab to chat with"))
+      .child(div().px(8).pt(4).pb(2).text_size(TS.meta()).text_color(t.dim).child(list.length ? "Agent Chat" : "No local Claude Code agent in this tab"))
       .children(list.map(row));
   }
 }

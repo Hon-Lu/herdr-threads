@@ -207,7 +207,7 @@ Right of that:
   way between the tabs at hand, and the only one with the sidebar hidden. On the right, the
   shown tab's state spelled out (Working 2m / Needs approval / Done; sub-agents are the
   details card's and the sidebar's to show), then, for a tab with a Claude Code agent, the Chat｜Terminal
-  switch (see "Chat mode"), then two 30 px toggles, as in T3 Code: details card
+  switch (see "Conversation view"), then two 30 px toggles, as in T3 Code: details card
   (`square-menu`) and side panel (`panel-right`), lit while open (a split stays Herdr's own,
   Ctrl+Shift+E). Then, on Windows and Linux, a divider and the window buttons (close
   turns #e81123). The rest of the bar drags the window; a double-click maximizes it.
@@ -461,14 +461,236 @@ same thing on an Agents card, a details-card row, a Mentions row and a Go to res
   no git in either. Files reads modified times for a shown folder when its files changed, at most
   every 10 s.
 
-### Chat mode
+### Conversation view
 
-A tab whose agent runs Claude Code can show as a conversation in place of its terminals. Claude
-keeps running in its terminal; the chat reads its session log and its screen and types into it, so
-switching back and forth never restarts or interrupts it. Peek and the side panel stay terminals.
-The chat keeps T3 Code's folding work cards and a centred reading column. Its labels are English.
+Settings > Look > **Conversation view** chooses **Timeline** (`timeline`, default) or **Agent Chat**
+(`chat`). The header and Ctrl+Shift+K (`threads-header.chat`) switch the active tab between its
+selected view and Terminal. Changing the preference leaves tabs in Terminal alone. Neither
+view starts a new agent. Peek and the panel keep showing the terminal.
 
-- **Chat appearance** in Settings > Look offers Default and Follow terminal (`chat_appearance`).
+- **Header.** Use the switch dimensions from `timeline-terminal-chat/look.js`, copied to
+  `threads-header` by `install.ps1`. Two 32 × 24 cells show `bot-message-square` and `terminal`.
+  The active thumb springs across. The tooltips show the selected view name and Ctrl+Shift+K.
+  With several eligible agents, a chevron next to the active conversation opens the picker.
+- **Target.** Follow a verified Claude Code address on the active tab. Timeline supports local
+  and SSH terminals. Agent Chat supports local terminals only. An unsupported agent or connection
+  shows Terminal without a switch. Recheck the target on picker clicks. While SSH reconnects,
+  wait for the same machine, tab and terminal. A deliberate return to Terminal clears the choice.
+- **Stack.** `view` holds `main`, `timeline` and `chat`. The conversation blocks use [6, 8] padding
+  and `{follow: "threads.chat", stack: "view", child: "timeline" | "chat", back: "main"}`.
+  The header calls `guardChat` every 300 ms. Shared `threads.chat` holds only the tab to terminal
+  mapping. Each mod owns its reading preferences, search, drafts, queue and attachment cache.
+  F11 hides the whole stack while Files is expanded. The details card floats over the stack.
+  Standalone panes stop polling while the stack covers them. Their headers use the pane's
+  custom name or the view name so two panes in the same tab can be distinguished.
+- **Usage.** Settings > Look offers separate `timeline_usage_limits` and `usage_limits` switches.
+  A standalone pane uses its own `data/<id>/options.json`. Both mods use the same local
+  status line protocol from `threads/claude-usage/`, copied into each package by `install.ps1`.
+  Check the exact installed relay path and data directory. Keep a working relay while either
+  switch is on. Back up the original setting in `data/threads-claude-usage/relay.json`.
+  When both are off, restore only a matching status line and preserve unrelated changes.
+  Keep legacy reports and relay scripts reachable. SSH reads only the agent host’s existing reports.
+
+### Timeline - Terminal Chat
+
+- **Session.** Use the selected Claude Code terminal and its session log. Check the terminal
+  and session identity before enabling input. If verification fails, show the reason and
+  keep Timeline read-only. Follow a session change on the same terminal, including
+  `/clear` or `/resume`. Keep drafts and the `timeline-terminal-chat.queue` entries with their session.
+  Hiding the view stops its watch and polling without flushing the queue into the terminal.
+  Opening Timeline requires no SDK, starts no extra agent and sends no prompt.
+- **SSH.** Keep Herdr's machine prefix on space, tab, pane and terminal IDs. Check the
+  active space and tab, connection, foreground PID, registration and working directory.
+  Read session data on the agent host through Herdr with Node.js or Python 3. Poll the
+  remote log by byte offset. Leave folder watches local. If the host is unavailable,
+  wait for reconnection and never substitute a terminal or a file on this computer.
+  Use the host's home directory and path conventions for skills, search and file mentions.
+  A standalone pane stores the terminal ID with `relative: true` so each screen can
+  qualify it with its own machine alias.
+- **Reading.** In a wide pane use 17 px side insets, a 46 px turn gutter and 15 px padding
+  inside each message. That leaves 761 px for both authors at a pane width of 871 px. At
+  670 px or less use 10 px insets and a 33 px gutter. Keep prompt and response text at
+  regular weight, 14 px on a 24 px line across all pane widths. A blue prompt
+  marker and **You** introduce the prompt. A line connects its number to the **Claude**
+  signature. Hovering the gutter highlights the whole rail. Click anywhere along it to
+  fold the response and its tools. Keep the prompt visible and use its gutter to reopen.
+  Keep the top and bottom insets inside the scroll range so the final line clears the
+  composer even when the draft grows. Inline code in regular Markdown uses lavender
+  (`#b9c0fa`) in Threads dark. Use pale gold (`#edc589`) for confirmed skills and
+  keep the search accent cyan (`#8bd5e2`).
+  Complex or unfinished markup keeps native rendering.
+- **Reading settings.** The eye toggles tools. The gear to its right opens the same card
+  in Threads and standalone panes. Keep the live preview, searchable system fonts, size
+  (11–24 px), weight (300–700), line spacing, Follow terminal and Restore together.
+  Use JetBrains Mono for Latin text, Noto Sans TC for Chinese or mixed blocks and
+  Consolas for code where available. Save overrides in `timeline-terminal-chat.reading`. Following
+  the terminal keeps those overrides. Restore clears them and returns to 14 px with automatic spacing.
+  Use the same type size, weight, line spacing and language-based font choice in the
+  draft and slash editors. Allow at least 20 px per line for inline attachment chips.
+  Keep buttons and menus at their normal size.
+- **Background tasks.** Show the terminal's current counts beside the foreground state.
+  Collapse the breakdown to a count in narrow panes. Open the card above the editor
+  with the count. Use the verified session's log for matching descriptions, elapsed
+  times and explicit failures. Leave failures visible until reviewed. Hide the badge
+  when no work or failures remain. Treat a missing screen as unknown. Keep local
+  and SSH sessions separate, including when both have the same terminal ID.
+  **View terminal** returns to the existing terminal. Never type a task command or
+  change queue readiness based on these counts.
+- **Activity.** Group consecutive successful tools in one summary. Expand it to see each
+  step, then expand a step for output or a diff. Show running and failed tools separately.
+  Keep sub-agent reports and subsequent replies on the current turn's rail. Fold them
+  with that turn. Indent each sub-agent reply with a thin vertical rule and its own
+  sender and time. Show short replies in full. For a long report, click its first line
+  or sender to expand it. Keep the expanded text selectable and use the sender to
+  collapse it. Show Herdr notifications as status rows. Start a fresh Claude signature
+  after each report so quotes and copies stay with the speaker.
+  Terminal commands and shell input end the connection line.
+  Keep transcript order. A human skill invocation starts a numbered You turn. Hide its
+  generated instructions. Use the slash menu's skill list while waiting for the receipt.
+  Color the slash token on a confirmed invocation, including a matching successful Skill
+  call for a mid-sentence mention. Fall back to a sparkles icon for complex text.
+  Never mark a mention on the strength of a menu match alone.
+  Consecutive identical `/model` receipts collapse into one event
+  with a count. The expanded event shows every original time and result.
+- **Images.** Fit each thumbnail to its original aspect ratio. Group adjacent images
+  in reading order with a 6 px gap. Wrap to the available width and reserve only the
+  height of the tallest thumbnail on each line. Text between images starts a new line.
+- **History.** The native scrollbar spans the entire loaded conversation, including
+  in search. Render an overlapping window of interactive rows. Reserve space above
+  and below it using estimated heights until measured. Count file links with their
+  message. Keep the visible row in place when moving the window. A thumb drag can
+  skip directly to any loaded position. Dragging to the bottom resumes following
+  new messages in the live view. Scroll down without reading earlier history.
+  Reserve 168 px above the oldest loaded messages for a loading placeholder
+  and an inline Retry action.
+  Read one earlier range at a time. Keep the reader in place if they reverse direction
+  or return to the end while waiting for an SSH read.
+  When away from the end, float **Scroll to end** and the new entry count at the bottom
+  center of the transcript. Give new rows and opened panels a short entrance. Keep existing
+  rows still on history loads and session changes.
+- **Selection.** Show syntax colors by default for language-tagged code. Place Select
+  beside Copy in the 28 px header. Switch only that block to one selectable document.
+  Done restores its colors. Esc closes the active menu or search first, then exits
+  the most recently enabled selection before it can stop a turn. Plain text remains
+  directly selectable. Keep indentation, search hits and the preview range in both
+  modes. Copy always includes the full block. Use a reply arrow to quote a selection
+  or the response. Keep the quote separate from the draft. Show the source and a removable
+  preview. Prefix quoted lines with `>` on submission.
+- **Search.** Ctrl+F and the magnifying glass in the footer open a local snapshot of the
+  conversation. Scope Ctrl+F to Timeline, including the transcript and the composer.
+  Leave terminal shortcuts and other panes alone. Replace the composer with a 48 px
+  search bar at the bottom. Keep its
+  tinted surface and accent outline visible until search closes. Give navigation and
+  close buttons 34 px of vertical space. Read earlier history in the background. Match literal text regardless of
+  case, with one stop per occurrence. Highlight the current match in blue and other matches
+  in teal directly in the transcript. Keep the original text selectable. Scroll across
+  page boundaries in either direction without losing the query. Include folded turns and hidden
+  tools. Start at the newest match. Enter or ↓ moves forward and Shift+Enter or ↑ moves
+  back, wrapping at either end. Temporarily reveal the matching section or tool page.
+  Esc restores the reading position, folds, tool visibility and draft. Reopen search to
+  include messages received since the snapshot.
+- **Prompt history.** Give the textarea first use of ↑ and ↓ while editing, including
+  soft wraps and empty lines. If the caret stays on the first line, ↑ recalls an older
+  prompt. On the last line of a recalled prompt, ↓ moves forward. Keep consecutive
+  recalls working until the user moves the caret or edits the text. At the oldest
+  loaded prompt, read earlier pages and continue the recall if the draft and cursor
+  are unchanged. Extend the older end of the list without displacing the current
+  entry when new messages arrive. Restore the original selection, chips and quote
+  when returning to the draft.
+- **Prompt editing.** Enter and Ctrl+Enter submit the draft before the textarea can
+  insert a newline or replace selected text. If the host delivers a native submit
+  after editing the selection, undo only the edit made by that submit. Shift+Enter
+  inserts a line break. Keep the same textarea focused when its hint changes.
+- **While working.** Enter queues an ordinary follow-up locally. Ctrl+Enter or **Steer now**
+  sends it to the running terminal, which can read it at the next step. Show both actions
+  beside the input or just below it in narrow panes. A queued message can be edited, removed
+  or steered individually. If a steer fails, leave that item in its original queue position.
+  Keep `/` and `!` commands in order until the terminal is ready and keep approval responses
+  separate. Restore the previous draft after editing a queued item.
+- **Stop.** Esc cancels an unsent prompt immediately. During delivery, keep one stop
+  request for the same session and turn. Check Core before interrupting and expire
+  the request after ten seconds. Never send a stop key into an ordinary paste or
+  an approval dialog. After a confirmed early interruption, restore a copy of the
+  prompt above new typing. Keep any recorded interruption in the transcript.
+- **Controls.** Identify the terminal and show its state under the prompt. The slash menu
+  combines built-ins with personal, project, enabled plugin and current-account synced
+  skills on that machine. Keep full names searchable and avoid ambiguous short names.
+  Skip disabled and hidden skills. Leave live availability to Claude Code's terminal.
+  Click the footer model to open the effort slider. Click the name inside the card or
+  press Tab for aliases and recent session models. Browsing and dismissal send nothing.
+  An explicit selection uses the session-checked command path and preserves the draft.
+  Refresh the chip and the open card together from a new status or successful command
+  receipt. Ignore older screen data while the terminal catches up. A bare `/model` typed by the user still opens
+  the native picker in the terminal.
+- **Context and usage.** Estimate context from the log and screen. Use the optional
+  `timeline_usage_limits` switch in Settings > Look, or the usage card in a standalone pane.
+  Timeline and Agent Chat share the local relay. Apply changes even when the terminal is
+  visible. Skip writes during mod checks. A fresh install leaves collection off.
+  Show a 5-hour chip next to context, falling back to 7-day usage if supplied alone.
+  Missing or expired limits never count as zero. Show reset times, waiting states,
+  errors and a retry action in the card. Remote views only read the host's existing
+  snapshot for this session. Never change status line settings from a remote view.
+- **Standalone.** The same `timeline-terminal-chat` mod works in any layout. **Open Timeline - Terminal Chat**
+  in the command palette targets a Claude Code agent in the shown tab. With several
+  agents, pick one. Timeline opens in a pane to its right with props `{terminal}`.
+  Closing the pane leaves the original terminal running.
+
+#### Timeline delivery and storage
+
+- **Delivery.** Recheck the terminal, foreground process and session before each write.
+  Drafts are separate from pending messages. Identify queued messages by the verified
+  session and preserve them while hidden. A queue from a retired view has only an
+  address and must never be delivered automatically. Pause the queue for questions,
+  approvals and pending confirmation.
+  Match each submission to one new transcript entry after its dispatch point. On reopen,
+  use the original byte offset and last record ID if a large image pushed the previous
+  prompt out of the loaded tail. Compare picture counts and ignore spacing beside inline
+  picture marks. Distinguish duplicate text, interruptions and restored drafts. An idle prompt alone cannot confirm
+  delivery. For **Not confirmed**, offer **Terminal** and **Dismiss** without resending.
+  Honor a matching log entry even if the paste reports a late error. On a failed automatic
+  preflight, keep the item marked **Not sent** until the user edits it to retry or removes it.
+  Once a paste starts, a late failure is **Not confirmed**, including a steer from another tab.
+  Check for a new receipt in the original session. Save a dispatch cursor and a checksum
+  alongside the queue in one shared update, without copying the prompt or attachment data.
+  On a fresh view pause an ambiguous queue until the user reviews its head. Honor
+  pending markers visible to other views of this session. Recheck a remote prompt or
+  approval after the session lookup. Keep uncertain remote submissions for review.
+- **Files.** Match relative references against paths from successful file operations in
+  the same turn. Avoid guessing from a bot's working folder or scanning other projects.
+  Turn each verified mention in assistant prose into a blue native link, including
+  its line range. Keep the text selectable across links and use the original source
+  for Copy and Quote. Leave unresolved names, prompts and code blocks alone.
+  A single match opens directly. For multiple matches show a folder picker beside
+  the click, above it when space is short. Esc dismisses the picker first.
+  Keep the file list below the reply, with expandable locations. Share the same
+  checks and candidates across all mentions and the list. Recheck the session and
+  the selected file before opening it. Preserve any line range.
+  Use Files on the agent's machine, or a read-only excerpt in a standalone remote pane.
+  An explicit attachment uploads immediately through `hc put`. Never upload on render.
+  Release temporary remote thumbnails on a session change, hide or close.
+  Keep previous data folders in place because a transcript can name an old image
+  by absolute path. Copy code from its source instead of the wrapped preview.
+  Mermaid rendering uses the bundled renderer in `mermaid/` and a local cache.
+- **Usage relay.** Read the layout's switch when available. A standalone pane can
+  set `data/timeline-terminal-chat/options.json` through its usage card. Resolve Claude's
+  settings using `CLAUDE_CONFIG_DIR` or `~/.claude`. Start with the installed
+  `providers/claude/usage-relay.cjs`, with Python and Windows PowerShell fallbacks.
+  The relay forwards the input to the user's command, or runs quietly when there
+  is no command. Save session context and rate limits under `data/timeline-terminal-chat/usage/`.
+  Read the newest matching snapshot, including snapshots from previous installations.
+  Keep the restoration record local and private. Change only a recognised managed
+  command during upgrade. Compare the settings with the last read before writing.
+  Preserve unrelated edits on disable. Do not overwrite a replacement command.
+- **Upgrade.** Install relay scripts before loading the view. Archive old mod folders
+  outside `mods/`. Existing processes may still call a previous relay path until they
+  reload settings. Keep those entry points available during the transition.
+
+### Agent Chat
+
+The local Claude Code view (`terminal-chat`) keeps the centred reading column and folding
+work cards. Choose it in Settings > Look > Conversation view. Its labels are English.
+
+- **Agent Chat appearance** in Settings > Look offers Default and Follow terminal (`chat_appearance`).
   Default uses independent typography. Follow terminal uses Herdr's `font_family`, `font_size`
   and `font_weight` for messages. Layouts without this option use Default.
 - **Text** starts at 14 px with a 1.6 line height and 14 px between paragraphs. Each native
@@ -498,34 +720,14 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
   stays text. Task lists, strikethrough, footnotes, nested lists and lists or code in a quote are
   TextView's own (a footnote mark as an italic [1], a nested numbered list as A. B.).
 
-- **The switch**, in the header before the two toggles: an icon pill (`surface`, 1 px `input`,
-  radius full, 2 px padding and gap) of two 32 x 24 cells, `chat` and `terminal` (15 px; tooltips
-  Chat / Terminal with Ctrl+Shift+K), the shown one bright (`foreground`), the other `dim`; a
-  `raised` block (radius full) under the shown one springs across (native `.spring("left")`,
-  response 240, damping 0.86). Sizes, corners and springs of the switch, tool cards and the
-  composer's menus are one set in `terminal-chat/look.js` (install.ps1 copies it into
-  threads-header). Only for a tab with a Claude agent. With more than one Claude agent
-  in the tab and the chat shown, a 22 px `chevron-down` after it lists them (a 240 px popup,
-  `threads-header` `{part: "pick"}`); the chat first shows the focused one. Ctrl+Shift+K
-  (`threads-header.chat`) switches too. Each tab keeps its choice (shared `threads.chat`, `{tab:
-  address}`), across restarts; a chat whose terminal ended goes back to the terminals. A click that
-  looks at an agent in such a tab (`jumpTo`) moves the chat to it if it runs Claude, else shows the
-  terminals.
-- **How**: the layout's `view` stack holds `main` (the tab's panes) and `chat` (`terminal-chat` with
-  props `{follow: "threads.chat", stack: "view", child: "chat", back: "main"}`, padding [6, 8]); threads-header's 300 ms timer (`actions.js` `guardChat`) selects the one the
-  shown tab chose. Files expanded (F11) hides the stack whichever shows. The details card floats
-  over the stack (not `main`), so it shows over the chat too. The rows' drawing is `timeline.js`,
-  the foot `composer.js`; everything about Claude Code goes through its provider
-  (`providers/claude.js`, below).
 - **The mod, on its own** (`terminal-chat`, in any layout; Threads uses the same folder): a copy's
   props say where it is. `{terminal}`: a pane beside that terminal, shown while its tab shows.
   `{follow, stack, child, back}`: a layout block showing the terminal a shared map (`{tab:
   address}`) names for the shown tab, shown while the stack's active child is `child`; its
-  terminal button drops the tab's entry and selects `back`. Neither (the palette's **Chat with
-  agent**, `mod.open`, a 280 x 220 overlay): the shown tab's agents a provider owns, the focused
+  terminal button drops the tab's entry and selects `back`. Neither (the palette's **Open Agent Chat**, `mod.open`, a 280 x 220 overlay): the shown tab's agents a provider owns, the focused
   first; one opens at once as a pane split right of its terminal (`pane.split {pane, mod, props:
-  {terminal}}`; an unnamed chat pane is renamed Chat), more list as 30 px rows (program icon, title, status dot) to pick, none says
-  "No agent in this tab to chat with". The UI says the provider's name ("Message Claude",
+  {terminal}}`; an unnamed chat pane is renamed Agent Chat), more list as 30 px rows (program icon, title, status dot) to pick, none says
+  "No local Claude Code agent in this tab". The UI says the provider's name ("Message Claude",
   "Claude has exited in this terminal"); its own names are neutral: data in `data/terminal-chat`,
   shared `terminal-chat.queue`, key actions `terminal-chat-up`…, flags `TerminalChatUp`.
 - **Providers** (`providers/index.js` lists them; `providerOf(agent, terminal)` picks the one
@@ -689,8 +891,9 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     the queue and go once it closes. Long terminal questions scroll above their action buttons.
   - Messages queued while Claude works: right-aligned bubbles, 1 px dashed 16% white, radius 12, no fill,
     radius 16; under each a clock and "Queued · next" (#n), Steer now (the first), Edit (back into
-    the box) and Remove; past two, "Show all n queued". The first goes once Claude is free. Leaving
-    the chat with a queue hands it to Claude Code's own queue.
+    the box) and Remove; past two, "Show all n queued". The first goes once Claude is free. In Threads,
+    hiding Agent Chat preserves the queue under the terminal address and session ID.
+    A standalone pane keeps its handoff to Claude Code’s own queue.
   - Above the box, 12 px `muted`: Claude has exited in this terminal (Show the terminal), Can't
     read new messages… (trying again), and a note (why a send was refused, `circle-alert`, ✕).
   - The box (composer): `surface`, 1 px 9% white, radius 16. Pictures waiting to go in 56 px chips with
@@ -735,7 +938,7 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     tokens, the selection) while the chat switches between them, until Herdr restarts.
   - Usage (usage.js): on the right of the chip row, the context (an 18 px ring, 2.4 px stroke on
     #34343a, filled clockwise from the top in `accent`, then the tokens used: 197K) and, with
-    "Usage limits in chat" on, the 5-hour limit (5h 24%). 70% turns a chip, number or bar amber
+    "Usage limits in Agent Chat" on, the 5-hour limit (5h 24%). 70% turns a chip, number or bar amber
     (`working`), 90% red (`blocked`). Either chip opens its chip card (below)
     over that chip, its right edge on the chip's, 300 px, padding 10 / 12 inside: Context (197K / 1M · 20%, a
     6 px bar on #2c2c31 in `accent`, a 2 px tick at the estimated threshold, Until auto-compact (est.)), then
@@ -749,24 +952,8 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     says Turn on usage limits (opens Settings > Look where the layout has the
     switch; else it turns the chat's own on, and Turn off usage limits shows under the limits) and
     guesses no limits.
-  - "Usage limits in chat" (the layout's `usage_limits` switch, off by default; where a layout
-    has none, the chat's own in `data/terminal-chat/options.json`, set by the card's Turn on / Turn
-    off usage limits; a layout's value is kept as the chat's own so another layout doesn't turn
-    it off; relay.js): Claude Code hands the limits only to its status line command, so on puts
-    the chat's relay in front of that command in Claude's settings.json (CLAUDE_CONFIG_DIR's,
-    else ~/.claude's): `node ".../terminal-chat/providers/claude/usage-relay.cjs"
-    "<data>/terminal-chat/usage" | <their command>` (`--quiet` alone
-    when they had none; Python or PowerShell when there is no node). The relay passes the text on
-    unchanged, so their status line prints as before, and keeps rate_limits and the window in
-    `<session>.json`. Only statusLine changes; the file is backed up first; off writes the old
-    value back as it was (the whole file byte for byte when nothing else changed since) and leaves
-    a status line they changed since alone. Claude Code reloads its settings, so running sessions
-    follow. The chat reads the session's file with the screen (2 s while Claude works, 20 s
-    otherwise) and when the card opens.
-    TRANSITION(0.2): a relay turned on while the chat was `threads-chat` still runs
-    `mods/threads-chat/usage-relay.*` into `data/threads-chat/usage`; install.ps1 keeps those
-    files (terminal-chat's) while Claude's settings name them, the chat reads both folders (the
-    newer file) and that state, and turning the switch off and on moves the command over.
+  - **Usage limits in Agent Chat** uses the shared status line protocol described under
+    Conversation view. Only matching session reports are eligible. Use the newest one.
   - Chip cards (ChatGPT's): what a chip opens pops up right over it, lined up with it (left edges
     for the model and mode chips, right edges for context and 5h), 6 px above it, as wide as it
     needs (300 px; the mode menu 320): `popover`, 1 px 16% white (`look.js` `lineStrong`), radius
@@ -1176,7 +1363,7 @@ projects. It leans on what Claude Code does itself instead of doing it again.
   - `work` column: `header` (`threads-header`, 52 px, `window_drag`) and `work-body` row with
     the `view` stack of `main` (`tab: "active"`, padding [6, 8], pane frame radius 8, gap 8,
     `veil: 0.3`, header `threads-pane` 30 px, `lone: false`; floating `details` =
-    `threads-details` on the right edge, align start) and `chat` (`terminal-chat`, props `follow`, padding [6, 8]),
+    `threads-details` on the right edge, align start), `timeline` (`timeline-terminal-chat`) and `chat` (`terminal-chat`), both with props `follow` and padding [6, 8],
     and `panel` (hidden column: `panel-tabs` = `threads-panel` 44 px, stack
     `panel-body` of `agents` = `threads-agents`, `mentions` = `threads-mentions`,
     `files` = `threads-files`, `changes` = `threads-changes`, and the run-time `watch` column).
@@ -1191,7 +1378,7 @@ projects. It leans on what Claude Code does itself instead of doing it again.
   `threads-agents`, `threads-new`, `threads-menu`, `threads-pane` (clone of `pane`),
   `threads-changes` (clone of `changes`), `threads-mentions`, `threads-files` (tree, preview,
   menu and dialogs, `link.js`; `lib/` from huntaway-files), `threads-goto`. `threads-new` has
-  `folders.js` (folder search, from huntaway-newspace). `terminal-chat` (chat mode, also a mod
+  `folders.js` (folder search, from huntaway-newspace). `timeline-terminal-chat` and `terminal-chat` (each also a mod
   on its own; no `shared/` files; its rules are tested by `node tests/chat.test.mjs`). `shared/model.js` is the thread model, `shared/actions.js` what
   the mods do to the window (watch, jump, open a file, put text in a prompt), `shared/refs.js`
   finds references in text; `install.ps1` copies them into every mod (mods can't import across

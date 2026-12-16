@@ -1,15 +1,15 @@
-# Terminal Chat
+# Agent Chat
 
-Your terminal agent, as a chat — switch back any time. A Claude Code agent as a conversation, for any Herdr layout, laid out like T3 Code's chat: your
+Your terminal agent, as a chat — switch back any time. A local Claude Code agent as a conversation, for any Herdr layout, laid out like T3 Code's chat: your
 messages and its replies, the tool calls between them folded into lines you can open, a box with
 `/` commands, `@` files, pasted pictures, model, effort and permission chips, and how full the
 context is. The agent keeps running in its terminal: the chat reads its session log and its
-screen, and types into it. It is the Threads layout's chat mode; `threads/RECIPE.md` ("Chat mode")
+screen, and types into it. In Threads, select Agent Chat in Settings > Look > Conversation view. `threads/RECIPE.md` ("Agent Chat")
 describes every part of the look and behaviour, which is the same here.
 
 ## Where it shows
 
-- **A pane** beside the agent's terminal, from the command palette's **Chat with agent**
+- **A pane** beside the agent's terminal, from the command palette's **Open Agent Chat**
   (`mod.open terminal-chat`): with one agent in the shown tab its chat opens at once, split right of
   its terminal; with several, a 280 x 220 list picks one (program icon, title, status dot). The
   pane's props are `{ "terminal": "<address>" }`; it closes like any pane.
@@ -21,7 +21,7 @@ describes every part of the look and behaviour, which is the same here.
 
 ## Reading and delivery
 
-In Threads, Settings > Look > Chat appearance offers Default and Follow terminal. Default uses
+In Threads, Settings > Look > Agent Chat appearance offers Default and Follow terminal. Default uses
 14 px messages with separate English and Chinese fonts. Each Markdown block uses one family.
 Follow terminal uses the terminal's font, size and weight. Layouts without that choice use
 Default. Both modes centre the composer and messages in a column up to 736 px wide.
@@ -46,9 +46,9 @@ UI says ("Message Claude"). Claude Code's is `providers/claude.js`, its files in
 The context card's 5-hour and 7-day limits need Claude Code's status line: **Turn on usage
 limits** puts a small relay (`providers/claude/usage-relay.cjs`, or `.py` / `.ps1` without Node) in
 front of the status line command in Claude Code's settings.json, which then looks the same; the
-old value is backed up and **Turn off usage limits** puts it back. A layout with a
-`usage_limits` option (Threads: Settings > Look) decides instead. Turn it off before removing the
-mod, or Claude Code's status line runs a file that is gone.
+original value is saved. Threads uses **Usage limits in Agent Chat** (`usage_limits`).
+Timeline has a separate switch. Both can read the same local relay without wrapping it twice.
+Turn both off before removing either package. The last switch restores the previous command.
 
 ## Files
 

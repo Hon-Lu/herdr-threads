@@ -32,11 +32,12 @@ for the mod API. Many patterns come from the sibling `herdr-huntaway` repo.
   (Apache 2.0; their first line says so).
 - A change in look or behavior also updates `threads/RECIPE.md`, and `README.md` if users see it.
 
-- `terminal-chat` (chat mode) also works alone and imports nothing from `threads/shared`; Threads
-  shows the same mod in its `view` stack (props `follow`). Anything about one agent program goes in
-  its provider (`providers/claude.js` and `providers/claude/`), names elsewhere stay neutral, and
-  the UI says the provider's `name`. Its look (sizes, corners, the card colour, motion) is one set in
-  `look.js`; `install.ps1` copies it into `threads-header` for the Chat | Terminal switch. Rules: `node tests/chat.test.mjs`.
+- `timeline-terminal-chat` (Timeline) and `terminal-chat` (Agent Chat) each work alone. Neither
+  imports from `threads/shared` or the other mod. Threads uses the same mods in its `view` stack.
+  Keep agent-specific behavior in the provider and use its `name` in the UI. Each mod has its
+  own `look.js`. `install.ps1 -Sync` copies Timeline's look to `threads-header` and copies the two
+  status line helpers from `threads/claude-usage/` into both providers. Edit those helpers at the
+  source. Run `node --test tests/console-*.test.mjs tests/chat*.test.mjs tests/conversation-*.test.mjs`.
 - `herdr-claude-bot` imports nothing from `threads/shared` (it must work alone): its rules are in
   `core.js`, tested by `node tests/herdr-claude-bot.test.mjs`. It uses Claude Code's own files
   (CLAUDE.md, `.claude/rules`, `.claude/settings.json`, auto memory) instead of its own. Keep what agents are told short: what the mod

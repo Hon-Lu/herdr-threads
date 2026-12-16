@@ -37,6 +37,8 @@ function fixture() {
     ...sent, wantedKeys, deliveryButtons, font: () => ({ size: 14 }), View: class {}, Diagrams: class {}, appHome: () => "", exec() {},
     home: () => "C:/Users/a", window: () => ({ platform: "windows" }),
     terminals: () => [{ address: "t1", status: { state: f.status } }], agents: () => [], panes: () => [],
+    activeTab: () => "a", layoutOptions: () => ({ conversation_view: f.choice }),
+    layout: () => ({ id: "view", active: f.choice }), findNode: node => node,
     shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), providerOf: () => null,
     hc: async (args) => {
       events.push(args.join(" "));
@@ -75,7 +77,7 @@ function fixture() {
   };
   f.finish = async () => { while (tasks.length) await tasks.shift(); };
   f.esc = () => view.keyDown({ key: "escape" }, cx);
-  return Object.assign(f, { view, cx });
+  return Object.assign(f, { view, cx, store });
 }
 
 {
@@ -390,4 +392,31 @@ for (const ending of [reply, interrupted]) {
   assert.ok(!f.events.includes("keys t1 ctrl+c"), "don't discard an unrelated terminal draft");
   assert.equal(f.view.rows.length, 1);
   console.log("ok   a different draft is preserved even if it predates both screen reads");
+}
+
+{
+  const f = fixture();
+  f.view.where = { follow: "threads.chat", stack: "view", child: "chat" };
+  f.store.set("threads.chat", { a: "t1" });
+  f.choice = "chat";
+  f.view.setQueue([{ text: "only in this conversation", images: [] }]);
+  const valid = f.view.currentTarget();
+  assert.equal(valid(), true);
+  f.choice = "timeline";
+  assert.equal(valid(), false);
+  f.view.stop();
+  await turn();
+  assert.deepEqual(f.events, []);
+  assert.equal(f.view.queue()[0]?.text, "only in this conversation");
+  f.view.sess = { id: "two" };
+  assert.deepEqual(f.view.queue(), []);
+  f.view.sess = { id: "one" };
+  f.choice = "chat";
+  assert.equal(f.view.queue().length, 1);
+  f.view.sess = null;
+  f.text = "keep until identified";
+  f.view.submit(f.cx);
+  assert.equal(f.text, "keep until identified");
+  assert.deepEqual(f.events, []);
+  console.log("ok   changing the conversation view neither pastes nor transfers a queue into another session");
 }
