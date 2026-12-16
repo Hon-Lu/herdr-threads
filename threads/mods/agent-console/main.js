@@ -13,6 +13,7 @@ import { claimRows, takenBack, prependDraft, deliveryState, messageStamp } from 
 import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
 import { draw, idOf, prepareMotion, setFont, font, fs, TS, historySkeleton } from "./timeline.js";
 import { ledger, pageOf, quoted } from "./ledger.js";
+import { ScrollRange } from "./scroll.js";
 import { findEntries, revealEntry } from "./search.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
@@ -156,6 +157,7 @@ export default class AgentConsole extends View {
     this.askPending = false; this.askSubmitting = false; this.verifiedPid = null;
     this.selection = null; this.excerpt = null; this.folded = new Set(); this.hoverRail = null; this.pageRows = [];
     this.histDraft = null; this.histRows = null; this.histText = null;
+    this.promptCaret = null; this.handledArrows = new Set();
     this.rows = []; this.tl = null; this.dirty = true; this.readAt = 0;
     this.modelWatch = null; this.modelReadUntil = 0; this.staleModel = null; this.staleEffort = null;
     this.model = null; this.receipts = null; this.usage = null; this.todos = null; this.pendingTool = null;
@@ -165,6 +167,7 @@ export default class AgentConsole extends View {
     this.rebaseDelivery = false;
     this.open = new Set(); this.selectingCode = new Set(); this.mw = 0; this.diagrams = diagramsOf();
     this.pageAnchor = null; this.seek = "end"; this.tail = null;
+    this.scrollSeek = this.range = null;
     this.scrollTurn = null; this.scrollDirection = 0; this.dragY = null;
     this.historyError = false; this.historySpace = 0; this.headSize = null; this.turnDigits = 2;
     this.ledgerCache = null; this.knownTurn = null; this.fileGroups = new Map();
@@ -886,7 +889,7 @@ export default class AgentConsole extends View {
       s.on("change", (_e, cx) => this.typed(cx));
       s.on("paste_other", (_e, cx) => this.pasteImage(cx));
       s.on("focus", (_e, cx) => { this.inputFocused = true; this.switchInput(this.placeholderNow(), cx); });
-      s.on("blur", () => { this.inputFocused = false; });
+      s.on("blur", () => { this.inputFocused = false; this.handledArrows.clear(); });
       return [kind, s];
     }));
     this.input = this.inputs.get(this.placeholderNow?.() ?? "idle") ?? this.inputs.get("idle");
@@ -950,6 +953,7 @@ export default class AgentConsole extends View {
 
   endHistory() {
     this.histAt = -1; this.histRows = null; this.histDraft = null; this.histText = null;
+    this.promptCaret = null;
   }
 
   /** A stable history while new messages arrive. Recalling /commands does not open a menu. */
@@ -958,13 +962,15 @@ export default class AgentConsole extends View {
       this.histRows = [...this.tl.history];
       this.histDraft = this.snapshot();
     }
-    this.histAt = key === "up" ? Math.min(this.histRows.length - 1, this.histAt + 1) : this.histAt - 1;
+    if (key === "up" && this.histAt === this.histRows.length - 1) return;
+    this.histAt += key === "up" ? 1 : -1;
     if (this.histAt < 0) { this.restoreSnapshot(this.histDraft, cx); return; }
     const text = this.histRows[this.histRows.length - 1 - this.histAt];
     this.histText = text; this.excerpt = null;
     this.images = []; this.input.set_value(text);
     const end = key === "up" && text.includes("\n") ? text.indexOf("\n") : text.length;
     this.input.set_selected_range({ start: end, end });
+    this.rememberCaret(true);
     cx.notify();
   }
 
@@ -1130,6 +1136,61 @@ export default class AgentConsole extends View {
             (k === "escape" && this.selectingCode.size) ||
             (this.search && ["up", "down", "escape"].includes(k))) this.keyDown(e, cx);
       });
+  }
+
+  // The textarea handles vertical motion before the wrapper sees a key. Its
+  // selection is in UTF-16, including chips. Remember it across parent renders:
+  // even an unrelated repaint can land between a native move and key-up.
+  rememberCaret(recalled = false) {
+    const { start, end } = this.input.selected_range();
+    this.promptCaret = { input: this.input, text: this.input.value(), start, end, recalled };
+  }
+
+  composerKeys(box) {
+    const keys = this.wantedKeys();
+    if (!this.menu && !this.slash && !this.search) {
+      if (this.promptCaret?.input !== this.input || this.promptCaret.text !== this.input.value()) this.rememberCaret();
+      // Keep fast repeat on an empty prompt and a freshly recalled entry.
+      // At eight rows auto-grow stops, so only the editor knows where a
+      // visual line ends. The absolute end is always on the last row.
+      const { text, recalled, end } = this.promptCaret;
+      if (text) {
+        const rows = recalled ? text.split("\n", 8).length : 0;
+        const fits = rows > 0 && rows < 8 && this.promptHeight < (rows + 1) * this.reading.line - 1;
+        if (!fits && !(recalled && this.handledArrows.has("up"))) keys.delete("up");
+        if (!recalled || end !== text.length) keys.delete("down");
+      }
+    }
+    const dispatch = (e, cx) => {
+      const key = e.keystroke ?? e.key;
+      if (key === "up" || key === "down") {
+        if (!keys.has(key)) return;
+        this.handledArrows.add(key);
+      }
+      this.keyDown(e, cx);
+    };
+    for (const key of KEYS) box.on_action(`agent-console-${key}`, (_e, cx) => dispatch({ keystroke: key }, cx));
+    return box.key_context(keyContext(keys)).on_key_down(dispatch)
+      .on_key_up((e, cx) => this.promptMoved(e, cx))
+      .on_window_mouse_up("left", (_e, cx) => this.promptMoved(null, cx));
+  }
+
+  promptMoved(e, cx) {
+    const key = e?.keystroke ?? e?.key;
+    // Direction changes can overlap. Consume each action's release once.
+    const handled = this.handledArrows.delete(e?.key ?? key);
+    if (this.menu || this.slash || this.preview || this.usageOpen || this.search) return;
+    const before = this.promptCaret;
+    const { start, end } = this.input.selected_range();
+    if (before?.input !== this.input || before.start !== start || before.end !== end || before.text !== this.input.value()) {
+      this.rememberCaret();
+      if (before?.recalled) cx.notify();
+      return;
+    }
+    if (handled && key === "up" && before.recalled) cx.notify();
+    // No movement at the visual edge. Recheck eligibility (selection, IME,
+    // history and logical boundaries) without replaying a bound action.
+    if (!handled && (key === "up" || key === "down")) this.keyDown(e, cx);
   }
 
   wantedKeys() {
@@ -2364,6 +2425,7 @@ export default class AgentConsole extends View {
     const { list, open, folded, fileGroups, quiet, pinned, firstKey, tail, lastIndex } = this;
     const pageAnchor = pinned ? null : this.pageAnchor?.around ? firstKey : this.pageAnchor;
     const previous = { list, open, folded, fileGroups, quiet, pageAnchor, pinned, firstKey, tail, lastIndex,
+      range: this.range, historySpace: this.historySpace, headSize: this.headSize,
       pageRows: this.pageRows, turnAnchor: this.turnAnchor, nextPage: this.nextPage, earlier: this.earlier };
     this.searchInput.set_value("");
     const s = this.search = { previous, rows: this.rows, query: "", hits: [], at: -1, loading: false };
@@ -2378,13 +2440,14 @@ export default class AgentConsole extends View {
     // Use the private handle even before typing and when nothing matches.
     // Scrolling a blank search must not move the live conversation.
     this.list = this.searchList;
+    this.scrollSeek = this.dragY = this.range = null;
     this.scrollTurn = null; this.scrollDirection = 0;
     this.pinned = false;
     this.pageAnchor = pinned ? null : pageAnchor ?? firstKey;
     s.height = list.viewport_size?.().height;
     s.heights = new Map();
     this.seek = pinned ? "end" : firstKey ? {
-      key: firstKey, y: (this.W <= 670 ? 13 : 17) + this.historySpace - list.offset().y,
+      key: firstKey, y: (this.W <= 670 ? 13 : 17) + (previous.range?.top ?? 0) + this.historySpace - list.offset().y,
     } : "start";
     cx.timer.after(0, () => { if (this.search === s) this.searchInput.focus(); });
     cx.notify();
@@ -2395,6 +2458,7 @@ export default class AgentConsole extends View {
     if (!s) return;
     this.search = null;
     Object.assign(this, s.previous);
+    this.dragY = null;
     this.scrollTurn = null; this.scrollDirection = 0;
     this.hoverRail = this.selection = this.seek = null;
     if (this.fresh && this.firstKey) {
@@ -2527,9 +2591,15 @@ export default class AgentConsole extends View {
     else this.folded.add(key);
     this.selection = null;
     this.hoverRail = null;
-    // A long answer may start on the previous page. Its current page anchor
-    // disappears on collapse, so return to the original prompt in that case.
-    if (!this.pageRows.some(it => it.key === prompt)) return this.showPage(prompt, cx);
+    // A long answer's prompt can be outside the mounted rows. Its current
+    // anchor disappears on collapse, so reveal the original prompt.
+    if (!this.pageRows.some(it => it.key === prompt)) {
+      this.pageAnchor = prompt;
+      this.pinned = false;
+      this.seek = prompt;
+      cx.notify();
+      return;
+    }
     const latest = this.pageRows.findLast(it => it.turnKey != null)?.turnKey === key;
     if (this.pinned && (!opening || latest)) this.seek = "end";
     else {
@@ -2543,7 +2613,12 @@ export default class AgentConsole extends View {
   toggleQuiet(cx) {
     this.quiet = !this.quiet;
     this.selection = null;
-    if (!this.pinned) this.pageAnchor = this.turnAnchor;
+    if (!this.pinned) {
+      const y = (this.W <= 670 ? 13 : 17) + this.historySpace - this.list.offset().y;
+      const point = this.range?.readingPoint(y, this.list.viewport_size().height);
+      this.pageAnchor = point ? { around: point.key } : this.turnAnchor;
+      this.seek = point ?? this.turnAnchor;
+    }
     cx.notify();
   }
 
@@ -2551,12 +2626,6 @@ export default class AgentConsole extends View {
     this.scrollTurn = null; this.scrollDirection = 0;
     this.pageAnchor = null; this.pinned = true; this.fresh = 0;
     this.selection = null; this.seek = "end"; cx.notify();
-  }
-
-  showPage(anchor, cx) {
-    this.pageAnchor = anchor; this.pinned = false; this.selection = null;
-    this.seek = anchor.before ? "end" : "start";
-    cx.notify();
   }
 
   loadOlder(cx) {
@@ -2595,10 +2664,33 @@ export default class AgentConsole extends View {
   shiftWindow(cx, earlier, loaded = false) {
     const list = this.list, s = this.search, height = list.viewport_size().height;
     const y = list.offset().y, below = list.content_size().height - y - height;
-    const head = s ? 0 : this.historySpace;
-    const edge = head && earlier ? head + 400 : Math.min(260, height / 2);
-    const key = earlier ? this.firstKey : this.pageRows.at(-1)?.key;
-    if (!key || !height || (earlier ? y : below) > edge) return;
+    const head = s ? 0 : this.historySpace, gap = this.W <= 670 ? 13 : 17;
+    const range = this.range;
+    if (!range || !this.firstKey || !height || this.pinned) return;
+    const { top, bottom } = range;
+    // A reversal before the next paint may leave part of the viewport
+    // beyond the opposite edge of the mounted rows.
+    if (this.earlier && y < top) earlier = true;
+    else if (this.nextPage && below < bottom) earlier = false;
+    const key = earlier ? this.firstKey : this.pageRows.at(-1).key;
+    // Dragging the native thumb can skip any number of mounted windows.
+    // A jump to an endpoint must never require another wheel gesture.
+    if (!loaded && ((y <= 1 && this.earlier) || (below <= 3 && this.nextPage))) {
+      this.pageAnchor = y <= 1 ? range.items[0].key : null;
+      this.seek = y <= 1 ? "start" : "end";
+      cx.notify();
+      return;
+    }
+    const target = !loaded && range.target(y, below, height, head, gap);
+    if (target) {
+      this.pageAnchor = { around: target.key };
+      this.seek = target;
+      cx.notify();
+      return;
+    }
+    const distance = earlier ? y - top : below - bottom;
+    const edge = head && earlier ? head + 400 : Math.max(480, height);
+    if (distance > edge) return;
     if (earlier && !this.earlier && !loaded) {
       if (s?.history && !s.loading && !s.error) {
         s.loading = true;
@@ -2607,28 +2699,55 @@ export default class AgentConsole extends View {
       return;
     }
     if (!earlier && !this.nextPage) return;
-    const gap = this.W <= 670 ? 13 : 17;
-    // A clipped head can gain top padding or lose a repeated speaker label.
-    // Its bottom is the stable edge when we know the old measured height.
+    // A merged command or tool group may change its height on prepend.
+    // Use its bottom edge when we know the previous measured height.
     const measured = earlier && !s && this.headSize?.key === key ? this.headSize.height : 0;
     const fallback = earlier ? this.pageRows[1]?.key : key;
     this.pageAnchor = { around: key, fallback };
-    this.seek = earlier ? { key, fallback, after: !!measured, y: gap + head + measured - y, height }
-      : { key: this.tail, fallback, after: true, y: height + below - (gap - 5), height };
+    this.seek = earlier ? { key, fallback, after: !!measured, y: gap + head + top + measured - y, height }
+      : { key: this.tail, fallback, after: true, y: height + below - bottom - (gap - 5), height };
     this.pinned = false;
     cx.notify();
   }
 
   updatePin(cx) {
     const list = this.list;
-    const bottom = !this.nextPage && list.offset().y + list.viewport_size().height >= list.content_size().height - 3;
+    const bottom = list.offset().y + list.viewport_size().height >= list.content_size().height - 3;
     if (bottom === this.pinned) return;
     this.pinned = bottom; this.pageAnchor = bottom ? null : this.firstKey;
-    if (bottom) this.fresh = 0;
+    if (bottom) {
+      this.fresh = 0;
+      if (this.nextPage) this.seek = "end";
+    }
     cx.notify();
   }
 
+  trackDrag(cx, released, e) {
+    const list = this.list, y = list.offset().y;
+    let before = this.dragY;
+    if (before == null) {
+      // GPUI consumes mouse-down on its own scrollbar. The passive window
+      // events still report the native offset, even on release outside the bar.
+      const last = list.content_size().height - list.viewport_size().height;
+      const low = this.range.top, high = last - this.range.bottom;
+      const point = e.local_position, bounds = e.bounds;
+      const onBar = point && bounds && point.x >= bounds.width - 18 * (this.z || 1) &&
+        point.x <= bounds.width && point.y >= 0 && point.y <= bounds.height;
+      if (!onBar && y >= low && y <= high) return;
+      before = this.pinned ? last : Math.max(low, Math.min(high, y));
+      if (!this.pinned && !this.search && last - y <= 3 && before === y) this.scrolled(cx);
+    }
+    this.dragY = released ? null : y;
+    if (before !== y) this.scrolled(cx, before - y);
+  }
+
   scrolled(cx, delta = 0) {
+    // A fast drag can cross several windows before GPUI paints even one.
+    // Supersede only an unpainted scroll request, never a search or fold.
+    if (this.seek && this.seek === this.scrollSeek) {
+      this.seek = null;
+      this.pageAnchor = this.pinned ? null : this.firstKey;
+    }
     const s = this.search, list = this.list, scope = this.scope, anchor = this.pageAnchor;
     if (s) {
       if (this.seek?.corrected && this.seek === s.aim) this.seek = null;
@@ -2645,6 +2764,7 @@ export default class AgentConsole extends View {
           this.pageAnchor !== anchor || this.seek || this.paused) return;
       if (!s) this.updatePin(cx);
       if (delta) this.shiftWindow(cx, delta > 0);
+      this.scrollSeek = this.seek;
     });
   }
 
@@ -2665,7 +2785,7 @@ export default class AgentConsole extends View {
     const pending = this.search ? [] : this.pending_sends;
     const steps = pending.length ? this.ledgerCache.items.slice() : this.ledgerCache.items;
     for (const r of pending) steps.push({ kind: "pending", key: "pending|" + r.at, r });
-    const page = pageOf(steps, this.pinned && !this.search ? null : this.pageAnchor);
+    const page = pageOf(steps, this.pinned && !this.search ? null : this.pageAnchor, undefined, true);
     const previousHead = this.firstKey;
     this.pageRows = page.rows;
     // A folded or paged-out block must not keep intercepting Esc in the
@@ -2681,6 +2801,12 @@ export default class AgentConsole extends View {
     this.turnAnchor = page.rows.find(x => x.kind !== "ops")?.key;
     this.nextPage = page.next;
     const rows = presentPage(withFileRows(page.rows, this.fileIndex, page.rows.length, this.localFiles, this.fileGroups), this.turnDigits);
+    // The slice boundary is not a new turn. Keep the same gaps and author
+    // labels when a measured row moves between the middle and either edge.
+    if (page.start && rows.length) rows[0].pageStart = false;
+    const range = this.range ??= new ScrollRange(search?.previous?.range);
+    const oldTop = range.top + (search ? 0 : this.historySpace);
+    range.layout(steps, page, rows, w, this.reading);
     prepareMotion(this, rows, onScreen, cx);
     if (onScreen) this.checkLinks(rows, cx);
     // GPUI excludes the scroller's own margin from its scroll range. Keep
@@ -2689,17 +2815,8 @@ export default class AgentConsole extends View {
     const elements = [div().h(gap).flex_none()];
     this.earlier = !!page.previous;
     if (!search) {
-      // Keep the reserved space if a prefetch finished after a direction
-      // change. Removing it before the next window shift moves every row.
       const waiting = !page.previous && this.log?.start > 0;
-      const reserved = this.historySpace;
-      const buffered = page.previous && reserved && retained && !this.pinned;
-      this.historySpace = waiting || buffered ? 168 : 0;
-      if (reserved && !this.historySpace && retained && !this.seek && !this.pinned && this.firstKey) {
-        // The final range may consist entirely of metadata. Remove the
-        // placeholder without moving the text underneath the reader.
-        this.seek = { key: this.firstKey, y: gap + reserved - this.list.offset().y, height: this.list.viewport_size().height };
-      }
+      this.historySpace = waiting ? 168 : 0;
       if (this.historySpace) {
         const log = this.log;
         const retry = waiting && this.historyError ? cx => {
@@ -2718,6 +2835,12 @@ export default class AgentConsole extends View {
         }
       }
     }
+    // Receiving an older range or changing the reading width can move the
+    // upper spacer. Leave the reader on the same content, even after reversal.
+    if (oldTop !== range.top + (search ? 0 : this.historySpace) && retained && !this.seek && !this.pinned && this.firstKey) {
+      this.seek = { key: this.firstKey, y: gap + oldTop - this.list.offset().y, height: this.list.viewport_size().height };
+    }
+    if (range.top) elements.push(div().h(range.top).flex_none());
     const firstRow = elements.length;
     // A panel resize reflows the rows before the highlighted text. Keep
     // the result visible only until the reader scrolls away from it.
@@ -2748,12 +2871,15 @@ export default class AgentConsole extends View {
       elements.push(div().id("row-" + idOf(it.key)).w(w).flex_none().min_w(0)
         .child(draw(this, it, t, w))
         .on_size_change((_size, cx) => {
+          if (range !== this.range) return;
+          range.measure(it.key, _size.height / (this.z || 1));
           if (search) return measured(_size, it.key, cx);
           if (!this.search && it.key === this.firstKey) this.headSize = { key: it.key, height: _size.height / (this.z || 1) };
           // Markdown and pictures can gain height after their first layout.
           if (this.pinned && !this.search && this.lastIndex != null) this.list.scroll_to_item(this.lastIndex);
         }));
     }
+    if (range.bottom) elements.push(div().h(range.bottom).flex_none());
     elements.push(div().h(gap - 5).flex_none()); // The composer adds 5 px above its border.
     if (aim) {
       let i = rows.findIndex(it => it.key === aim.key);
@@ -2772,9 +2898,10 @@ export default class AgentConsole extends View {
       }
     }
     this.lastIndex = elements.length - 1;
-    const dest = this.seek || (this.pinned && !this.search && this.tail !== rows.at(-1)?.key ? "end" : null);
+    const movedEnd = this.tail !== rows.at(-1)?.key || oldTop !== range.top + this.historySpace;
+    const dest = this.seek || (this.pinned && !search && movedEnd ? "end" : null);
     this.tail = rows.at(-1)?.key;
-    this.seek = null;
+    this.scrollSeek = this.seek = null;
     if (dest === "end" || dest === "start") this.list.scroll_to_item(dest === "end" ? this.lastIndex : 0);
     else if (dest && !aim) {
       const i = rows.findIndex(it => it.key === dest);
@@ -2791,10 +2918,11 @@ export default class AgentConsole extends View {
         this.dragY = this.list.offset().y;
       })
       .on_scroll_wheel((e, cx) => { if (e?.delta?.y) this.scrolled(cx, e.delta.y); })
-      .on_mouse_up("left", (_e, cx) => {
-        const y = this.list.offset().y;
-        this.scrolled(cx, (this.dragY ?? y) - y);
-        this.dragY = null;
+      .on_window_mouse_move((e, cx) => {
+        if (e.pressed_button === "left" && this.range === range) this.trackDrag(cx, false, e);
+      })
+      .on_window_mouse_up("left", (e, cx) => {
+        if (this.range === range) this.trackDrag(cx, true, e);
       })
       .children(elements);
   }
@@ -2898,8 +3026,7 @@ export default class AgentConsole extends View {
         .child(div().flex_1().min_w(0).truncate().child(`Can't read new messages: ${this.readError} · trying again`))))
       .when(Boolean(this.note), (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12)).child(div().flex_1().min_w(0).child(this.note))
         .child(div().id("note-x").cursor_pointer().text_color(t.dim).on_click((_e, cx) => { this.note = null; cx.notify(); }).child(icon("x", 12)))))
-      .child(KEYS.reduce((el, key) => el.on_action(`agent-console-${key}`, (_e, cx) => { this.keyDown({ keystroke: key }, cx); }),
-        v_flex().id("composer-keys").flex_none().key_context(keyContext(this.wantedKeys())).w(w).on_key_down((e, cx) => this.keyDown(e, cx)))
+      .child(this.composerKeys(v_flex().id("composer-keys").flex_none().w(w))
         .when(Boolean(drawer), (v) => v.child(drawer))
         .child(composer(this, t, w)));
     // Position the return action inside the transcript. Its bottom edge

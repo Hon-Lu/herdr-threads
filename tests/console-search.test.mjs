@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { findEntries, revealEntry } from "../threads/mods/agent-console/search.js";
+import { ScrollRange } from "../threads/mods/agent-console/scroll.js";
 import { ledger, pageOf } from "../threads/mods/agent-console/ledger.js";
 import { askAnswers, askQuestions, buildTimeline } from "../threads/mods/agent-console/providers/claude/parse.js";
 import { bindings, keyContext, wantedKeys } from "../threads/mods/agent-console/keys.js";
@@ -16,7 +17,7 @@ function element() {
   const props = {};
   return new Proxy({ props }, {
     get: (target, op, api) => op === "props" ? props : (value, callback) => {
-      props[op] = op === "on_mouse_down" ? callback : value;
+      props[op] = ["on_mouse_down", "on_mouse_up", "on_window_mouse_up"].includes(op) ? callback : value;
       return api;
     },
   });
@@ -29,6 +30,7 @@ function scrollHandle(height = 400) {
     viewport_size: () => ({ height }), set(y) { offset = y; },
     scroll_to_item(i) { this.calls++; target = i; },
     layout(el) {
+      this.events = el.props;
       content = 0;
       const bounds = el.props.children.map(({ props: p }) => {
         const top = content + (p.mt ?? 0);
@@ -49,11 +51,11 @@ function scrollHandle(height = 400) {
 
 const host = {
   View: class {}, Diagrams: class {}, appHome: () => "C:/demo", exec: () => assert.fail("unexpected exec"),
-  findEntries, revealEntry, ledger, wantedKeys, keyContext, pageOf,
+  findEntries, revealEntry, ledger, wantedKeys, keyContext, pageOf, ScrollRange,
   div: element, v_flex: element, h_flex: element, idOf: key => key, TS: { meta: () => 12 },
   draw: (_view, it) => it, prepareMotion() {}, presentPage: items => items,
   historySkeleton: (t, w, loading, retry) => element().h(168),
-  withFileRows: items => items.flatMap(it => it.r.file ? [it, { key: "file|" + it.key, r: { height: 32 } }] : [it]),
+  withFileRows: items => items.flatMap(it => it.r.file ? [it, { kind: "file", origin: it.key, key: "file|" + it.key, r: { height: 32 } }] : [it]),
 };
 const Console = new Function(...Object.keys(host), source + "\nreturn AgentConsole;")(...Object.values(host));
 
@@ -360,8 +362,9 @@ function scrolling(rows) {
   const live = scrollHandle(), results = scrollHandle();
   Object.assign(v, { W: 900, H: 500, z: 1.25, list: live, searchList: results, pageAnchor: "user|u:70", seek: null });
   const render = () => v.list.layout(v.renderLedger({}, 860, 20, false, cx));
-  render();
-  live.set(710);
+  v.consoleFocus = { focus() {} };
+  const base = render().find(row => row.key === "user|u:70").top;
+  live.set(base + 710);
   v.openSearch(cx);
   render();
   return { ...f, live, results, render };
@@ -375,7 +378,7 @@ const longRows = () => Array.from({ length: 206 }, (_, i) => ({
 test("Search retains context on both sides and never seeks again on ordinary renders", () => {
   const f = scrolling(longRows());
   const { v, results, render } = f;
-  assert.equal(results.offset().y, 710, "opening search keeps the live transcript at the same offset");
+  assert.equal(results.offset().y, f.live.offset().y, "opening search keeps the live transcript at the same offset");
   f.search("needle");
   const rows = render();
   const match = rows.find(it => it.key === "user|u:103");
@@ -384,60 +387,131 @@ test("Search retains context on both sides and never seeks again on ordinary ren
   assert.ok(rows.some(it => it.key === "user|u:104"));
   assert.ok(!rows.some(it => it.id === "older" || it.id === "newer"));
   const count = results.calls;
-  results.set(902);
+  const manual = results.offset().y + 90;
+  results.set(manual);
   render();
   assert.equal(results.calls, count);
-  assert.equal(results.offset().y, 902);
+  assert.equal(results.offset().y, manual);
   assert.equal(v.pageRows.length, 48);
 });
 
-test("Overlapping windows preserve screen position through repeated variable-height edge crossings", () => {
-  const f = scrolling(longRows());
-  const { v, cx, results, render } = f;
-  f.search("needle");
-  let rows = render();
-  for (const direction of [-1, 1, -1]) {
-    let windows = 0;
-    while (direction < 0 ? v.earlier : v.nextPage) {
-      assert.ok(++windows < 20, "each crossing advances into a new window");
-      const up = direction < 0;
-      results.set(up ? 58 : results.content_size().height - 467);
-      const edge = up ? v.firstKey : v.tail;
-      const position = () => rows.find(it => it.key === edge)[up ? "top" : "bottom"] - results.offset().y;
-      const before = position();
-      v.scrolled(cx, -direction);
-      v.scrolled(cx, -direction);
-      f.tick();
-      rows = render();
-      assert.equal(position(), before);
-      assert.equal(v.pageRows.length, 48);
-    }
-    assert.ok(windows > 2);
-    if (direction < 0) assert.equal(v.firstKey, "user|u:0");
-    else assert.equal(v.tail, "file|user|u:205");
+// The native scroll position is global. Only the nearby controls need to
+// exist, but none of the viewport should be left on either spacer.
+const bottomOf = list => list.content_size().height - list.viewport_size().height;
+function covered(rows, list) {
+  const controls = rows.filter(row => row.key);
+  const y = list.offset().y, end = y + list.viewport_size().height;
+  assert.ok(controls.length && controls.length <= 96, "render at most 48 rows with one file each");
+  assert.ok(controls[0].top <= y + 17 && controls.at(-1).bottom >= end - 12,
+    "real rows must cover the viewport between the two insets");
+  assert.ok(controls.some(row => row.bottom > y && row.top < end), "the thumb cannot land in a spacer");
+}
+
+// Model the initial native measurement of each visible row after layout.
+function measure(f, rows) {
+  for (const row of rows) {
+    if (row.key) row.resize({ height: (row.bottom - row.top) * f.v.z }, f.cx);
   }
-});
+  f.tick();
+  return f.render();
+}
+
+for (const search of [false, true]) {
+  const mode = search ? "Search" : "Live reading";
+  test(mode + " scrolls through the full range in both directions without shifting visible rows", () => {
+    const f = scrolling(longRows());
+    const { v, cx, render } = f;
+    if (search) f.search("needle");
+    else f.keys("escape");
+    f.tick();
+    const list = v.list;
+    let rows = measure(f, render());
+    for (const direction of [-1, 1, -1]) {
+      let turns = 0;
+      while (direction < 0 ? list.offset().y > 0 : list.offset().y < bottomOf(list)) {
+        assert.ok(++turns < 250, "smooth scrolling must make progress");
+        const y = Math.max(0, Math.min(bottomOf(list), list.offset().y + direction * 182));
+        // A normal wheel step shares at least one visible row with the
+        // previous frame. Its Y should change only by the wheel distance.
+        const shared = rows.find(row => row.key && row.bottom > y && row.top < y + list.viewport_size().height);
+        assert.ok(shared);
+        list.set(y);
+        v.scrolled(cx, -direction);
+        v.scrolled(cx, -direction);
+        f.tick();
+        rows = measure(f, render());
+        covered(rows, list);
+        const after = rows.find(row => row.key === shared.key);
+        assert.ok(after, "the shared row is still on screen");
+        assert.equal(after.top - list.offset().y, shared.top - y, "a window change must not jump");
+      }
+      if (direction < 0) assert.equal(rows.find(r => r.key).key, "user|u:0");
+      else {
+        assert.equal(rows.findLast(r => r.key).key, "file|user|u:205");
+        const measured = longRows().reduce((sum, r) => sum + r.height + 32, 17 + 12);
+        assert.equal(list.content_size().height, measured, "once traversed, all row and file heights count exactly once");
+      }
+      if (!search) assert.equal(v.pinned, direction > 0);
+    }
+  });
+
+  test(mode + " can drag straight to either end or any intermediate stop in a single gesture", () => {
+    const f = scrolling(longRows());
+    const { v, cx, render, live } = f;
+    if (!search) f.keys("escape");
+    f.tick();
+    const list = v.list, original = live.offset().y;
+    let rows = measure(f, render());
+    assert.ok(list.content_size().height > 206 * 44, "include rows outside the visible window in the native scroll range");
+    v.fresh = 2;
+    for (const fraction of [1, 0, 0.8, 0.1, 0.5, 1]) {
+      const events = list.events;
+      events.on_mouse_down({}, cx);
+      list.set(Math.round(fraction * bottomOf(list)));
+      events.on_window_mouse_move({ pressed_button: "left" }, cx);
+      events.on_window_mouse_up({}, cx);
+      f.tick();
+      rows = measure(f, render());
+      covered(rows, list);
+      if (fraction === 0) {
+        assert.equal(list.offset().y, 0);
+        assert.equal(rows.find(row => row.key).key, "user|u:0");
+      } else if (fraction === 1) {
+        assert.equal(list.offset().y, bottomOf(list));
+        assert.equal(rows.findLast(row => row.key).key, "file|user|u:205");
+      } else {
+        assert.ok(Math.abs(list.offset().y / bottomOf(list) - fraction) < 0.1, "settle near the requested fraction");
+      }
+      if (search) assert.equal(live.offset().y, original, "search has an independent handle");
+      else {
+        assert.equal(v.pinned, fraction === 1);
+        assert.equal(v.fresh, 0);
+      }
+    }
+  });
+}
 
 test("Blank and missing queries scroll independently, even with a late wheel event on Escape", () => {
   const f = scrolling(longRows());
   const { v, results, render, cx, live } = f;
+  const original = live.offset().y;
   for (const query of ["", "missing"]) {
     f.search(query);
     render();
     assert.equal(v.list, results);
-    const first = v.firstKey;
-    results.set(0);
-    v.scrolled(cx, 1);
+    results.set(query ? bottomOf(results) : 0);
+    v.scrolled(cx, query ? -1 : 1);
     f.tick();
-    render();
-    assert.notEqual(v.firstKey, first);
+    const rows = render();
+    covered(rows, results);
+    assert.equal(query ? v.tail : v.firstKey, query ? "file|user|u:205" : "user|u:0");
   }
   v.scrolled(cx, 1);
   f.keys("escape");
   f.tick();
   const ordinary = render();
   assert.equal(v.list, live);
-  assert.equal(live.offset().y, 710);
+  assert.equal(live.offset().y, original);
   assert.equal(v.firstKey, "user|u:70");
   assert.ok(!ordinary.some(row => row.id === "older" || row.id === "newer"));
 });
@@ -529,12 +603,14 @@ test("A width change repositions the active match until the user scrolls manuall
   const hit = smaller.find(it => it.key === "user|u:103");
   assert.equal(results.calls, count + 1);
   assert.equal(hit.top - results.offset().y, 140);
-  results.set(900);
+  results.set(results.offset().y - 40);
+  const manual = hit.top - results.offset().y;
   v.scrolled(cx, 1);
   f.tick();
-  resize(810);
+  const wider = resize(810);
+  const same = wider.find(it => it.key === hit.key);
+  assert.equal(same.top - results.offset().y, manual, "resizing must not return the hit to the search target");
   assert.equal(results.calls, count + 1);
-  assert.equal(results.offset().y, 900);
 });
 
 test("Find follows focus in the transcript and is never a global or terminal binding", () => {
@@ -583,46 +659,28 @@ test("Find follows focus in the transcript and is never a global or terminal bin
   assert.equal(v.bindConsoleFind(null), null);
 });
 
-test("Live reading crosses overlapping windows in both directions and pins again only at the end", () => {
+test("New output follows the end without moving someone reading an earlier part of the log", () => {
   const f = scrolling(longRows());
   const { v, live, cx, render } = f;
   f.keys("escape");
   f.tick();
-  let rows = render();
-  assert.equal(v.firstKey, "user|u:70");
-  const cross = up => {
-    const first = v.firstKey;
-    const edge = up ? first : v.tail;
-    const position = () => rows.find(row => row.key === edge)[up ? "top" : "bottom"] - live.offset().y;
-    live.set(up ? 58 : live.content_size().height - live.viewport_size().height - 67);
-    const before = position();
-    v.scrolled(cx, up ? 1 : -1);
-    v.scrolled(cx, up ? 1 : -1);
-    f.tick();
-    rows = render();
-    assert.notEqual(v.firstKey, first, "crossing the threshold should shift the visible window");
-    assert.equal(v.pageRows.length, 48);
-    assert.equal(position(), before, "the shared edge must not move, including the appended file row");
-    assert.equal(v.pinned, false);
-  };
-  for (let i = 0; i < 3; i++) cross(true);
-  assert.equal(v.firstKey, "user|u:0");
-  assert.equal(v.earlier, false);
-  let windows = 0;
-  while (v.nextPage) {
-    assert.ok(++windows < 12, "each downward crossing must make progress");
-    cross(false);
-  }
-  assert.ok(windows > 3);
-  assert.equal(v.tail, "file|user|u:205");
-  v.fresh = 2;
-  live.set(live.content_size().height - live.viewport_size().height);
+  const rows = measure(f, render());
+  const anchor = rows.find(row => row.key && row.bottom > live.offset().y);
+  const y = anchor.top - live.offset().y;
+  const append = i => { v.rows = [...v.rows, { key: "u:" + i, kind: "user", text: "new", height: 92, file: true }]; };
+  append(206);
+  const updated = render();
+  assert.equal(updated.find(row => row.key === anchor.key).top - live.offset().y, y);
+  assert.equal(v.pinned, false);
+  live.set(bottomOf(live));
   v.scrolled(cx, -1);
   f.tick();
-  render();
+  assert.equal(render().findLast(row => row.key).key, "file|user|u:206");
   assert.equal(v.pinned, true);
-  assert.equal(v.fresh, 0);
-  assert.equal(live.offset().y + live.viewport_size().height, live.content_size().height);
+  append(207);
+  const last = measure(f, render());
+  assert.equal(last.findLast(row => row.key).key, "file|user|u:207");
+  assert.equal(live.offset().y, bottomOf(live));
 });
 
 for (const search of [false, true]) {
@@ -632,10 +690,15 @@ for (const search of [false, true]) {
     if (!search) f.keys("escape");
     f.tick();
     render();
-    const list = v.list, first = v.firstKey, tail = v.tail, calls = list.calls;
+    const list = v.list;
     assert.ok(v.earlier && v.nextPage);
     for (const toward of [1, -1]) {
-      const y = toward > 0 ? 58 : list.content_size().height - list.viewport_size().height - 67;
+      list.set(toward > 0 ? 0 : bottomOf(list));
+      v.scrolled(cx, toward);
+      f.tick();
+      measure(f, render());
+      const first = v.firstKey, tail = v.tail, calls = list.calls;
+      const y = toward > 0 ? 58 : bottomOf(list) - 67;
       for (const batch of [[0], [-toward], [toward, toward, -toward]]) {
         list.set(y);
         for (const delta of batch) v.scrolled(cx, delta);
@@ -694,7 +757,7 @@ function delayedHistory(rows = longRows().slice(0, 90)) {
     rebuild() { this.rows = this.log.records.slice(); this.fresh += 5; },
     checkLinks() {},
   });
-  const paint = (shown = false) => list.layout(v.renderLedger({}, 860, 20, shown, cx));
+  const paint = (shown = false) => v.list.layout(v.renderLedger({}, 860, 20, shown, cx));
   const scroll = (y, delta) => { list.set(y); v.scrolled(cx, delta); f.tick(); };
   paint();
   return { ...f, reads, list, log, paint, scroll };
@@ -723,36 +786,60 @@ test("live history prefetch is single flight and keeps the measured boundary bel
   assert.equal(v.historySpace, 0);
   assert.equal(next.find(r => r.key === edge).bottom - list.offset().y, y);
   assert.equal(v.fresh, 2, "history must not count as live arrivals");
-  assert.equal(v.firstKey, "user|u:156");
-  const before = v.firstKey;
+  assert.ok(next.some(row => row.key === "user|u:179"), "the newly available rows precede the shared boundary");
   v.rows = [...v.rows, { kind: "user", key: "new", text: "new" }];
-  paint();
-  assert.equal(v.firstKey, before);
+  assert.equal(paint().find(r => r.key === edge).bottom - list.offset().y, y);
 });
 
 test("a delayed older range does not pull the live window back after reversal, returning to end or switching sessions", async () => {
   for (const mode of ["reverse", "latest", "switch", "search"]) {
     const f = delayedHistory(), { v, reads, list, paint, scroll, cx } = f;
-    const first = v.firstKey;
+    const original = paint();
     scroll(350, 1);
     if (mode === "reverse") scroll(391, -1);
     if (mode === "latest") { v.goLatest(cx); paint(); }
     if (mode === "switch") v.reset(null);
+    const shared = original.find(row => row.key && row.bottom > list.offset().y);
+    const y = shared && shared.top - list.offset().y;
     if (mode === "search") { v.searchList = scrollHandle(); v.openSearch(cx); paint(); }
     reads[0].deliver(priorRows());
     await f.settle();
     if (mode === "switch") { assert.deepEqual(v.rows, []); continue; }
     if (mode === "search") { assert.ok(v.search); v.closeSearch(cx); }
-    const before = list.offset().y;
-    paint();
-    assert.equal(v.firstKey, mode === "latest" ? "user|u:42" : first);
-    assert.equal(list.offset().y, before);
+    const rows = paint();
     assert.equal(v.pinned, mode === "latest");
     assert.equal(v.older, false);
-    if (mode === "reverse") {
-      scroll(75, 1); paint();
-      assert.notEqual(v.firstKey, first, "prefetched rows are available on the next upward gesture");
+    if (mode === "latest") {
+      assert.equal(rows.findLast(row => row.key).key, "file|user|u:89");
+      assert.equal(list.offset().y, bottomOf(list));
+    } else {
+      assert.equal(rows.find(row => row.key === shared.key).top - list.offset().y, y);
     }
+    if (mode === "reverse") {
+      scroll(75, 1);
+      const earlier = paint();
+      assert.ok(earlier.some(row => row.key === "user|u:100"), "the newly loaded start is reachable in one move");
+    }
+    assert.equal(reads.length, 1);
+  }
+});
+
+test("A late SSH prepend leaves the actual last file reachable in one downward drag", async () => {
+  for (const during of [true, false]) {
+    const f = delayedHistory(), { v, reads, list, paint, scroll } = f;
+    scroll(250, 1);
+    assert.equal(reads.length, 1);
+    const drag = () => { scroll(bottomOf(list), -1); paint(); };
+    if (during) drag();
+    reads[0].deliver(priorRows());
+    await f.settle();
+    paint();
+    if (!during) drag();
+    const rows = paint();
+    assert.equal(v.pinned, true);
+    assert.equal(v.fresh, 0);
+    assert.equal(list.offset().y, bottomOf(list));
+    assert.equal(rows.findLast(row => row.key).key, "file|user|u:89");
     assert.equal(reads.length, 1);
   }
 });
@@ -802,7 +889,8 @@ test("a merged first command and a final empty range do not lose a reversed read
     const second = rows => rows.find(r => r.key === "user|u:0");
     scroll(220, 1); scroll(390, -1);
     const y = second(paint()).top - list.offset().y;
-    reads[0].deliver(merged ? [...priorRows(), command("before")] : []);
+    const earlier = priorRows().map(r => ({ ...r, key: "earlier:" + r.key }));
+    reads[0].deliver(merged ? [...earlier, command("before")] : []);
     await f.settle();
     assert.equal(second(paint())?.top - list.offset().y, y);
   }
@@ -859,7 +947,7 @@ test("Ctrl+F and Esc before a scheduled window shift is painted preserve the vis
   f.tick();
   const position = (rows, list) => rows.find(row => row.key === "user|u:70").top - list.offset().y;
   const ordinary = render();
-  live.set(58);
+  live.set(ordinary.find(row => row.key === "user|u:70").top + 58);
   const y = position(ordinary, live);
   v.scrolled(cx, 1);
   f.tick(); // The wheel callback has run, but the native list still shows the original window.
@@ -950,4 +1038,93 @@ test("An idle draft claims Escape only while a code block is selectable", () => 
   assert.equal(v.selection, null);
   assert.equal(v.wantedKeys().has("escape"), false);
   assert.deepEqual(draft, { text: "中文 🌘", range: { start: 1, end: 4 } });
+});
+
+test("A native thumb can consume mouse-down and cross multiple windows before the next frame", () => {
+  const f = scrolling(longRows()), { v, live, cx } = f;
+  f.keys("escape"); f.tick();
+  v.goLatest(cx);
+  measure(f, f.render());
+  const move = { pressed_button: "left", local_position: { x: 856, y: 210 }, bounds: { width: 860, height: 400 } };
+  const drag = stops => {
+    const events = live.events;
+    for (const at of stops) {
+      live.set(bottomOf(live) * at);
+      events.on_window_mouse_move(move, cx);
+      f.tick(); // Timers run while the old contents are still on screen.
+    }
+    events.on_window_mouse_up({}, cx);
+    f.tick();
+    const rows = measure(f, f.render());
+    covered(rows, live);
+    return rows;
+  };
+  drag([0.91, 0.78, 0.35, 0.13]);
+  assert.ok(Math.abs(live.offset().y / bottomOf(live) - 0.13) < 0.06);
+  assert.equal(v.pinned, false);
+  const rows = drag([0.42, 0.68, 0.8, 1]);
+  assert.equal(rows.findLast(row => row.key).key, "file|user|u:205");
+  assert.equal(live.offset().y, bottomOf(live));
+  assert.equal(v.pinned, true);
+});
+
+test("Folding a continued answer far from the start brings its own prompt into view", () => {
+  const parts = Array.from({ length: 80 }, (_, i) => ({ md: "Step " + i }));
+  const f = scrolling([...longRows().slice(0, 110), { kind: "user", key: "question", text: "question" },
+    { kind: "reply", key: "reply", parts }, ...longRows().slice(110)]);
+  const { v, live, cx } = f;
+  f.keys("escape"); f.tick();
+  v.pageAnchor = { around: "md|reply:47" };
+  v.seek = { key: "md|reply:47", y: 50, height: live.viewport_size().height };
+  measure(f, f.render());
+  assert.ok(!v.pageRows.some(row => row.key === "user|question"));
+  v.toggleTurn("question", cx);
+  const rows = measure(f, f.render());
+  const prompt = rows.find(row => row.key === "user|question");
+  assert.ok(prompt.top >= live.offset().y && prompt.bottom <= live.offset().y + live.viewport_size().height);
+  covered(rows, live);
+});
+
+test("Hiding and restoring tools above a middle reading position preserves the visible text", () => {
+  const log = longRows().flatMap((user, i) => [user,
+    { kind: "turn", key: "tool-" + i, items: [{ kind: "tool", tool: { id: String(i), name: "Read" } }] }]);
+  const f = scrolling(log), { live, v, cx } = f;
+  f.keys("escape"); f.tick();
+  const before = measure(f, f.render()).find(row => row.key?.startsWith("user|") && row.top >= live.offset().y);
+  const y = before.top - live.offset().y;
+  for (let i = 0; i < 2; i++) {
+    v.toggleQuiet(cx);
+    const rows = measure(f, f.render());
+    covered(rows, live);
+    assert.equal(rows.find(row => row.key === before.key)?.top - live.offset().y, y);
+  }
+});
+
+test("Reversing a quick drag just inside the lower spacer never exposes empty space", () => {
+  const f = scrolling(longRows()), { cx, v, live } = f;
+  f.keys("escape"); f.tick();
+  const rows = measure(f, f.render());
+  const tail = rows.findLast(row => row.key);
+  const y = tail.bottom - live.viewport_size().height + 90;
+  live.set(bottomOf(live) - 40);
+  v.scrolled(cx, -1); f.tick();
+  live.set(y);
+  v.scrolled(cx, 1); f.tick();
+  const next = measure(f, f.render());
+  covered(next, live);
+  assert.equal(next.find(row => row.key === tail.key).bottom - live.offset().y, tail.bottom - y);
+});
+
+test("The last collapsed prompt has real rows above it after folding a very long answer", () => {
+  const parts = Array.from({ length: 80 }, (_, i) => ({ md: "Step " + i }));
+  const f = scrolling([...longRows(), { kind: "user", key: "final", text: "last" },
+    { kind: "reply", key: "reply", parts }]);
+  const { v, live, cx } = f;
+  f.keys("escape"); f.tick();
+  v.goLatest(cx);
+  measure(f, f.render());
+  v.toggleTurn("final", cx);
+  const rows = measure(f, f.render());
+  covered(rows, live);
+  assert.equal(rows.findLast(row => row.key).key, "user|final");
 });

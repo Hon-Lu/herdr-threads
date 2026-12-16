@@ -151,10 +151,17 @@ a total, the card shows that total. **Status unknown** means the latest count co
 be verified. The same controls work in a Herdr SSH space.
 
 Scroll up to load older messages automatically. During a slow read, a placeholder
-appears above the conversation. Scroll back down at any time to read newer messages.
+appears above the conversation. The scrollbar covers all loaded messages. Drag it
+to the bottom to jump straight to the latest reply and follow new output. Scrolling
+back down uses the messages already in memory, including in SSH spaces.
 If a read fails, click **Retry** to continue from the same place.
 **Scroll to end** appears above the prompt while you read older messages. It counts
 new entries and returns to the newest message when clicked.
+
+In the prompt, ↑ and ↓ move through the lines of your draft, including wrapped
+lines. Press ↑ again on the first line to recall an earlier message. Press ↓ on
+the last line of a recalled message to move forward. Going past the newest one
+restores your draft and cursor position.
 
 Press `Ctrl+F` while reading the transcript or writing a prompt to search a local
 snapshot of this conversation. You can also click the magnifying glass in the footer. A highlighted search bar replaces the prompt at the bottom.

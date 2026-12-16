@@ -553,9 +553,14 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
 - **Images.** Fit each thumbnail to its original aspect ratio. Group adjacent images
   in reading order with a 6 px gap. Wrap to the available width and reserve only the
   height of the tallest thumbnail on each line. Text between images starts a new line.
-- **History.** Follow the scroll direction in the conversation and in search. Overlap
-  adjacent windows and preserve the position of the shared row. Reserve 168 px above
-  the oldest loaded messages for a loading placeholder and an inline Retry action.
+- **History.** The native scrollbar spans the entire loaded conversation, including
+  in search. Render an overlapping window of interactive rows. Reserve space above
+  and below it using estimated heights until measured. Count file links with their
+  message. Keep the visible row in place when moving the window. A thumb drag can
+  skip directly to any loaded position. Dragging to the bottom resumes following
+  new messages in the live view. Scroll down without reading earlier history.
+  Reserve 168 px above the oldest loaded messages for a loading placeholder
+  and an inline Retry action.
   Read one earlier range at a time. Keep the reader in place if they reverse direction
   or return to the end while waiting for an SSH read.
   When away from the end, float **Scroll to end** and the new entry count at the bottom
@@ -582,6 +587,11 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   back, wrapping at either end. Temporarily reveal the matching section or tool page.
   Esc restores the reading position, folds, tool visibility and draft. Reopen search to
   include messages received since the snapshot.
+- **Prompt history.** Give the textarea first use of ↑ and ↓ while editing, including
+  soft wraps and empty lines. If the caret stays on the first line, ↑ recalls an older
+  prompt. On the last line of a recalled prompt, ↓ moves forward. Keep consecutive
+  recalls working until the user moves the caret or edits the text. Restore the
+  original selection, chips and quote when returning to the draft.
 - **While working.** Enter queues an ordinary follow-up locally. Ctrl+Enter or **Steer now**
   sends it to the running terminal, which can read it at the next step. Show both actions
   beside the input or just below it in narrow panes. A queued message can be edited, removed

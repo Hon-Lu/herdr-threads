@@ -96,7 +96,7 @@ export function ledger(rows, { folded, quiet, blockedId, knownTurn } = {}) {
 }
 
 // Anchor older pages by identity. New results should not shift the slice.
-export function pageOf(items, anchor, limit = PAGE) {
+export function pageOf(items, anchor, limit = PAGE, continuous = false) {
   const before = anchor?.before, around = anchor?.around;
   const target = around ?? before ?? anchor;
   let i = target == null ? -1 : items.findIndex(x => x.key === target);
@@ -111,16 +111,16 @@ export function pageOf(items, anchor, limit = PAGE) {
   // for the opposite direction instead of stranding the match at an edge.
   const from = around == null ? i : Math.max(0, Math.min(i - Math.floor(limit / 2), items.length - limit));
   const end = i < 0 ? items.length : Math.min(items.length, before && i > 0 ? i : from + limit);
-  const start = i < 0 || before ? Math.max(0, end - limit) : from;
+  const start = i < 0 || before || continuous ? Math.max(0, end - limit) : from;
   // A clipped page must still say who is speaking. Never mutate the full ledger:
   // the same row can be in the middle of a turn when the user returns.
   const rows = items.slice(start, end);
   const head = rows[0];
-  if (head?.role === "assistant" || head?.connectUp)
+  if (!continuous && (head?.role === "assistant" || head?.connectUp))
     rows[0] = { ...head, first: head.role === "assistant", connectUp: false };
-  if (rows.at(-1)?.connectDown) rows[rows.length - 1] = { ...rows.at(-1), connectDown: false };
+  if (!continuous && rows.at(-1)?.connectDown) rows[rows.length - 1] = { ...rows.at(-1), connectDown: false };
   return {
-    rows,
+    start, rows,
     previous: start ? { before: items[start].key } : null,
     next: items[end]?.key ?? null,
   };

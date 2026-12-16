@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { messageFont, turnLayout, presentPage, normalizeReading, resolveAppearance } from "../threads/mods/agent-console/appearance.js";
 import { LOOK } from "../threads/mods/agent-console/look.js";
 import { ledger, pageOf, quoted } from "../threads/mods/agent-console/ledger.js";
+import { ScrollRange } from "../threads/mods/agent-console/scroll.js";
 import * as sent from "../threads/mods/agent-console/sent.js";
 import * as menus from "../threads/mods/agent-console/menus.js";
 import * as content from "../threads/mods/agent-console/content.js";
@@ -15,7 +16,7 @@ import { backgroundTasks } from "../threads/mods/agent-console/providers/claude/
 import * as screen from "../threads/mods/agent-console/providers/claude/live.js";
 import { projectSlug, isClaude, buildTimeline, modelLabel } from "../threads/mods/agent-console/providers/claude/parse.js";
 import { fallbackCatalog, opensInTerminal, withFound } from "../threads/mods/agent-console/providers/claude/catalog.js";
-import { wantedKeys } from "../threads/mods/agent-console/keys.js";
+import { wantedKeys, KEYS, keyContext, flagOf } from "../threads/mods/agent-console/keys.js";
 
 const source = (file) => readFileSync(new URL("../threads/mods/agent-console/" + file, import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class").replace(/^export /gm, "");
@@ -122,7 +123,7 @@ async function fixture(store = new Map()) {
     },
   };
   const host = {
-    Activity, ...sent, ...menus, ...content, quoted, wantedKeys, home, appHome: home, window: () => ({ platform: "windows" }),
+    Activity, ...sent, ...menus, ...content, quoted, wantedKeys, KEYS, keyContext, home, appHome: home, window: () => ({ platform: "windows" }),
     View: class {}, TextareaState: { new: editor }, Diagrams: class {}, exec: () => assert.fail("unexpected helper"), notify: (n) => f.notifications.push(n),
     terminals, activeTab, agents: () => f.agents ?? [], panes: () => f.panes ?? [],
     machines: () => f.machines ?? [],
@@ -748,7 +749,7 @@ test("Clicking a continued rail returns to the prompt, while folding an older tu
   v.firstKey = v.pageRows[0].key;
   v.toggleTurn(v.pageRows[0].turnKey, cx);
   assert.equal(v.pageAnchor, "user|u");
-  assert.equal(v.seek, "start");
+  assert.equal(v.seek, "user|u");
   assert.equal(v.pinned, false);
   v.pageRows = pageOf(ledger(rows, {folded:v.folded}), v.pageAnchor).rows;
   v.firstKey = v.pageRows[0].key;
@@ -877,6 +878,113 @@ test("An in-flight send cannot act on or overwrite a newly bound session", async
   assert.deepEqual(f.writes, []); assert.equal(v.text(), "other draft");
   f.id = "one"; await f.step();
   assert.equal(v.text(), "unsent");
+});
+
+// GPUI resolves bindings from the last render. A native caret move runs no
+// change handler and no parent key-down. Key-up still reaches the wrapper.
+function promptKeys({ view: v, cx }) {
+  let dirty = true, flags, release, mouseUp;
+  const actions = new Map();
+  v.reading = { line: 24 };
+  v.promptHeight = 29;
+  const box = {
+    key_context(ctx) { flags = ctx.split(" "); return this; },
+    on_action(name, fn) { actions.set(name, fn); return this; },
+    on_key_down() { return this; },
+    on_key_up(fn) { release = fn; return this; },
+    on_window_mouse_up(button, fn) { mouseUp = fn; return this; },
+  };
+  cx.notify = () => { dirty = true; };
+  function render() { dirty = false; v.composerKeys(box); }
+  function caret(start, end = start) { v.input.set_selected_range({ start, end }); }
+  render();
+  return {
+    release(k) { release({ keystroke: k }, cx); },
+    click(pos) { caret(pos); mouseUp?.({}, cx); },
+    press(k, target, extra = {}) {
+      if (dirty) render();
+      if (flags.includes(flagOf(k))) actions.get("agent-console-" + k)({}, cx);
+      else if (target != null) caret(target);
+      if (extra.redraw || (dirty && !extra.held)) render();
+      if (!extra.held) release?.({ keystroke: k, ...extra }, cx);
+      return [v.histAt, v.input.selected_range().start];
+    },
+  };
+}
+
+test("Prompt arrows reverse direction and reach history after native moves without a text change", async () => {
+  const f = await fixture(), v = f.view;
+  v.tl.history = ["abc\ndef\nghi"];
+  v.setText("aa\nbb", f.cx);
+  const keys = promptKeys(f);
+  assert.deepEqual(keys.press("up", 2), [-1, 2]);
+  assert.deepEqual(keys.press("up", 2), [0, 3]);
+  assert.deepEqual(keys.press("down", 7), [0, 7]);
+  assert.deepEqual(keys.press("up", 3), [0, 3]);
+  assert.deepEqual(keys.press("down", 7), [0, 7]);
+  assert.deepEqual(keys.press("down", 11), [0, 11]);
+  assert.deepEqual(keys.press("down", 11), [-1, 2]);
+  assert.equal(v.input.value(), "aa\nbb");
+  assert.deepEqual(keys.press("down", 5), [-1, 5]);
+  assert.deepEqual(keys.press("up", 2), [-1, 2]);
+});
+
+test("Wrapped prompt lines belong to the editor even across repaints and pointer moves", async () => {
+  const f = await fixture(), v = f.view;
+  const line = "AaBbCc ".repeat(12);
+  v.tl.history = [line];
+  v.setText(line, f.cx);
+  const keys = promptKeys(f);
+  assert.deepEqual(keys.press("up", 49), [-1, 49]);
+  assert.deepEqual(keys.press("up", 14, { redraw: true }), [-1, 14]);
+  assert.deepEqual(keys.press("up", 14), [0, 84]);
+  v.promptHeight = 72;
+  assert.deepEqual(keys.press("up", 49), [0, 49]);
+  assert.deepEqual(keys.press("up", 14), [0, 14]);
+  assert.deepEqual(keys.press("up", 14), [0, 14], "the oldest prompt stays on its first row");
+  keys.click(14);
+  assert.deepEqual(keys.press("down", 49), [0, 49]);
+  assert.deepEqual(keys.press("down", 84), [0, 84]);
+  assert.deepEqual(keys.press("down", 84), [-1, 14]);
+  keys.click(6);
+  assert.deepEqual(keys.press("up", 6), [0, 84]);
+});
+
+test("Prompt history reverses while the first arrow is still held", async () => {
+  const f = await fixture(), v = f.view;
+  v.tl.history = ["old", "new"];
+  v.setText("", f.cx);
+  const keys = promptKeys(f);
+  keys.press("up");
+  keys.press("up", null, { held: true });
+  keys.press("down", null, { held: true });
+  assert.equal(v.text(), "new");
+  keys.release("up");
+  keys.release("down");
+  assert.equal(v.text(), "new");
+});
+
+test("Prompt history advances once per arrow and yields to selection, IME and menus", async () => {
+  const f = await fixture(), v = f.view;
+  v.tl.history = ["old", "one\ntwo", "latest"];
+  v.setText("", f.cx);
+  const keys = promptKeys(f);
+  assert.deepEqual(keys.press("up", 0, { held: true }), [0, 6]);
+  assert.deepEqual(keys.press("up", 6, { held: true }), [1, 3]);
+  assert.deepEqual(keys.press("up", 3), [2, 3]);
+  assert.deepEqual(keys.press("down", 3, { held: true }), [1, 7]);
+  assert.deepEqual(keys.press("down", 7, { held: true }), [0, 6]);
+  assert.deepEqual(keys.press("down", 6), [-1, 0]);
+  v.setText("草稿", f.cx);
+  v.input.set_selected_range({ start: 0, end: 2 });
+  assert.deepEqual(keys.press("up", 0), [-1, 0]);
+  assert.deepEqual(keys.press("up", 0, { isComposing: true }), [-1, 0]);
+  assert.deepEqual(keys.press("up", 0, { keyCode: 229 }), [-1, 0]);
+  assert.deepEqual(keys.press("shift-up", 0), [-1, 0]);
+  v.setText("/co", f.cx);
+  keys.press("up");
+  assert.equal(v.histAt, -1);
+  assert.equal(v.text(), "/co");
 });
 
 test("History navigation respects multiline selections, menu ownership and IME", async () => {
@@ -2061,7 +2169,7 @@ test("The scroll range contains both insets and the full rail only covers the tu
   const host = { div: el, v_flex: el, h_flex: el, icon: el, svg: el, TextView: {markdown: el},
     LOOK, turnLayout, messageFont, baseName: x => x, fontFrom: () => ({size:15}), mathCode: x => x, plainMd: x => x };
   const { draw, idOf } = load("timeline.js", host, "{draw, idOf}");
-  const render = load("main.js", { ...host, View: class {}, ledger, pageOf, draw, idOf, prepareMotion() {},
+  const render = load("main.js", { ...host, View: class {}, ledger, pageOf, ScrollRange, draw, idOf, prepareMotion() {},
     withFileRows: items => items, presentPage }, "AgentConsole.prototype.renderLedger");
   v.list = { scroll_to_item: i => scroll.push(i) };
   v.rows = [{kind:"user",key:"u",text:"question"}, {kind:"reply",key:"a",text:"answer"},
