@@ -41,8 +41,8 @@ Made for Windows. macOS and Linux should mostly work but are untested.
 - **Chat mode** (`Ctrl+Shift+K`). A Claude Code tab can show as a conversation instead of its
   terminal, laid out like T3 Code's chat: your messages and Claude's replies (all its text), the tool
   calls between them in cards you can open (each with ✓ or ✗, how long it took, diffs, commands and
-  their output), code
-  blocks with Copy, local command output as cards, other agents' messages folded. Type in the box
+  their output). Click an output to expand past 12 lines or click again to collapse it. The card shows
+  how many lines it kept and how many it omitted. Replies can also include code blocks with Copy, local command output as cards, other agents' messages folded. Type in the box
   below: `/` lists Claude Code's commands and skills, `@` the folder's files, the paperclip attaches files
   or pictures; chips show and pick the model and effort (one menu) and the permission mode (a menu),
   and how full the context is (a click shows how far auto-compact

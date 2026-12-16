@@ -18,7 +18,7 @@ import { menuItems, menuOf, fileItems, effortsOf, effortAt, stepAt, modelName, M
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
 import { chatTheme, readingColumn, resolveAppearance } from "./appearance.js";
-import { items as listItems, draw, gapOf, padOf, idOf, setFont, font, fs, TS, diagramColors, skeleton, OUT_LINES } from "./timeline.js";
+import { items as listItems, draw, gapOf, padOf, idOf, setFont, font, fs, TS, diagramColors, skeleton } from "./timeline.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
 import { LOOK } from "./look.js";
@@ -1290,8 +1290,10 @@ export default class Chat extends View {
     } else if (kind === "more") this.loadOlder(cx);
     else if (kind === "det") {
       // A click on a tool's output shows all of it that was kept, and a second click the first lines again.
-      const o = this.lastShown.find((x) => x.it.key === key)?.it.t?.output;
-      if (o && o.total > OUT_LINES) flip(this.full, id);
+      const detail = this.lastShown.find((x) => x.it.key === key)?.it;
+      if (!detail?.expandable || this.preview || Date.now() - (this.previewShutAt ?? 0) < 500) return;
+      this.beginToggle(key, cx);
+      flip(this.full, detail.t.id);
     }
     cx.notify();
   }
@@ -1564,8 +1566,19 @@ export default class Chat extends View {
     const f = frameOf(rows, p);
     const out = rows.map((r, i) => ({ ...r.x, slot: f[i].h, o: f[i].o, anim: true }));
     const res = [...shown.slice(0, start), ...out, ...shown.slice(end)];
-    if (p >= 1) { this.anim = null; this.wheel(cx); }
-    else cx.timer.after(0, (cx) => cx.notify());
+    if (p >= 1) {
+      this.anim = null;
+      // A click far down a long output can leave the entire collapsed preview above the viewport.
+      // Keep the normal anchor whenever any part of the preview is still visible.
+      const it = shown[start].it;
+      if (it.kind === "detail" && !it.full) {
+        const bottom = shown.slice(0, start + 1).reduce((sum, row) => sum + row.slot, 0);
+        if (bottom <= this.list.offset().y / (this.z || 1)) {
+          try { this.list.scroll_to_item(start, "center"); } catch { cx.timer.after(0, () => this.list.scroll_to_item(start, "center")); }
+        }
+      }
+      this.wheel(cx);
+    } else cx.timer.after(0, (cx) => cx.notify());
     return res;
   }
 
@@ -1737,7 +1750,9 @@ export default class Chat extends View {
       .when(!this.pinned && hasRows, (r) => r.child(h_flex().w_full().absolute().bottom(this.footH + 12).justify_center()
         .child(h_flex().id("to-end").h(28).px(12).gap(6).items_center().rounded(LOOK.radius.full).bg(t.raised).border_1().border_color(t.input).shadow_lg()
           .text_size(TS.meta()).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.popover))
-          .on_click((_e, cx) => { this.pinned = true; this.fresh = 0; this.list.scroll_to_bottom(); cx.notify(); })
+          // The transcript row under this floating button can also have a click action.
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.pinned = true; this.fresh = 0; this.list.scroll_to_bottom(); cx.notify(); })
           .child(icon("chevron-down", 14)).child("Scroll to end").when(this.fresh > 0, (h) => h.child(div().text_color(t.muted).child(`· ${this.fresh} new`))))))
       .child(foot)
       .when(Boolean(this.preview), (r) => r.child(this.previewLayer(t)));

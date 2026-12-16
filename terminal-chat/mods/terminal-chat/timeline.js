@@ -51,7 +51,7 @@ export function markdown(id, text, _on) {
   const { family, weight } = messageFont(text, reading);
   return TextView.markdown(id, prepOnce(text)).font_family(family).font_weight(weight);
 }
-export const OUT_LINES = 12;                         // a tool's output shown when opened
+const OUT_LINES = 12;                         // a tool's output shown when opened
 const CODE_LINES = 80;                        // a code block's lines drawn
 
 const clock = (ms) => { if (!ms) return ""; const d = new Date(ms); return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); };
@@ -126,7 +126,13 @@ function workItems(view, list, out, pending, live) {
     if (pending && t.id === pending.id && view.status === "blocked") return;   // drawn under the list as the approval
     const open = view.open.has(t.id);
     out.push({ key: `tool|${t.id}|${open ? 1 : 0}|${t.status}|${live ? 1 : 0}`, kind: "tool", t, open, inGroup, live });
-    if (open) out.push({ key: `det|${t.id}|${t.status}|${view.full.has(t.id) ? 1 : 0}`, kind: "detail", t });
+    if (open) {
+      // A diff, plan or answered question can have raw output that its detail never draws.
+      const expandable = t.output?.lines?.length > OUT_LINES && t.kind !== "ask" &&
+        !(t.kind === "edit" && t.diff?.total) && !(t.kind === "plan" && t.input?.plan);
+      const full = expandable && view.full.has(t.id);
+      out.push({ key: `det|${t.id}|${t.status}|${full ? 1 : 0}`, kind: "detail", t, expandable, full });
+    }
   };
   for (const it of list) {
     if (it.kind === "text") out.push({ key: `step|${it.key}`, kind: "step", text: it.text });
@@ -473,12 +479,13 @@ function detail(view, it, t) {
     .children(lines.map((l) => div().w_full().min_w(0).child(l || " ")));
   const outLines = (o) => {
     if (!o || !o.total) return null;
-    const full = view.full.has(x.id);
-    const lines = full ? o.lines : o.lines.slice(0, OUT_LINES);
+    const lines = it.full ? o.lines : o.lines.slice(0, OUT_LINES);
+    const more = o.lines.length - lines.length, omitted = o.total - o.lines.length;
+    const action = it.full ? "Click to show less" : more ? `Click to show ${more} more ${more === 1 ? "line" : "lines"}` : "";
+    const note = [action, omitted > 0 ? `${omitted} ${omitted === 1 ? "line" : "lines"} not kept` : ""].filter(Boolean).join(" · ");
     return v_flex().gap(0).child(mono(lines, x.status === "error" ? C.del : t.muted))
-      .when(o.total > lines.length || full, (v) => v.child(div().id(`more-${idOf(x.id)}`).pt(2).text_size(TS.meta()).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).child(full
-        ? (o.total > lines.length ? `… ${o.total - lines.length} more lines not kept · click to show less` : "Click to show less")
-        : `… ${o.total - lines.length} more lines · click to show`)));
+      .when(Boolean(note), (v) => v.child(div().id(`more-${idOf(x.id)}`).pt(2).text_size(TS.meta()).text_color(t.dim)
+        .when(it.expandable, (d) => d.cursor_pointer().hover((s) => s.text_color(t.foreground))).child(note)));
   };
   let el;
   if (x.kind === "edit" && x.diff?.total) {
