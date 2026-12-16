@@ -146,17 +146,37 @@ It leaves previous pictures and data in place. Pending preview messages are neve
 
 ## Timeline - Terminal Chat
 
-Copy `timeline-terminal-chat/mods/timeline-terminal-chat` into `~/.config/herdr-app/mods/`.
-Choose **Open Timeline - Terminal Chat** from the command palette. With several Claude Code
-agents in the tab, select one to open a pane beside it. See the [Timeline guide](timeline-terminal-chat/RECIPE.md)
-for the reading controls, search and remote requirements.
+![Timeline - Terminal Chat](timeline-terminal-chat/preview.png)
+
+Follow a running Claude Code session one turn at a time, locally or in a Herdr SSH space.
+Threads uses Timeline by default. Press `Ctrl+Shift+K` to switch between Timeline and the
+terminal without starting another session.
+
+- **Find a turn.** Click the numbered rail to fold a prompt and its replies. Press `Ctrl+F` to
+  search the conversation, including folded turns. Press `Esc` to return to where you were.
+- **Inspect the work.** Open a file from a reply or expand a tool to read its output.
+  In a code block, **Select** lets you copy a few lines. **Done** restores syntax colours.
+- **Follow up.** While the agent works, press `Enter` to queue a message or `Ctrl+Enter`
+  to steer the current turn. Hover over a numbered attachment to check the image before sending.
+- **Work over SSH.** The agent host needs Node.js or Python 3. A pasted local image path
+  stays in the draft as text until you choose **Attach**. Picking or dropping a file uploads it.
+- **Adjust the view.** Use the gear beside the composer for fonts and spacing. The eye hides
+  tool activity. Turn on **Usage limits in Timeline** in **Settings > Look** to see the five-hour
+  limit when the session reports it.
+
+For another layout, copy `timeline-terminal-chat/mods/timeline-terminal-chat` into
+`~/.config/herdr-app/mods/`. Choose **Open Timeline - Terminal Chat** from the command
+palette, then pick the agent if the tab has more than one. See the
+[Timeline guide](timeline-terminal-chat/RECIPE.md) for remote access and reading controls.
 
 ## Agent Chat
 
 ![Agent Chat](terminal-chat/preview.png)
 
-Open a local Claude Code conversation beside its terminal in any layout. The agent keeps running
-in the same terminal. Agent Chat reads its session and types into it.
+Agent Chat is the centred conversation view previously called Terminal Chat. It keeps the
+`terminal-chat` ID and your existing settings. For local Claude Code tabs in Threads,
+choose **Agent Chat** under **Settings > Look > Conversation view**. The agent stays in
+its terminal when you switch views.
 
 - **Open it** from the command palette: **Open Agent Chat**. With one Claude Code agent in the
   tab, its chat opens right of its terminal; with several, you pick one. Close it like any pane.
@@ -180,7 +200,7 @@ in the same terminal. Agent Chat reads its session and types into it.
 
 Install: copy `terminal-chat/mods/terminal-chat` into `~/.config/herdr-app/mods/`, or ask your agent to
 "add this mod: https://github.com/Hon-Lu/herdr-threads/tree/main/terminal-chat". Inside the Threads
-layout it is already included. Choose **Agent Chat** under **Settings > Look > Conversation view**.
+layout it is already included.
 
 ## herdr-claude-bot
 

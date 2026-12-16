@@ -1,0 +1,14 @@
+{
+  "name": "herdr-preview-studio",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "preview": "node build.cjs --draft image",
+    "render": "node build.cjs --draft image --reuse"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.0"
+  }
+}
