@@ -269,7 +269,7 @@ function usageOf(view) {
   const line = view.line ?? {};
   const saved = view.limitsOn ? view.limits : null;
   const size = view.p.usage.contextWindow({ saved, model: view.model, used: view.usage, screenPct: line.context });
-  const info = view.usage ? view.p.usage.contextInfo(view.usage, size, view.p.usage.compactWindow(view.model)) : null;
+  const info = view.usage ? view.p.usage.contextInfo(view.usage, size, view.compact?.value, { model: view.model, version: view.tl?.version }) : null;
   return { ctx: info && { ...info, level: level(info.pct) }, five: saved?.five ?? null, seven: saved?.seven ?? null, saved };
 }
 
@@ -311,8 +311,9 @@ function usageCard(view, t, w, u) {
   };
   const parts = [];
   const c = u.ctx;
+  const waiting = view.compact && view.compact.value === undefined;
   if (c) parts.push(section(true, [head("Context"), big(tokens(c.used), c.level, `/ ${tokens(c.window)} · ${c.pct}%`),
-    meter(c.pct, c.level, c.compactAt / c.window * 100), kv("Until auto-compact", c.left > 0 ? tokens(c.left) : "Next reply")]));
+    meter(c.pct, c.level, waiting ? null : c.compactAt / c.window * 100), kv("Until auto-compact (est.)", waiting ? "…" : tokens(c.left))]));
   const r = view.relay;
   const note = (s) => div().mt(2).text_size(TS.meta()).text_color(t.muted).child(s);
   if (!view.limitsOn) {

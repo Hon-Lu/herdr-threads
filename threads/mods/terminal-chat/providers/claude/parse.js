@@ -369,7 +369,7 @@ export function withdrawn(records) {
 export function buildTimeline(records, { live = false, cwd = null } = {}) {
   const rows = [];
   const tools = new Map();
-  let turn = null, model = null, title = null, mode = null, usage = null, todos = null, n = 0;
+  let turn = null, model = null, version = null, title = null, mode = null, usage = null, todos = null, n = 0;
   let lastCommand = null, lastUser = null;
   // Positions in the current record buffer let sends match replies without wall clocks.
   let lastResponse = -1;
@@ -497,6 +497,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
     const msg = rec.message ?? {};
     if (msg.model && msg.model !== "<synthetic>") {
       model = msg.model;
+      version = rec.version ?? null;
       const u = msg.usage;
       if (u) usage = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
     }
@@ -526,7 +527,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
   let pending = null;
   if (running) for (let i = turn.steps.length - 1; i >= 0; i--) { const s = turn.steps[i]; if (s.kind === "tool") { if (s.tool.status === "running") pending = s.tool; break; } }
   close(running);
-  return { rows, model, title, mode, usage, todos, history, pending, lastResponse };
+  return { rows, model, version, title, mode, usage, todos, history, pending, lastResponse };
 }
 
 /** A turn's steps as fold items: runs of reading, searching and commands become one group

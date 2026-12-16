@@ -10,20 +10,23 @@ import { parseDialog, dialogOn, background, spinner, statusLine, dialogKind, pro
 import * as send from "./claude/send.js";
 import { parseCatalog, fallbackCatalog, withFound, frontmatter, opensInTerminal } from "./claude/catalog.js";
 import { Log, findSession } from "./claude/reader.js";
-import { syncRelay, relayResult, limitsOn, layoutSwitch, ownSwitch, setOwnSwitch, readUsage, loadOwnSwitch } from "./claude/relay.js";
+import { syncRelay, relayResult, limitsOn, layoutSwitch, ownSwitch, setOwnSwitch, readUsage, loadOwnSwitch, settingsPath } from "./claude/relay.js";
 import { contextWindow, contextInfo, compactSetting, readSaved } from "./claude/usage.js";
 
-// Claude's user settings, read again at most every 30 s, for the auto-compact window.
-const claudeSettings = { at: 0, json: null };
-function compactWindow(model) {
-  if (Date.now() - claudeSettings.at > 30000) {
-    claudeSettings.at = Date.now();
-    readTextFile(`${home()}/.claude/settings.json`).then((t) => { try { claudeSettings.json = JSON.parse(t ?? "null"); } catch { /* keep the last */ } }).catch(() => null);
-  }
-  return compactSetting(claudeSettings.json, model);
-}
-
 const slash = (p) => String(p).replace(/\\/g, "/");
+
+// Only the resulting number belongs to the card. Never retain a project's settings in the provider.
+async function compactWindow(model, cwd) {
+  const files = [await settingsPath()];
+  if (cwd) {
+    const root = `${slash(cwd).replace(/\/+$/, "")}/.claude`;
+    files.unshift(`${root}/settings.local.json`, `${root}/settings.json`);
+  }
+  const scopes = await Promise.all(files.map(async (file) => {
+    try { return JSON.parse((await readTextFile(file)) ?? "null"); } catch { return null; }
+  }));
+  return compactSetting(scopes, model);
+}
 
 /** Claude Code's commands for a folder, asked of Claude Code itself (`initialize` in a short
  *  `claude -p`, about 2 s): a catalog ({ commands }), or null when it can't be asked. */
