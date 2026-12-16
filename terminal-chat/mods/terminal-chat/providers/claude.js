@@ -11,7 +11,17 @@ import * as send from "./claude/send.js";
 import { parseCatalog, fallbackCatalog, withFound, frontmatter, opensInTerminal } from "./claude/catalog.js";
 import { Log, findSession } from "./claude/reader.js";
 import { syncRelay, relayResult, limitsOn, layoutSwitch, ownSwitch, setOwnSwitch, readUsage, loadOwnSwitch } from "./claude/relay.js";
-import { contextWindow, contextInfo, readSaved } from "./claude/usage.js";
+import { contextWindow, contextInfo, compactSetting, readSaved } from "./claude/usage.js";
+
+// Claude's user settings, read again at most every 30 s, for the auto-compact window.
+const claudeSettings = { at: 0, json: null };
+function compactWindow(model) {
+  if (Date.now() - claudeSettings.at > 30000) {
+    claudeSettings.at = Date.now();
+    readTextFile(`${home()}/.claude/settings.json`).then((t) => { try { claudeSettings.json = JSON.parse(t ?? "null"); } catch { /* keep the last */ } }).catch(() => null);
+  }
+  return compactSetting(claudeSettings.json, model);
+}
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 
@@ -79,5 +89,5 @@ export const claude = {
   // Context and limits: the context window from what it said, and the limits its status line
   // relay saved (the switch: the layout's "usage_limits" option, else the chat's own). read gives
   // a session's saved text, parse what the card shows from it.
-  usage: { contextWindow, contextInfo, sync: syncRelay, result: relayResult, on: limitsOn, inLayout: layoutSwitch, own: ownSwitch, setOwn: setOwnSwitch, loadOwn: loadOwnSwitch, read: readUsage, parse: readSaved },
+  usage: { contextWindow, contextInfo, compactWindow, sync: syncRelay, result: relayResult, on: limitsOn, inLayout: layoutSwitch, own: ownSwitch, setOwn: setOwnSwitch, loadOwn: loadOwnSwitch, read: readUsage, parse: readSaved },
 };

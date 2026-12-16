@@ -28,11 +28,21 @@ export function contextWindow({ saved = null, model = null, used = null, screenP
   return 200000;
 }
 
+/** The auto-compact window that Claude Code's settings give a model, in tokens, or null for "auto":
+ *  modelSettings[model].autoCompactWindow (where /autocompact saves), else the top-level autoCompactWindow.
+ *  A key matches the model with or without its date and [1m]. */
+export function compactSetting(settings, model) {
+  const bare = (m) => String(m ?? "").toLowerCase().replace(/\[1m\]$/, "").replace(/-\d{8}$/, "");
+  const own = Object.entries(settings?.modelSettings ?? {}).find(([k]) => bare(k) === bare(model))?.[1]?.autoCompactWindow;
+  const v = own ?? settings?.autoCompactWindow;
+  return typeof v === "number" && v >= 100000 ? v : null;
+}
+
 /** The context in numbers: { used, window, pct, compactAt, left } (left: tokens until auto-compact). */
-export function contextInfo(used, window) {
+export function contextInfo(used, window, setting = null) {
   if (!Number.isFinite(used) || !Number.isFinite(window) || window <= 0) return null;
-  // Claude Code compacts a 1M model as if its window were 400K (seen at 369K-373K).
-  const compactAt = Math.max(0, Math.min(window, 400000) - COMPACT_RESERVE);
+  // Claude Code's "auto" window is 400K on a 1M model; /autocompact sets another (`setting`).
+  const compactAt = Math.max(0, Math.min(window, setting ?? 400000) - COMPACT_RESERVE);
   return { used, window, pct: Math.min(100, Math.round(used / window * 100)), compactAt, left: Math.max(0, compactAt - used) };
 }
 

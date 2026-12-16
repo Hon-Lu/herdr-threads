@@ -16,7 +16,7 @@ import { splitMarkdown, duration, colorLine, plainCode, shortPath, toolState, to
 import { promptBody, stashHeld, parseDialog, rawDialog, dialogOn, background, livePreview, statusLine, spinner, dialogKind, optionLabel } from "../threads/mods/terminal-chat/providers/claude/live.js";
 import { sendText, sendCommand, answer, interrupt, cancelDialog, stateOf, messageText, askKeys, answerAsk, declineWith, pressKey } from "../threads/mods/terminal-chat/providers/claude/send.js";
 import { contentToMessage, messageToContent, imageParts, isFileToken } from "../threads/mods/terminal-chat/content.js";
-import { contextWindow, contextInfo, limitOf, readSaved, relayCommand, ownCommand, isRelay, wrapSettings, unwrapSettings, members } from "../threads/mods/terminal-chat/providers/claude/usage.js";
+import { contextWindow, contextInfo, compactSetting, limitOf, readSaved, relayCommand, ownCommand, isRelay, wrapSettings, unwrapSettings, members } from "../threads/mods/terminal-chat/providers/claude/usage.js";
 import { level, tokens, clock, countdown } from "../threads/mods/terminal-chat/meter.js";
 import { plainMd, mathCode, fontFrom, scaled, mdChunks, chunkGap } from "../threads/mods/terminal-chat/rich.js";
 import { stemOf, runStart, measureOrder, centerFor, ease, frameOf, atEnd, edges, snapStep, snap } from "../threads/mods/terminal-chat/flow.js";
@@ -532,6 +532,13 @@ check("fallback catalog", fallbackCatalog([{ name: "tidy", description: "Tidy up
   check("window by model", [contextWindow({ model: "claude-haiku-5-5", used: 5000 }), contextWindow({ model: "claude-sonnet-4-5-20250929", used: 5000 })], [1000000, 200000]);
   check("context numbers", contextInfo(197000, 1000000), { used: 197000, window: 1000000, pct: 20, compactAt: 367000, left: 170000 });
   check("context past auto-compact", contextInfo(180000, 200000), { used: 180000, window: 200000, pct: 90, compactAt: 167000, left: 0 });
+  check("context with /autocompact 1M", contextInfo(197000, 1000000, 1000000).compactAt, 967000);
+  check("auto-compact setting", [
+    compactSetting({ modelSettings: { "claude-opus-5-5": { autoCompactWindow: 300000 } }, autoCompactWindow: 500000 }, "claude-opus-5-5[1m]"),
+    compactSetting({ modelSettings: { "claude-opus-5-5": { autoCompactWindow: "auto" } }, autoCompactWindow: 500000 }, "claude-opus-5-5"),
+    compactSetting({ autoCompactWindow: 500000 }, "claude-sonnet-5-5-20260101"),
+    compactSetting({}, "claude-opus-5-5"),
+  ], [300000, null, 500000, null]);
   const now = Date.UTC(2026, 11, 11, 15, 28, 0);
   check("countdown", [countdown(now + (4 * 60 + 2) * 60000, now), countdown(now + 3 * 3600000, now), countdown(now + 18 * 60000 - 5000, now),
     countdown(now + 30000, now), countdown(now - 1000, now), countdown(now + (26 * 60) * 60000, now)],

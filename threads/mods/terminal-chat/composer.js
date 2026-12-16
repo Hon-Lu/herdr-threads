@@ -269,7 +269,7 @@ function usageOf(view) {
   const line = view.line ?? {};
   const saved = view.limitsOn ? view.limits : null;
   const size = view.p.usage.contextWindow({ saved, model: view.model, used: view.usage, screenPct: line.context });
-  const info = view.usage ? view.p.usage.contextInfo(view.usage, size) : null;
+  const info = view.usage ? view.p.usage.contextInfo(view.usage, size, view.p.usage.compactWindow(view.model)) : null;
   return { ctx: info && { ...info, level: level(info.pct) }, five: saved?.five ?? null, seven: saved?.seven ?? null, saved };
 }
 
