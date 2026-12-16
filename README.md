@@ -172,10 +172,12 @@ even within the same message, and Shift+Enter or ↑ for the previous one. Esc r
 your reading position and draft. Reopen search to include messages that arrived
 while you were searching.
 
-If Claude mentions `review.md` after reading two files with that name in the same
-turn, expand **2 locations** below the reply and choose a folder. For one verified
-match, click its path directly. Agent Console rechecks the file before opening it
-and leaves unresolved names as text. It never guesses from a bot's working folder.
+Click a blue file name anywhere in Claude's reply to open it in **Files**. A range
+like `issue.md:18-22` takes you to those lines. If Claude read two files named
+`review.md` in the same turn, choose a folder next to the name. You can still drag
+across a link to select text or use the file list below the reply. Agent Console
+rechecks the file on the agent's machine before opening it. Unverified names stay
+as text. It never guesses from a bot's working folder.
 
 While Claude works, choose how to follow up.
 

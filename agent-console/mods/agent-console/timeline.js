@@ -1,6 +1,6 @@
 // Agent Console uses native controls and selectable TextViews in document order.
 import { div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex, Popup, TextView } from "gpui-base";
 import { theme } from "herdr";
 import { icon, ICON } from "./ui.js";
 import { imageParts } from "./content.js";
@@ -247,12 +247,34 @@ function author(view, it, t, w, id, source) {
 // Preserve a single native document. Selection events return visible text,
 // while Copy/Quote above use the unmodified transcript.
 function prose(view, it, t, id, source) {
-  const text = it.md ?? "", md = prepOnce(text);
+  const text = it.md ?? "", md = prepOnce(it.inlineFiles?.markdown ?? text);
   const { family, weight } = messageFont(text, reading);
   const colored = t.codeInk && preparedInk(md);
   const body = TextView.markdown(id, colored || md).raw_html(!!colored)
     .font_family(family).font_weight(weight).w_full().text_size(bodySize()).line_height(leading())
     .text_color(colored ? t.codeInk : t.messageText);
+  const links = it.inlineFiles;
+  // A native TextView can deliver the release even with a menu over it.
+  if (view.filePicker) body.on_link_click(() => {});
+  else if (links) {
+    const groups = view.fileGroups;
+    const hit = view.fileIndex.get(it.key);
+    const attached = () => groups === view.fileGroups && hit?.inline === links && view.fileIndex.get(it.key) === hit &&
+      view.pageRows.some(row => row.key === it.key && row.md === hit.text);
+    body.on_link_click((url, cx) => {
+      if (!attached() || view.filePicker || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
+      const file = links.targets.get(url);
+      if (!file) {
+        // This handler replaces native URL opening for the whole paragraph.
+        if (/^https?:\/\//i.test(url)) cx.open_url(url);
+        return;
+      }
+      if (!file.choices) return openChatFile(file, view, cx, attached);
+      view.filePicker = { file, attached, point: view.filePoint, offset: 0 };
+      view.consoleFocus.focus();
+      cx.notify();
+    });
+  }
   if (view.search?.query) highlightMatches(body, colored || md, colored ? "inline" : "markdown", view.search, it.key, "body");
   return select(view, body, id, source);
 }
@@ -519,18 +541,63 @@ export function draw(view, it, t, w) {
   return fade(view, id, box);
 }
 
+// The footer expands in the transcript. An inline mention instead anchors
+// the same choices at the click without changing the reader's scroll range.
+export function fileChoices(view, t) {
+  const picker = view.filePicker;
+  const { file, point, attached, offset } = picker;
+  const live = () => view.filePicker === picker && attached();
+  const show = (start, cx) => {
+    if (view.filePicker !== picker) return;
+    view.filePicker = start == null ? null : { ...picker, offset: start };
+    cx.notify();
+  };
+  const close = cx => show(null, cx);
+  const count = file.choices.length;
+  const width = Math.min(265, Math.max(1, view.W - 10));
+  const x = point ? point.x / view.z : view.W / 2, y = point ? point.y / view.z : view.H / 2;
+  const left = Math.max(5, Math.min(view.W - width - 5, x - 12));
+  // Size the page to the larger free side so it doesn't cover the link
+  // that opened it, even in a short split. Prefer below when both fit.
+  const header = 45, row = 38, pager = 24, gap = 16;
+  const above = y - gap - 5, below = view.H - y - gap - 5, room = Math.max(above, below);
+  const size = count <= 4 && header + row * count <= room ? count :
+    Math.max(1, Math.min(4, Math.floor((room - header - pager) / row)));
+  const height = header + row * size + (count > size ? pager : 0);
+  const top = Math.max(5, below >= height ? y + gap : y - height - gap);
+  const id = "file-picker";
+  const card = v_flex().id(id).w(width).p(6)
+    .rounded(R.card).bg(t.popover).border_1().border_color(LOOK.color.lineStrong).shadow_lg()
+    .on_mouse_down_out((_e, cx) => close(cx))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+    .child(h_flex().w_full().h(31).gap(6).pl(4).text_size(TS.meta()).text_color(t.foreground)
+      .child(icon("files", 13, t.dim)).child(fileLabel(baseName(file.mention) + fileAt(file)).font_weight(600))
+      .child(div().flex_1())
+      .when(width >= 210, h => h.child(div().flex_none().text_color(t.dim).child(`${count} locations`)))
+      .child(action(id + "-close", "Close (Esc)", t, close).child(icon("x", 13))));
+  locationList(card, file, t, { w: width - 14, id, start: offset, size, show, popup: true }, (choice, cx) => {
+    if (!live()) return;
+    close(cx);
+    openChatFile(choice, view, cx, attached);
+  });
+  return Popup.new("file-locations", div().size(1)).absolute().left(left).top(top).anchor("top_left").content(card);
+}
+
+const fileAt = f => f.line ? ":" + f.line + (f.endLine ? "–" + f.endLine : "") : "";
+const fileLabel = s => div().min_w(0).truncate().text_ellipsis_middle().child(s);
+
 function fileRow(view, it, t, w, id) {
   const f = it.file;
-  const at = f.line ? ":" + f.line + (f.endLine ? "–" + f.endLine : "") : "";
+  const at = fileAt(f);
   const name = baseName(f.path ?? f.mention) + at;
   const groups = view.fileGroups, currentPage = groups.get(it.origin);
   const attached = () => groups === view.fileGroups && groups.get(it.origin) === currentPage &&
     view.fileIndex.get(it.origin)?.files.includes(f) && view.pageRows.some(row => row.key === it.origin);
-  const label = s => div().min_w(0).truncate().text_ellipsis_middle().child(s);
   if (!f.choices) {
     return div().w_full().child(action(id, f.path + at, t, cx => openChatFile(f, view, cx, attached))
       .max_w(w).text_color(t.accent).child(icon("file-text", 13))
-      .child(label(name)).child(label(f.folder).text_color(t.dim)).child(icon("external-link", 12)));
+      .child(fileLabel(name)).child(fileLabel(f.folder).text_color(t.dim)).child(icon("external-link", 12)));
   }
 
   // Expansion and paging belong to this particular verified set. A replacement
@@ -551,23 +618,35 @@ function fileRow(view, it, t, w, id) {
   const row = v_flex().w_full().min_w(0)
     .child(action(id, `Choose a location for ${f.mention}${at}`, t, cx => show(expanded ? null : 0, cx))
       .max_w(w).text_color(t.accent).when(w >= 150, h => h.child(icon("files", 13)))
-      .child(label(name)).child(div().flex_none().text_color(t.muted).child(w >= 235 ? `${count} locations` : String(count)))
+      .child(fileLabel(name)).child(div().flex_none().text_color(t.muted).child(w >= 235 ? `${count} locations` : String(count)))
       .child(chevron(id, expanded, t)));
   if (!expanded) return row;
-  const size = 4, start = page.offset, end = Math.min(count, start + size);
   const list = v_flex().w_full().min_w(0).pl(7).border_l_1().border_color(t.rule);
+  locationList(list, f, t, { w: w - 8, id, start: page.offset, size: 4, show },
+    (choice, cx) => openChatFile(choice, view, cx, live));
+  return row.child(fade(view, "detail-" + id, list));
+}
+
+function locationList(list, f, t, { w, id, start, size, show, popup }, pick) {
+  const count = f.choices.length, at = fileAt(f), end = Math.min(count, start + size);
   for (let i = start; i < end; i++) {
     const choice = f.choices[i];
-    list.child(action(id + "-choice-" + i, choice.path + at, t, cx => openChatFile(choice, view, cx, live))
-      .max_w(Math.max(1, w - 8)).text_color(t.foreground)
+    // Include the enclosing folder for terse paths such as implement/01.
+    const folder = popup && !choice.folder.includes("/") ?
+      choice.path.split("/").slice(-3, -1).filter(Boolean).join(" / ") : choice.folder;
+    list.child(action(id + "-choice-" + i, choice.path + at, t, cx => pick(choice, cx))
+      .max_w(Math.max(1, w)).text_color(t.foreground)
+      .when(popup, h => h.w_full().h(38).px(9).gap(9))
       .when(w >= 140, h => h.child(icon("folder", 13, t.dim)))
-      .child(label(choice.folder)).child(icon("external-link", 12, t.dim)));
+      .child(fileLabel(folder).when(popup, d => d.flex_1())).child(icon("external-link", 12, t.dim)));
   }
   if (count > size) list.child(h_flex().gap(4).items_center().text_color(t.muted).text_size(TS.meta())
-    .when(start > 0, h => h.child(action(id + "-before", "Previous locations", t, cx => show(start - size, cx)).child(icon("chevron-left", 13))))
-    .child(label(`${start + 1}–${end}/${count}`))
-    .when(end < count, h => h.child(action(id + "-after", "More locations", t, cx => show(end, cx)).child(icon("chevron-right", 13)))));
-  return row.child(fade(view, "detail-" + id, list));
+    .when(popup, h => h.w_full().justify_between())
+    .when(popup && start === 0, h => h.child(div().w(23)))
+    .when(start > 0, h => h.child(action(id + "-before", "Previous locations", t, cx => show(Math.max(0, start - size), cx)).child(icon("chevron-left", 13))))
+    .child(fileLabel(`${start + 1}–${end}/${count}`))
+    .when(end < count, h => h.child(action(id + "-after", "More locations", t, cx => show(end, cx)).child(icon("chevron-right", 13))))
+    .when(popup && end === count, h => h.child(div().w(23))));
 }
 
 function content(view, it, t, w, id, source) {

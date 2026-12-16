@@ -40,7 +40,8 @@ export function mathCode(md) {
   }).join("\n");
 }
 
-function mathSpans(p) {
+// Optional source ranges let file detection leave formulas untouched.
+export function mathSpans(p, ranges = null) {
   let out = "", i = 0;
   const code = (body) => {
     const run = Math.max(0, ...[...body.matchAll(/`+/g)].map((m) => m[0].length));
@@ -63,7 +64,7 @@ function mathSpans(p) {
     if (p[i + 1] === "$") {
       const end = p.indexOf("$$", i + 2);
       const body = end < 0 ? "" : p.slice(i + 2, end).trim();
-      if (body) { out += code(body); i = end + 2; } else { out += "$$"; i += 2; }
+      if (body) { ranges?.push([i, end + 2]); out += code(body); i = end + 2; } else { out += "$$"; i += 2; }
       continue;
     }
     let k = -1;
@@ -76,6 +77,7 @@ function mathSpans(p) {
     // Money, not math: "$5 and $10" (a digit first and a space inside).
     if (k > 0 && /^\d/.test(p.slice(i + 1, k)) && /\s/.test(p.slice(i + 1, k))) k = -1;
     if (k < 0) { out += c; i++; continue; }
+    ranges?.push([i, k + 1]);
     out += code(p.slice(i + 1, k));
     i = k + 1;
   }

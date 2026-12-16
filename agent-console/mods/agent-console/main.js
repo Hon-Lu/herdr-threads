@@ -11,7 +11,7 @@ import { menuItems, menuOf, fileItems, modelReceipts, modelChoices, stepAt, MODE
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState, messageStamp } from "./sent.js";
 import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
-import { draw, idOf, prepareMotion, setFont, font, fs, TS, historySkeleton } from "./timeline.js";
+import { draw, idOf, prepareMotion, setFont, font, fs, TS, historySkeleton, fileChoices } from "./timeline.js";
 import { ledger, pageOf, quoted } from "./ledger.js";
 import { ScrollRange } from "./scroll.js";
 import { findEntries, revealEntry } from "./search.js";
@@ -174,6 +174,7 @@ export default class AgentConsole extends View {
     this.pinned = true; this.older = false; this.copied = null; this.images = []; this.seen = null;
     this.preview = null; this.withdrawn = new Set(); this.takingBack = false; this.claimed = new Set(); this.lastSent = null; this.sendSeq = 0;
     this.fileIndex = new Map();
+    this.filePoint = this.filePicker = null;
     this.localFiles = addr && !addr.includes("/") ? { home: home(), platform: window()?.platform } : null;
     this.checkingLinks = false;
     this.watching = null;
@@ -1129,11 +1130,14 @@ export default class AgentConsole extends View {
   bindConsoleFind(root) {
     if (this.preview || this.menu?.kind === "reading" || this.menu?.kind === "model") return root;
     return root.track_focus(this.consoleFocus).key_context("AgentConsoleView")
+      // The log gives content coordinates, including its scroll offset. Pin
+      // the location picker to the pointer in this unscrolled pane instead.
+      .on_mouse_down("left", e => { this.filePoint = e.local_position; })
       .on_action("agent-console-ctrl-f", (_e, cx) => this.keyDown({ keystroke: "ctrl-f" }, cx))
       .on_key_down((e, cx) => {
         const k = e.keystroke ?? e.key;
         if (k === "ctrl-f" || (k === "f" && e.modifiers?.control) ||
-            (k === "escape" && this.selectingCode.size) ||
+            (k === "escape" && (this.filePicker || this.selectingCode.size)) ||
             (this.search && ["up", "down", "escape"].includes(k))) this.keyDown(e, cx);
       });
   }
@@ -1203,7 +1207,7 @@ export default class AgentConsole extends View {
       history: this.histRows?.length ?? this.tl?.history?.length ?? 0, preview: this.preview,
       usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing), working: this.status === "working", asking: this.dialogKind === "other",
       pending: Boolean(this.activeSend()) });
-    if (this.selectingCode.size) keys.add("escape");
+    if (this.filePicker || this.selectingCode.size) keys.add("escape");
     if (!this.preview) keys.add("ctrl-f");
     return keys;
   }
@@ -1213,6 +1217,9 @@ export default class AgentConsole extends View {
   keyDown(e, cx) {
     if (e.isComposing || e.composing || e.keyCode === 229) return false;
     const k = e.keystroke ?? e.key;
+    if (this.filePicker && k === "escape") {
+      this.filePicker = null; cx.notify(); cx.stop_propagation(); return true;
+    }
     if (this.preview && k === "escape") { this.closePreview(cx); cx.stop_propagation(); return true; }
     if (!this.preview && (k === "ctrl-f" || (k === "f" && e.modifiers?.control &&
         !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.platform))) {
@@ -2411,6 +2418,7 @@ export default class AgentConsole extends View {
   // Search never borrows the draft editor or advances the live transcript
   // cursor. New messages keep arriving there while these results stay still.
   openSearch(cx) {
+    this.filePicker = null;
     if (!this.sourceReady() || this.preview || this.loading) return;
     if (this.search) {
       this.searchInput.focus();
@@ -2454,6 +2462,7 @@ export default class AgentConsole extends View {
   }
 
   closeSearch(cx) {
+    this.filePicker = null;
     const s = this.search;
     if (!s) return;
     this.search = null;
@@ -2539,6 +2548,7 @@ export default class AgentConsole extends View {
   moveSearch(delta, cx) {
     const s = this.search;
     if (!s?.hits.length) return;
+    this.filePicker = null;
     s.at = (s.at + delta + s.hits.length) % s.hits.length;
     const hit = s.hits[s.at];
     s.preview = hit;
@@ -2733,7 +2743,10 @@ export default class AgentConsole extends View {
       const point = e.local_position, bounds = e.bounds;
       const onBar = point && bounds && point.x >= bounds.width - 18 * (this.z || 1) &&
         point.x <= bounds.width && point.y >= 0 && point.y <= bounds.height;
-      if (!onBar && y >= low && y <= high) return;
+      // A release inside a popup has no press in the list. At fractional
+      // scale the native offset can exceed content minus viewport by a few
+      // floating-point units. Don't dismiss the popup for that rounding.
+      if (!onBar && y >= low - 0.01 && y <= high + 0.01) return;
       before = this.pinned ? last : Math.max(low, Math.min(high, y));
       if (!this.pinned && !this.search && last - y <= 3 && before === y) this.scrolled(cx);
     }
@@ -2742,6 +2755,7 @@ export default class AgentConsole extends View {
   }
 
   scrolled(cx, delta = 0) {
+    if (this.filePicker) { this.filePicker = null; cx.notify(); }
     // A fast drag can cross several windows before GPUI paints even one.
     // Supersede only an unpainted scroll request, never a search or fold.
     if (this.seek && this.seek === this.scrollSeek) {
@@ -2979,7 +2993,7 @@ export default class AgentConsole extends View {
     const hasRows = this.rows.length || this.pending_sends.length || this.log?.start > 0;
     const z = zoom();
     const root = v_flex().size_full().bg(t.canvas).rounded(8).overflow_hidden().relative().font_weight(font().weight)
-      .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })
+      .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; this.filePicker = null; cx.notify(); } })
       .on_drop((e, cx) => { if (!this.search && this.sourceReady()) this.dropped(e.paths, cx); });
     if (!this.addr) {
       const machine = machineOf(activeTab()) ?? machineOf(this.where.terminal);
@@ -3002,7 +3016,9 @@ export default class AgentConsole extends View {
     if (onScreen) this.bindConsoleFind(root);
     this.z = z;
     const list = hasRows ? this.renderLedger(t, w, inset, onScreen, cx) : null;
+    if (this.filePicker && (!list || !onScreen || this.preview || !this.filePicker.attached())) this.filePicker = null;
     if (this.search) return root.child(list ?? this.empty(t)).child(this.searchBar(t, w, inset))
+      .when(Boolean(this.filePicker), r => r.child(fileChoices(this, t)))
       .when(Boolean(this.preview), r => r.child(this.previewLayer(t)));
     const blocked = this.held() && this.dialog;
     const tail = blocked
@@ -3035,6 +3051,7 @@ export default class AgentConsole extends View {
       .child(list).when(!this.pinned, v => v.child(endButton(this, t, w))) : this.empty(t).min_h(0);
     return root.child(log)
       .child(foot)
+      .when(Boolean(this.filePicker), r => r.child(fileChoices(this, t)))
       .when(Boolean(this.preview), (r) => r.child(this.previewLayer(t)));
   }
 

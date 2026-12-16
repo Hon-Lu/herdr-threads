@@ -30,7 +30,13 @@ export function skillInk(text, marks, plainMd) {
 
 function prose(s) {
   // Leave table pipes and the link/formatting syntax in the Markdown parser.
-  return s.split(/((?<!\\)\|)/g).map(t => t === "|" ? t : marked(t)).join("");
+  return s.split(/((?<!\\)\|)/g).map(t => {
+    if (t === "|") return t;
+    // A mark that starts at the first character of a native link wins
+    // over its blue ink. Leave leading file links outside the mark.
+    const links = /^(?:\s*\[[^[\]\n]+\]\(acref:[a-z0-9]+:\d+\))+/.exec(t)?.[0] ?? "";
+    return links + marked(t.slice(links.length));
+  }).join("");
 }
 
 // Code is literal, including embedded punctuation, links and markup. Convert

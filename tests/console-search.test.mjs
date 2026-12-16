@@ -623,6 +623,7 @@ test("Find follows focus in the transcript and is never a global or terminal bin
   v.consoleFocus = { focus() { focused = this; } };
   const root = {
     track_focus(handle) { this.handle = handle; return this; },
+    on_mouse_down(_button, cb) { this.press = cb; return this; },
     key_context(name) { context = name; return this; },
     on_action(name, cb) { action = {name,cb}; return this; },
     on_key_down(cb) { raw = cb; return this; },
@@ -634,7 +635,9 @@ test("Find follows focus in the transcript and is never a global or terminal bin
   assert.equal(action.name, binding.action);
   v.list = scrollHandle();
   const log = v.renderLedger({}, 800, 16, false, cx);
-  log.props.on_mouse_down();
+  log.props.on_mouse_down({ local_position: { x: 120, y: 1851 } });
+  root.press({ local_position: { x: 120, y: 125 } });
+  assert.deepEqual(v.filePoint, { x: 120, y: 125 });
   assert.equal(focused, root.handle);
   raw({keystroke:"escape"}, cx);
   raw({keystroke:"ctrl-shift-f"}, cx);
@@ -973,6 +976,42 @@ function codeSelection() {
   assert.deepEqual(keys, ["code|demo:1", "code|demo:2"]);
   return { ...f, first: keys[0], second: keys[1] };
 }
+
+test("A click in the chooser at a fractional scroll limit is not a drag", () => {
+  const { v, cx } = codeSelection();
+  v.pinned = true;
+  v.list.content_size = () => ({ height: 894.4 });
+  v.list.viewport_size = () => ({ height: 312.8 });
+  v.list.set(581.6);
+  v.filePicker = { offset: 3 };
+  v.trackDrag(cx, true, { local_position: { x: 170, y: 130 }, bounds: { width: 395, height: 313 } });
+  assert.equal(v.filePicker?.offset, 3);
+  assert.equal(v.scrollTurn, null);
+});
+
+test("Escape dismisses a file chooser before closing search, leaving code selection or stopping work", () => {
+  const { v, cx, first, keys } = codeSelection();
+  v.toggleCode(first, cx);
+  const enter = () => { v.filePicker = { file: "review.md" }; };
+  const root = v.bindConsoleFind(element()).props;
+  enter();
+  root.on_key_down({ keystroke: "escape" }, cx);
+  assert.equal(v.filePicker, null);
+  assert.ok(v.selectingCode.has(first));
+  keys("ctrl-f");
+  const snapshot = v.search;
+  enter();
+  keys("escape");
+  assert.equal(v.filePicker, null);
+  assert.equal(v.search, snapshot);
+  enter();
+  v.scrolled(cx, -24);
+  assert.equal(v.filePicker, null);
+  keys("escape");
+  assert.equal(v.search, null);
+  assert.ok(v.selectingCode.has(first));
+  assert.equal(v.status, "working");
+});
 
 test("Focused Console Escape leaves one code block at a time in reverse activation order, without stopping Claude", () => {
   const { v, cx, first, second, focus } = codeSelection();

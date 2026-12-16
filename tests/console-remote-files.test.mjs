@@ -134,6 +134,28 @@ for (const runtime of ["node", "python3"]) {
     assert.equal(await f.fileProbe()(names[0]), false);
   });
 
+  test(runtime + " shares a remote probe across inline mentions and the footer, then rechecks just the chosen location", { skip }, async t => {
+    const f = fixture(t, runtime);
+    const paths = ["01", "02"].map(dir => put(f.remote + "/" + dir + "/review.md", "remote"));
+    put(f.local + "/01/review.md", "client");
+    const row = { key: "reply", kind: "md", md: "`review.md:7-11` → [details](review.md#L7-L11)", r: { fileContext: { paths } } };
+    const render = () => withFileRows([row], f.view.fileIndex, 1, { platform, home: f.remote });
+    const [initial] = render();
+    assert.equal(initial.inlineFiles, undefined);
+    await checkFileBatch([initial.links], f.fileProbe(f.machine));
+    const [text, footer] = render();
+    const [file] = text.inlineFiles.targets.values();
+    assert.equal(text.inlineFiles.markdown.match(/acref:/g).length, 2);
+    assert.equal(file, footer.file);
+    assert.equal(file.path, null);
+    assert.deepEqual(f.calls, [paths]);
+    await f.click(file.choices[1]);
+    assert.deepEqual(f.calls, [paths, [paths[1]]]);
+    const { at, ...target } = f.shared[0][1];
+    assert.deepEqual(target, { path: paths[1], line: 7, endLine: 11, on: f.machine, from: "box/t1" });
+    assert.deepEqual(f.localReads, []);
+  });
+
   test(runtime + " sends the chosen machine, source and range to Files, ignoring stale or missing targets", { skip }, async t => {
     const f = fixture(t, runtime);
     const path = put(f.remote + "/查閱 & '文件' $1.md", "remote");

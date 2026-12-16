@@ -643,9 +643,14 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   approval after the session lookup. Keep uncertain remote submissions for review.
 - **Files.** Match relative references against paths from successful file operations in
   the same turn. Avoid guessing from a bot's working folder or scanning other projects.
-  Keep unresolved references as text. Show the folder for one verified file. For several,
-  expand the location count into a list of folders and let the user choose. Recheck the
-  session and the selected file before opening it. Preserve any line range.
+  Turn each verified mention in assistant prose into a blue native link, including
+  its line range. Keep the text selectable across links and use the original source
+  for Copy and Quote. Leave unresolved names, prompts and code blocks alone.
+  A single match opens directly. For multiple matches show a folder picker beside
+  the click, above it when space is short. Esc dismisses the picker first.
+  Keep the file list below the reply, with expandable locations. Share the same
+  checks and candidates across all mentions and the list. Recheck the session and
+  the selected file before opening it. Preserve any line range.
   Use Files on the agent's machine, or a read-only excerpt in a standalone remote pane.
   An explicit attachment uploads immediately through `hc put`. Never upload on render.
   Release temporary remote thumbnails on a session change, hide or close.

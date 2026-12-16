@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fontFrom, plainMd } from "../threads/mods/agent-console/rich.js";
+import { fontFrom, mathCode, plainMd } from "../threads/mods/agent-console/rich.js";
 import { baseName } from "../threads/mods/agent-console/text.js";
 import { LOOK } from "../threads/mods/agent-console/look.js";
-import { turnLayout } from "../threads/mods/agent-console/appearance.js";
+import { inlineInk } from "../threads/mods/agent-console/inline.js";
+import { highlightMatches, matchRanges } from "../threads/mods/agent-console/search.js";
+import { turnLayout, messageFont, presentPage } from "../threads/mods/agent-console/appearance.js";
 import { buildTimeline } from "../threads/mods/agent-console/providers/claude/parse.js";
 import { checkFileBatch, pathKey, withFileRows, userFileLinks, fileLinks, resolveFile, standaloneOpen } from "../threads/mods/agent-console/file-links.js";
 
@@ -238,6 +240,53 @@ const after = withFileRows([item("issue.md", one.fileContext)], reloaded, 1, loc
 await checkFileBatch([after[0].links], found);
 assert.notEqual(originalKey, withFileRows([item("issue.md", one.fileContext)], reloaded, 1, local)[1].key);
 
+// Display-only markup must never replace the source for Copy, Quote or search.
+const rendered = ({ inlineFiles: links }) => links?.markdown.replace(/\]\(acref:[^)]+\)/g, "]↗");
+const mentions = [
+  "📁 [missing](gone.md) **[guide](issue.md#L18-L22)**, `issue.md:18-22`.",
+  "Again @issue.md:18-22。 [`notes`][ref] and `scrollTop`.",
+  "See [docs](https://example.org/issue.md), https://example.org/issue.md",
+  'Or "D:\\My Files\\end (1).html" and issue.md:18-22.',
+  "```sh", "cat issue.md", "```", "    issue.md", "[ref]: ./issue.md#L18-L22",
+];
+const mentionChecks = [];
+const rich = await verify(mentions.join("\r\n"), project, local, async path => {
+  mentionChecks.push(path);
+  return !path.endsWith("gone.md");
+});
+assert.deepEqual(mentionChecks, ["C:/repo/gone.md", "C:/repo/issue.md", "D:/My Files/end (1).html"]);
+assert.deepEqual([...rich[0].inlineFiles.targets.values()], [rich[1].file, rich[2].file]);
+assert.deepEqual(rendered(rich[0]).split("\n"), [
+  "📁 missing (gone.md) **[guide]↗**, [issue.md:18\\-22]↗.",
+  "Again @[issue.md:18\\-22]↗。 [notes]↗ and `scrollTop`.",
+  mentions[2], 'Or "[D:\\\\My Files\\\\end \\(1\\).html]↗" and [issue.md:18\\-22]↗.',
+  ...mentions.slice(4, 8),
+]);
+assert.ok(!rich[0].md.includes("acref:"));
+const [intermediate] = presentPage([{ ...rich[0], role: "assistant", step: true }]);
+assert.deepEqual(intermediate.reply.parts, [mentions.join("\r\n")]);
+assert.equal(matchRanges(rich[0].inlineFiles.markdown, "acref", "markdown").length, 0);
+assert.equal(matchRanges(inlineInk(rich[0].inlineFiles.markdown.split("\n")[1]), "issue.md:18-22", "inline").length, 1);
+assert.equal((await verify("issue.md `issue.md", project))[0].inlineFiles, undefined);
+assert.equal((await verify("`missing.md`", project, local, async () => false))[0].inlineFiles, undefined);
+assert.ok((await verify("words ".repeat(12000) + "issue.md", project))[0].inlineFiles);
+assert.deepEqual([...resolved[0].inlineFiles.targets.values()], [resolved[1].file, resolved[1].file]);
+assert.equal(userRows()[0].inlineFiles, undefined);
+
+// The native renderer would print the private handle literally in these
+// contexts. Keep ordinary mentions on the same line and after the example.
+const examples = [
+  "參考 `issue.md` 和公式 $x + issue.md$。", "",
+  "> ```sh", "> cat issue.md", "> ```", "", ">     issue.md", "",
+  "`grep foo", "issue.md", "end`", "",
+  "see issue.md",
+];
+const sample = (await verify(examples.join("\n"), project))[0];
+assert.equal(rendered((await verify("$x$ issue.md $$x + issue.md$$", project))[0]), "$x$ [issue.md]↗ $$x + issue.md$$");
+assert.deepEqual(rendered(sample).split("\n"), [
+  "參考 [issue.md]↗ 和公式 $x + issue.md$。", ...examples.slice(1, -1), "see [issue.md]↗",
+]);
+
 // Same text, different evidence on the next read. A late check for the old location cannot win.
 const evolving = new Map();
 const render = (ctx) => withFileRows([item("issue.md", ctx)], evolving, 1, local);
@@ -324,14 +373,18 @@ const el = () => {
     if (method === "when" && first) then(node);
     if (method === "child" && typeof first === "string") labels.push(first);
     if (method === "on_click") controls.set(attrs.id, attrs);
+    if (method === "on_link_click") onLink = first;
     attrs[method] = first;
     return node;
   } });
   return node;
 };
-const drawHost = { v_flex: el, h_flex: el, div: el, icon: el, LOOK, fontFrom, turnLayout, baseName, openChatFile: open };
-const { draw, idOf } = new Function(...Object.keys(drawHost),
-  timeline.replace(/^import .*$/gm, "").replace(/^export /gm, "") + "\nreturn {draw, idOf};")(...Object.values(drawHost));
+let onLink, documentMd;
+const drawHost = { v_flex: el, h_flex: el, div: el, icon: el, LOOK, fontFrom, turnLayout, baseName, openChatFile: open,
+  Popup: { new: el }, inlineInk, mathCode, messageFont, highlightMatches,
+  TextView: { markdown: (_, md) => { documentMd = md; onLink = null; return el(); } } };
+const { draw, idOf, prose, fileChoices } = new Function(...Object.keys(drawHost),
+  timeline.replace(/^import .*$/gm, "").replace(/^export /gm, "") + "\nreturn {draw, idOf, prose, fileChoices};")(...Object.values(drawHost));
 const picker = { ...view, p: { name: "Claude" }, fileIndex: lots, fileGroups: new Map(), pageRows: items };
 const row = page()[1], id = "log-" + idOf(row.key);
 const paint = (it = row, width = 810) => {
@@ -362,6 +415,72 @@ click(id);
 paint();
 assert.deepEqual([...controls.keys()], [id]);
 assert.deepEqual(calls, []); // Neither opening nor paging the picker selects anything.
+
+// The same handler dispatches verified references and preserves web links.
+const reader = { ...view, fileIndex: new Map(), fileGroups: new Map(), W: 560, H: 550, z: 1.25,
+  consoleFocus: { focus() {} }, filePoint: { x: 513, y: 318 } };
+const body = "查 `review.md:11-13` 和 `scrollTop`。再看 [原文](https://example.org) 與 [檔案](a%20b.js#L3)。";
+const inputs = [item(body, { root: null, paths: [alpha, beta, "C:/demo/a b.js"] })];
+reader.pageRows = inputs;
+const linkedRows = () => withFileRows(inputs, reader.fileIndex, 1, local);
+assert.equal(linkedRows()[0].inlineFiles, undefined);
+await checkFileBatch([linkedRows()[0].links], found);
+const drawText = row => prose(reader, row, { codeInk: "#abc" }, "inline", "Claude");
+const paintChoices = () => { controls.clear(); fileChoices(reader, {}); };
+const [doc] = linkedRows(), [pairUrl, oneUrl] = doc.inlineFiles.targets.keys();
+drawText(doc);
+const handle = onLink;
+assert.ok(documentMd.includes(pairUrl) && documentMd.includes(oneUrl));
+assert.ok(documentMd.includes("scrollTop") && documentMd.includes("<mark "));
+const lead = "[guide](" + oneUrl + ")";
+assert.ok(inlineInk(lead + " 和 `scrollTop`").startsWith(lead + " <mark "));
+const urls = [], follow = url => handle(url, { ...cx, open_url: url => urls.push(url) });
+for (const url of ["javascript:alert(1)", "file:///d:/demo/a.js", "acref:0", pairUrl + "1", "https://example.org"]) follow(url);
+assert.deepEqual(urls, ["https://example.org"]);
+assert.deepEqual(calls, []);
+follow(oneUrl);
+await pending;
+assert.equal(calls[0][1].path, "C:/demo/a b.js");
+assert.equal(calls[0][1].line, 3);
+calls.length = 0;
+follow(pairUrl);
+paintChoices();
+assert.equal(controls.get("file-picker-choice-0").tooltip, alpha + ":11–13");
+const oldChoice = controls.get("file-picker-choice-0").on_click;
+drawText(doc);
+onLink(oneUrl, cx); // A release on a file under the popup must not follow it.
+click("file-picker-choice-1");
+oldChoice({}, cx);
+await pending;
+assert.equal(reader.filePicker, null);
+assert.equal(calls.length, 3);
+assert.deepEqual([calls[0][1].path, calls[0][1].line, calls[0][1].endLine], [beta, 11, 13]);
+calls.length = 0;
+follow(pairUrl);
+paintChoices();
+click("file-picker-close");
+click("file-picker-choice-0");
+follow(oneUrl);
+reader.fileGroups = new Map(); // Entering a search invalidates old anchors.
+await pending;
+follow(pairUrl);
+assert.equal(reader.filePicker, null);
+assert.deepEqual(calls, []);
+reader.pageRows = items;
+reader.fileIndex = lots;
+const [big] = page();
+drawText(big);
+onLink(big.inlineFiles.targets.keys().next().value, cx);
+paintChoices();
+const pageOne = controls.get("file-picker-choice-2").on_click;
+click("file-picker-after");
+pageOne({}, cx);
+paintChoices();
+assert.equal(controls.get("file-picker-choice-4").tooltip, many.paths[4]);
+reader.fileIndex.delete(big.key);
+click("file-picker-choice-4");
+await pending;
+assert.deepEqual(calls, []);
 
 // The exact chosen path and line range are passed to Files. A subsequent
 // turn with a different file set cannot reuse a previous click or expansion.

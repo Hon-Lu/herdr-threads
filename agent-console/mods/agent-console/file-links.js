@@ -1,6 +1,6 @@
-// Keep web links inline. A local file gets a separate control under the
-// message, with an explicit choice if the same turn touched several matches.
-import { plainMd } from "./rich.js";
+// A verified file can appear both in assistant prose and under the message.
+// Both routes use the same candidates, including ambiguous locations.
+import { mathSpans, plainMd } from "./rich.js";
 
 const slash = (s) => String(s ?? "").replace(/\\/g, "/");
 const drive = /^[a-z]:\//i;
@@ -76,23 +76,40 @@ const refName = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
 export const pathKey = (path) => drive.test(path) ? path.toLowerCase() : path;
 const mentionKey = (path) => pathKey(path.replace(/^\.\//, ""));
 
-function scan(text, user, missing = null) {
-  const files = [], seen = new Set(), defs = new Map();
+function scan(text, user, missing = null, spans = null) {
+  const files = [], seen = new Map(), defs = new Map();
   const lines = text.split(/\r\n?|\n/);
   const remember = (f) => {
     const key = JSON.stringify([mentionKey(f.path), f.line, f.endLine]);
-    if (!seen.has(key)) { seen.add(key); files.push(f); }
+    if (!seen.has(key)) { seen.set(key, files.length); files.push(f); }
+    return seen.get(key);
   };
   // Exclude fenced examples both from discovery and from reference definitions.
-  let fence = null;
-  const skip = new Set();
+  let fence = null, quotedFence = false, ticks = 0;
+  const skip = new Set(), literal = new Set();
   lines.forEach((line, i) => {
-    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    const body = line.replace(/^(?: {0,3}>[ \t]?)+/, "");
+    if (fence && quotedFence && body === line) fence = null;
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(fence && !quotedFence ? line : body)?.[1];
     if (fence || mark) {
-      if (!fence) fence = mark;
+      ticks = 0;
+      if (!fence) { fence = mark; quotedFence = body !== line; }
       else if (mark?.[0] === fence[0] && mark.length >= fence.length) fence = null;
       skip.add(i);
       return;
+    }
+    // A code span can cross a soft break. Markdown inserted inside one
+    // would display its URL verbatim. Only rewrite self-contained lines.
+    if (spans) {
+      if (!body.trim()) ticks = 0;
+      if (ticks || /^(?:    |\t)/.test(body)) literal.add(i);
+      if (body.includes("`")) for (const [run] of body.matchAll(/\\.|`+/g)) {
+        if (run[0] !== "`") continue;
+        if (!ticks) ticks = run.length;
+        else if (run.length === ticks) ticks = 0;
+        else literal.add(i);
+      }
+      if (ticks) literal.add(i);
     }
     const def = DEF.exec(line);
     if (def) {
@@ -101,9 +118,17 @@ function scan(text, user, missing = null) {
       skip.add(i);
     }
   });
+  let offset = 0;
   const prose = lines.map((line, i) => {
+    const base = offset;
+    offset += line.length + 1;
     if (skip.has(i) || (!line.includes(".") && !defs.size)) return line;
     let at = 0, out = "";
+    const linkable = spans && !literal.has(i);
+    // Math renders as code too. Preserve names outside the formula.
+    const math = linkable && line.includes("$") ? [] : null;
+    if (math) mathSpans(line, math);
+    let formula = 0;
     // QuickJS recompiles a complex Unicode pattern when matchAll clones it for each line.
     TOKENS.lastIndex = 0;
     let m;
@@ -118,16 +143,29 @@ function scan(text, user, missing = null) {
           (raw.includes("=") || /^\s*(?:\(|=)/.test(line.slice(m.index + full.length)))) continue;
       const f = ref ? defs.get(refName(ref[2] || ref[1])) : target(raw, !!anchor);
       if (!f) continue;
-      remember(f);
-      // Keep bare paths and code as written. Local links are handled by the list.
+      const index = remember(f);
+      const start = base + out.length + m.index - at;
+      while (math?.[formula] && math[formula][1] <= m.index) formula++;
+      const inline = linkable && (!math?.[formula] || m.index + full.length <= math[formula][0]) &&
+        !/[!\\\[]/.test(line[m.index - 1] ?? "");
       if (anchor || ref) {
         const name = (ref ? ref[1] : label) || f.path;
         const location = f.path + (f.line ? `:${f.line}` : "") + (f.endLine ? `-${f.endLine}` : "");
+        if (inline && name && !/[<>[\]]/.test(name)) {
+          const simple = /^`([^`]+)`$/.exec(name);
+          if (simple || !name.includes("`")) spans.push({ index, start, end: start + name.length,
+            label: simple ? plainMd(simple[1]) : name });
+        }
         out += line.slice(at, m.index) + name;
         if (missing?.has(mentionKey(f.path)) && name !== location) out += ` (${plainMd(location)})`;
         at = m.index + full.length;
+      } else if (inline && !/[<>[\]]/.test(raw)) {
+        // Keep the surrounding quotes, @ prefix and sentence punctuation.
+        const left = start + (quote || (!code && full.startsWith("@")) ? 1 : 0);
+        spans.push({ index, start: left, end: left + (code ? full.length : raw.length), label: plainMd(raw) });
       }
     }
+    offset += out.length - at;
     return out + line.slice(at);
   });
   const markdown = user ? plainMd(text) : prose.join("\n");
@@ -207,25 +245,52 @@ function locations(paths, ref, root) {
   });
 }
 
+// Keep offsets in the visible Markdown, not the transcript. A repeated
+// reference may occur many times but shares one probe and one footer row.
+function inlineDocument(md, spans, byRef) {
+  if (!spans.length) return null;
+  // A URL supplied by the transcript must never choose an entry from this
+  // document's file table. No path is encoded in these render-only handles.
+  const prefix = "acref:" + Math.random().toString(36).slice(2) + ":";
+  const targets = new Map();
+  let at = 0, out = "";
+  for (const { start, end, index, label } of spans) {
+    const file = byRef[index];
+    if (!file || end > md.length) continue;
+    const url = prefix + index;
+    targets.set(url, file);
+    out += md.slice(at, start) + "[" + label + "](" + url + ")";
+    at = end;
+  }
+  return targets.size ? { markdown: out + md.slice(at), targets } : null;
+}
+
 function finish(hit) {
-  const seen = new Set(), missing = new Set();
+  const seen = new Map(), missing = new Set(), byRef = [];
   hit.files = [];
-  for (const { ref, paths } of hit.targets) {
+  for (const [index, { ref, paths }] of hit.targets.entries()) {
     const valid = paths.filter(path => hit.checked.get(pathKey(path)));
     if (!valid.length) { missing.add(mentionKey(ref.path)); continue; }
     const key = JSON.stringify([valid.map(pathKey), ref.line, ref.endLine]);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(key)) { byRef[index] = seen.get(key); continue; }
     // A surviving file should still identify its project if its twin was removed.
     const choices = locations(paths, ref, hit.context?.root).filter(f => hit.checked.get(pathKey(f.path)));
     // Never put a default absolute path on the picker itself.
-    hit.files.push(choices.length === 1 ? choices[0] : { ...ref, path: null, mention: ref.path, choices });
+    const file = choices.length === 1 ? choices[0] : { ...ref, path: null, mention: ref.path, choices };
+    byRef[index] = file;
+    seen.set(key, file);
+    hit.files.push(file);
   }
   // Keep an unresolved Markdown destination readable without exposing a native link.
   if (!hit.user && missing.size && hit.text.includes("[")) {
-    const md = scan(hit.text, false, missing).markdown;
+    if (hit.spans) hit.spans.length = 0;
+    const md = scan(hit.text, false, missing, hit.spans).markdown;
     hit.alt = md !== hit.markdown;
     hit.markdown = md;
+  }
+  if (hit.spans) {
+    hit.inline = inlineDocument(hit.markdown, hit.spans, byRef);
+    hit.spans = null;
   }
   hit.pending = false;
 }
@@ -249,15 +314,19 @@ export function withFileRows(items, index, budget, local, fileGroups = new Map()
       if (hit?.text !== text || (hit.targets.length && !sameContext(hit.context, context))) {
         if (budget <= 0) { result.push(item); continue; }
         budget--;
-        const { markdown, files } = scan(text, user);
+        const spans = user ? null : [];
+        const { markdown, files } = scan(text, user, null, spans);
         const targets = candidates(files, context, local);
-        hit = { text, user, context, markdown, targets, checked: new Map(), files: [], pending: true };
+        hit = { text, user, context, markdown, spans, targets, checked: new Map(), files: [], pending: true };
         if (!targets.some(t => t.paths.length)) finish(hit);
         index.set(item.key, hit);
       }
       hit.context = context;
-      if (!user && hit.markdown !== text) item = { ...item, md: hit.markdown, alt: hit.alt };
+      // Intermediate prose has no part object. Retain it for Copy and
+      // Quote just as we retain the original part of a final reply.
+      if (!user && hit.markdown !== text) item = { ...item, p: item.p ?? { md: text }, md: hit.markdown, alt: hit.alt };
       if (hit.pending) item = { ...item, links: hit };
+      else if (hit.inline) item = { ...item, inlineFiles: hit.inline };
       // Keep large file inventories from turning a single reply into hundreds of controls.
       const count = hit.files.length, size = 4;
       const start = Math.max(0, Math.min(fileGroups.get(item.key) ?? 0, Math.floor((count - 1) / size) * size));
