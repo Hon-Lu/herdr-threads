@@ -117,6 +117,7 @@ export default class Chat extends View {
   reset(addr) {
     this.draftPics?.keep([]);
     this.addr = addr;
+    this.imagePaste = null;
     this.sess = null; this.sessAt = 0; this.log = null; this.loading = false;
     this.rows = []; this.tl = null; this.dirty = true; this.readAt = 0;
     this.model = null; this.usage = null; this.todos = null; this.pendingTool = null;
@@ -515,6 +516,8 @@ export default class Chat extends View {
   setText(v, cx, images = this.images) {
     const slash = !images.length && (Boolean(menuOf(v)?.kind === "slash") || (/^\/\S*( [^\n]*)?$/.test(v) && this.slash));
     const content = messageToContent(slash ? "" : v, slash ? [] : images, () => `img-${++this.tokenN}`);
+    this.imagePaste = null;
+    this.lastValue = content.text;
     this.input.set_value(content);
     this.images = contentToMessage(content).images;
     this.draftPics?.keep(this.images);
@@ -601,6 +604,7 @@ export default class Chat extends View {
   /** After an edit: the pictures are the tokens left, numbered again in order. */
   syncImages() {
     const content = this.input.content();
+    this.lastValue = content.text;
     this.images = contentToMessage(content).images;
     this.draftPics?.keep(this.images);
     const spans = [...(content.tokens ?? [])].sort((a, b) => a.range.start - b.range.start);
@@ -615,7 +619,11 @@ export default class Chat extends View {
   /** A picture put where the cursor is, as a token (pasted, dropped or picked). */
   addImage(path, cx) {
     if (this.slash) this.leaveSlash(cx, "");
-    this.input.replace_with_token({ id: `img-${++this.tokenN}`, text: String(path), label: `Image ${this.images.length + 1}` });
+    const id = `img-${++this.tokenN}`;
+    this.input.replace_with_token({ id, text: String(path), label: `Image ${this.images.length + 1}` });
+    // The cursor goes after the chip: an Enter at the chip's start breaks it into its path as text.
+    const end = (this.input.content().tokens ?? []).find((s) => s.token.id === id)?.range.end;
+    if (end != null) this.input.set_selected_range({ start: end, end });
     this.syncImages();
   }
 
@@ -650,10 +658,12 @@ export default class Chat extends View {
 
   /** Each change: the menus follow the text; a / at the start moves to the one-row line. */
   typed(cx) {
+    this.imagePaste = null;
     const v = this.slash ? this.single.value() : this.input.value();
+    if (!this.slash && window()?.platform === "macos") this.pastedImagePath(v, cx);
     // Emptied by a key (nothing is being composed then): the box says what fits now.
     if (!this.slash && v === "") this.switchInput(this.placeholderNow(), cx);
-    if (!this.slash && /^\/[^\s\n]*$/.test(v)) {
+    if (!this.slash && !this.imagePaste && /^\/[^\s\n]*$/.test(v) && !this.input.content().tokens?.length) {
       this.slash = true; this.single.set_value(v); this.single.set_selected_range({ start: v.length, end: v.length }); this.input.set_value("");
       cx.timer.after(0, () => this.single.focus());
     } else if (this.slash && !v.startsWith("/")) this.leaveSlash(cx, "");
@@ -668,6 +678,7 @@ export default class Chat extends View {
   leaveSlash(cx, add) {
     const v = this.single.value() + add;
     this.slash = false;
+    this.lastValue = v;
     this.input.set_value(v); this.input.set_selected_range({ start: v.length, end: v.length }); this.single.set_value("");
     cx.timer.after(0, () => this.input.focus());
     this.updateMenu();
@@ -797,6 +808,8 @@ export default class Chat extends View {
    *  in now, read at Claude's next step). A question: the answer, or for a permission, "no, do
    *  this instead". A command that draws in the terminal switches there. */
   submit(cx, { steer = false } = {}) {
+    // Enter can beat the file check. Replay it only for this edit and this agent.
+    if (this.imagePaste) { this.imagePaste.submit = { steer }; return; }
     // Enter in a chip's card: the row chosen in a list; on the slider (applied already), done.
     if (this.menu && ["model", "mode"].includes(this.menu.kind) && !this.text().trim()) {
       if (this.menu.slider) { this.closeMenu(cx); this.focusInput(); } else this.pickMenu(this.menu.at, cx);
@@ -1211,11 +1224,60 @@ export default class Chat extends View {
 
   /** A picture on the clipboard (a paste with no text): saved beside Herdr, sent as its path. */
   pasteImage(cx) {
+    if (window()?.platform === "macos") return this.pasteImageMac(cx);
     if (window()?.platform !== "windows") { this.note = "Pasting a picture doesn't work on this computer yet: drop the file in"; cx.notify(); return; }
     const file = `${dataDir()}/paste-${Date.now()}.png`.replace(/\//g, "\\");
     cx.spawn(async (cx) => {
       const r = await exec("powershell", ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", `${modDir()}/paste-image.ps1`, file]).catch(() => null);
       if (r?.stdout.trim() === "ok") this.addImage(file, cx); else this.note = "No picture on the clipboard";
+      cx.notify();
+    });
+  }
+
+  /** Finder and Raycast can paste a path. Only replace one insertion at the cursor, never a command or a draft. */
+  pastedImagePath(now, cx) {
+    const input = this.input, before = this.lastValue ?? "", added = now.length - before.length;
+    if (added < 6) return;
+    const { start, end } = input.selected_range(), from = end - added;
+    if (start !== end || from < 0 || now.slice(0, from) + now.slice(end) !== before) return;
+    const chunk = now.slice(from, end), raw = chunk.trim();
+    let path = raw.replace(/^(['"])(.*)\1$/, "$2");
+    if (path.startsWith("file://")) {
+      if (!/^file:\/\/(?:localhost)?\/(?!\/)/.test(path)) return;
+      try { path = decodeURIComponent(path.replace(/^file:\/\/(?:localhost)?/, "")); } catch { return; }
+    } else path = path.replace(/\\ /g, " ");
+    if (!/^\/[^/\s]+\//.test(path) || /[\x00-\x1f\x7f]/.test(path) || !IMAGE_EXT.test(path)) return;
+    if ((input.content().tokens ?? []).some((s) => s.range.start < end && s.range.end > from)) return;
+    const current = this.currentTarget(), pending = this.imagePaste = {};
+    cx.spawn(async (cx) => {
+      const exists = await fileProbe()(path).catch(() => false);
+      if (this.imagePaste !== pending) return;
+      this.imagePaste = null;
+      if (!current() || input !== this.input || input.value() !== now) return;
+      const sel = input.selected_range();
+      if (sel.start !== start || sel.end !== end) return;
+      if (exists) {
+        const at = from + chunk.indexOf(raw);
+        input.set_selected_range({ start: at, end: at + raw.length });
+        this.addImage(path, cx);
+        this.updateMenu();
+        cx.notify();
+      }
+      if (pending.submit) this.submit(cx, pending.submit);
+    });
+  }
+
+  /** macOS: osascript writes the clipboard as a PNG; it fails when the clipboard holds no picture. */
+  pasteImageMac(cx) {
+    const current = this.currentTarget();
+    const file = `${dataDir()}/paste-${Date.now()}.png`;
+    cx.spawn(async (cx) => {
+      await mkdir(dataDir(), { recursive: true }).catch(() => null);
+      const r = await exec("osascript", ["-e", "on run argv", "-e", "set pngData to the clipboard as «class PNGf»",
+        "-e", "set f to open for access (POSIX file (item 1 of argv)) with write permission", "-e", "write pngData to f",
+        "-e", "close access f", "-e", "return \"ok\"", "-e", "end run", file]).catch(() => null);
+      if (!current()) { unlink(file).catch(() => null); return; }
+      if (r?.code === 0 && r.stdout.trim() === "ok") this.addImage(file, cx); else this.note = "No picture on the clipboard";
       cx.notify();
     });
   }

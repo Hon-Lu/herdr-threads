@@ -714,8 +714,10 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     receipt can restore the draft only after a fresh log read rules out a response or interruption.
     The returned prompt must still match when checked again before Ctrl+C clears it. Pictures and
     the original command spelling return above any newer draft. ↑ ↓ in an empty box bring
-    back the messages sent before. Pasting a picture (Windows) or dropping one puts it at the
-    cursor; sent, the pictures go first, each path on a line of its own (Claude Code takes a
+    back the messages sent before. Pasting a picture on Windows or macOS, or dropping one,
+    puts it at the cursor. On macOS a pasted local image path is checked before replacing it
+    with a token. Keep commands and references to the same file in the message intact.
+    On send the pictures go first, each path on a line of its own (Claude Code takes a
     picture only so, and puts them first anyway), and the text keeps "[Image k]" where each was.
     Another dropped or picked file goes in as its chip. The textarea takes ↑ ↓ Tab Esc as its own actions, so
     the chat binds them only while it wants them (`keys.js`: a menu open, the history in an empty
