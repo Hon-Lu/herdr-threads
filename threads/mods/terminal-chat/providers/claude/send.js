@@ -47,8 +47,9 @@ export function returnedPrompt(job, prompt) {
 
 /** What a message pastes as: each picture's path on its own line, then the text. */
 export function messageText(text, images = []) {
-  const t = cleanText(text);
   const paths = (images ?? []).map((p) => String(p).replace(CONTROL, "").trim()).filter(Boolean);
+  // A picture's path left in the text as well (a broken chip) would attach the picture twice.
+  const t = paths.reduce((s, p) => s.split(p).join(""), cleanText(text)).trim();
   return [...paths, t].filter(Boolean).join("\n");
 }
 
