@@ -17,8 +17,14 @@ try {
   const dir = process.env.CLAUDE_CONFIG_DIR || os.homedir();
   chrome = JSON.parse(fs.readFileSync(path.join(dir, ".claude.json"), "utf8")).claudeInChromeDefaultEnabled === true;
 } catch { chrome = false; }
-const claude = spawn("claude", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", ...(chrome ? ["--chrome"] : [])],
-  { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+const options = { cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true };
+if (process.platform === "darwin") {
+  // Starting this file by absolute path leaves the Dock's PATH unchanged. Keep its order, then
+  // try Node's siblings, the native Claude install and both Homebrew prefixes in this child only.
+  const dirs = [process.env.PATH, path.dirname(process.execPath), path.join(os.homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  options.env = { ...process.env, PATH: dirs.filter(Boolean).join(path.delimiter) };
+}
+const claude = spawn("claude", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", ...(chrome ? ["--chrome"] : [])], options);
 let buf = "";
 let answered = false;
 const giveUp = setTimeout(() => { claude.kill(); process.exit(2); }, 30000 + (Number(wait) || 0));

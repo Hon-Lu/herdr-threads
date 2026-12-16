@@ -610,6 +610,8 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     `threads/build/mermaid-entry.mjs` (licenses in `mermaid/LICENSES.txt`); its SVG is flattened
     for Herdr (no CSS variables, color-mix or web fonts). One it can't draw (a pie, no Node.js) shows
     "Not drawn: …" and its text (beautiful-mermaid's ASCII drawing when it has one).
+    On macOS, if Node is missing from PATH, try login zsh then Bash. Check the exit code and
+    the version of the resolved executable. Cache only a successful result across mod reloads.
   - A turn's text always stays out (as the terminal shows it); its tool calls fold, each run
     between texts into one 14 px `muted` line over a 1 px `#ffffff0d` rule: `chevron-right` and,
     for the turn's first, Worked for 1m 12s (You stopped after…, Declined after… when a
