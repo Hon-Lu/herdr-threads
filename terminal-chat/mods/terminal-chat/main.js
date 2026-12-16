@@ -43,7 +43,7 @@ const modDir = () => `${appHome().replace(/\\/g, "/")}/mods/terminal-chat`;
 // Mermaid diagrams, made once each for every chat (mermaid.js).
 let diagrams = null;
 const diagramsOf = () => diagrams ??= new Diagrams({
-  dir: `${dataDir()}/mermaid`, script: `${modDir()}/mermaid/render.cjs`, exec: async (cmd, args, opts) => exec(cmd === "node" ? await nodeBin() : cmd, args, opts),
+  dir: `${dataDir()}/mermaid`, script: `${modDir()}/mermaid/render.cjs`, exec: async (cmd, args, opts) => exec(cmd === "node" ? (await nodeBin() ?? cmd) : cmd, args, opts),
   readText: (p) => readFile(p, "utf8"), writeText: (p, s) => writeFile(p, s),
   mkdir: (p) => mkdir(p, { recursive: true }), unlink: (p) => unlink(p),
 });

@@ -78,8 +78,10 @@ async function findRunner() {
   if (runner) return runner;
   const dir = HERE();
   const node = await nodeBin();
-  if (await works(node, ["--version"])) {
-    return (runner = { command: (d) => `${node === "node" ? "node" : `"${node}"`} "${dir}/usage-relay.cjs" "${d}"`, ask: (a) => exec(node, [`${dir}/usage-relay.cjs`, ...a], { timeout: 8000 }) });
+  if (node) {
+    // An absolute macOS path goes into a shell command as well as direct exec arguments.
+    const bin = node === "node" ? node : `"${node.replace(/["$`\\]/g, "\\$&")}"`;
+    return (runner = { command: (d) => `${bin} "${dir}/usage-relay.cjs" "${d}"`, ask: (a) => exec(node, [`${dir}/usage-relay.cjs`, ...a], { timeout: 8000 }) });
   }
   for (const py of ["python3", "python"]) {
     if (await works(py, ["-c", "print('ok')"], "ok")) {

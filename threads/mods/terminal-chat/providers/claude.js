@@ -23,7 +23,7 @@ async function askCommands(cwd, { dataDir, modDir, late = false }) {
   await mkdir(dataDir, { recursive: true }).catch(() => null);
   // A file run by its path (probe.cjs), not a program passed inline: virus scanners flag those.
   // `late`: asked again 8 s in, when the MCP servers have connected (their prompts are commands).
-  const r = await exec(await nodeBin(), [`${modDir}/providers/claude/probe.cjs`, cwd, out, ...(late ? ["8000"] : [])], { timeout: late ? 50000 : 40000 }).catch(() => null);
+  const r = await exec(await nodeBin() ?? "node", [`${modDir}/providers/claude/probe.cjs`, cwd, out, ...(late ? ["8000"] : [])], { timeout: late ? 50000 : 40000 }).catch(() => null);
   const text = r?.code === 0 ? await readTextFile(out).catch(() => null) : null;
   unlink(out).catch(() => null);
   let answer = null;
