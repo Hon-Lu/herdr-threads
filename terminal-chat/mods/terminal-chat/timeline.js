@@ -7,7 +7,7 @@ import { theme } from "herdr";
 import { icon, ICON } from "./ui.js";
 import { imageParts } from "./content.js";
 import { THUMB } from "./pics.js";
-import { duration, codePreview, splitMarkdown, shortPath, baseName, toolState, toolTime } from "./text.js";
+import { duration, codePreview, colorLine, plainCode, splitMarkdown, shortPath, baseName, toolState, toolTime } from "./text.js";
 import { withFileRows } from "./file-links.js";
 import { fontFrom, scaled, mathCode, mdChunks, chunkGap, plainMd } from "./rich.js";
 import { isMermaid, mmdColors, fitDiagram, mix } from "./mermaid.js";
@@ -131,6 +131,8 @@ function workItems(view, list, out, pending, live) {
   for (const it of list) {
     if (it.kind === "text") out.push({ key: `step|${it.key}`, kind: "step", text: it.text });
     else if (it.kind === "thinking") out.push({ key: `think|${it.key}`, kind: "thinking" });
+    // A fold that is one group already says what the group would ("Ran 2 commands").
+    else if (it.kind === "group" && list.length === 1) for (const t of it.tools) tool(t, false);
     else if (it.kind === "group") {
       const open = view.open.has(it.key);
       out.push({ key: `group|${it.key}|${open ? 1 : 0}`, kind: "group", g: it, open });
@@ -471,10 +473,14 @@ function detail(view, it, t) {
   // Command output and diffs wrap inside the reading column.
   const mono = (lines, color = t.muted) => v_flex().w_full().min_w(0).font_family(MONO()).text_size(TS.meta()).line_height(lh(20)).text_color(color)
     .children(lines.map((l) => div().w_full().min_w(0).child(l || " ")));
-  const outLines = (o) => {
+  const outLines = (o, lang = null) => {
     if (!o || !o.total) return null;
     const lines = o.lines.slice(0, OUT_LINES);
-    return v_flex().gap(0).child(mono(lines, x.status === "error" ? C.del : t.muted))
+    const colored = lang && x.status !== "error" && !plainCode(lang);
+    return v_flex().gap(0).child(colored
+      ? v_flex().w_full().min_w(0).font_family(MONO()).text_size(TS.meta()).line_height(lh(20)).text_color(t.muted)
+        .children(lines.map((l) => h_flex().w_full().min_w(0).flex_wrap().children(l ? colorLine(l, lang).map((r) => div().min_w(0).text_color(r.kind ? C.syntax[r.kind] : t.muted).child(r.text)) : [div().child(" ")])))
+      : mono(lines, x.status === "error" ? C.del : t.muted))
       .when(o.total > lines.length, (v) => v.child(div().pt(2).text_size(TS.meta()).text_color(t.dim).child(`… ${o.total - lines.length} more lines`)));
   };
   let el;
@@ -490,8 +496,9 @@ function detail(view, it, t) {
   } else if (x.kind === "command") {
     const cmd = String(x.input.command ?? x.input.code ?? "").split("\n").slice(0, 6);
     el = v_flex().w_full().gap(6)
-      .when(cmd.some((l) => l.trim()), (v) => v.child(box().bg(C.code).px(10).py(8).child(mono(cmd, t.foreground))))
-      .child(outLines(x.output) ?? div().text_size(TS.meta()).text_color(t.dim).child(x.status === "running" ? "Running…" : "No output"));
+      .when(cmd.some((l) => l.trim()), (v) => v.child(box().bg(C.code).px(10).py(8).child(v_flex().w_full().min_w(0).font_family(MONO()).text_size(TS.meta()).line_height(lh(20)).text_color(CODE_FG)
+        .children(cmd.map((l) => h_flex().w_full().min_w(0).flex_wrap().children(l ? shellRuns(l).map((r) => div().min_w(0).text_color(r.kind ? C.syntax[r.kind] : CODE_FG).child(r.text)) : [div().child(" ")]))))))
+      .child(outLines(x.output, outputLang(cmd.join("\n"))) ?? div().text_size(TS.meta()).text_color(t.dim).child(x.status === "running" ? "Running…" : "No output"));
   } else if (x.kind === "ask") {
     const qs = view.p.askQuestions(x), ans = view.p.askAnswers(x) ?? {};
     el = v_flex().w_full().gap(4).text_size(TS.ui()).children(qs.map((q) => h_flex().gap(6).min_w(0)
@@ -506,7 +513,7 @@ function detail(view, it, t) {
       .child(outLines(x.output) ?? div().text_size(TS.meta()).text_color(t.dim).child("Working…"));
   } else if (x.kind === "read") {
     el = v_flex().w_full().gap(4).child(div().text_size(TS.meta()).text_color(t.dim).child(shortPath(x.input.file_path, view.cwd)))
-      .child(outLines(x.output) ?? div());
+      .child(outLines(x.output, extLang(x.input.file_path)) ?? div());
   } else {
     const input = Object.entries(x.input ?? {}).filter(([, v]) => v != null && v !== "").slice(0, 6)
       .map(([k, v]) => `${k}: ${typeof v === "string" ? v.split("\n")[0] : JSON.stringify(v)}`.slice(0, 200));
@@ -515,6 +522,38 @@ function detail(view, it, t) {
   // Under its row's text: past the row's padding, mark and gap.
   return div().w_full().min_w(0).overflow_hidden().pl(SP.rowX + S.mark + SP.row).pr(SP.rowX).pb(SP.cardPad).child(el);
 }
+
+/** A code file's language, from its extension ("js", "py"), or null. */
+const extLang = (path) => /\.(m?js|cjs|jsx|tsx?|py|sh|bash|zsh|json|cs|go|rs|rb|java|kt|swift|c|h|cpp|css|scss|html|ya?ml|toml|sql|ps1)$/i.exec(String(path ?? ""))?.[1]?.toLowerCase() ?? null;
+/** The language a shell command's output is in: that of the code file it prints (cat, sed, head, tail, nl, grep, rg), or null. */
+export const outputLang = (cmd) => {
+  // Quoted text first: a grep pattern's "a\|b" is no pipe.
+  for (const seg of String(cmd).replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "''").split(/&&|\|\||[|;\n]/)) {
+    const words = seg.trim().split(/\s+/);
+    if (!/^(cat|sed|head|tail|nl|grep|rg|bat)$/.test(words[0])) continue;
+    const lang = words.slice(1).map((w) => extLang(w.replace(/^["']|["']$/g, ""))).find(Boolean);
+    if (lang) return lang;
+  }
+  return null;
+};
+/** A shell line's runs: colorLine's, plus each command name (first word, and after && || | ; or "(") as a function. */
+const CMD = /(^\s*|(?:&&|\|\||[|;(])\s*)([A-Za-z_./~][\w./~+-]*)/g;
+export const shellRuns = (line) => colorLine(line, "bash").flatMap((r, i, all) => {
+  // A number inside a word (a path, a flag like -3) is part of it.
+  if (r.kind === "number" && (/\S$/.test(all[i - 1]?.text ?? "") || /^[\w./-]/.test(all[i + 1]?.text ?? ""))) return [{ text: r.text, kind: null }];
+  if (r.kind) return [r];
+  const out = [];
+  let at = 0;
+  for (const m of r.text.matchAll(CMD)) {
+    if (m.index === 0 && i > 0 && !m[1].trim()) continue;   // a run after a string or number is an argument
+    const start = m.index + m[1].length;
+    if (start > at) out.push({ text: r.text.slice(at, start), kind: null });
+    out.push({ text: m[2], kind: "function" });
+    at = start + m[2].length;
+  }
+  if (at < r.text.length) out.push({ text: r.text.slice(at), kind: null });
+  return out;
+});
 
 /** A fenced code block: its language and Copy, then the lines coloured (colorLine). `it.under`:
  *  a diagram's source, under its header (diagramHead). */
