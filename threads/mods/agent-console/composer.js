@@ -10,7 +10,7 @@ import { duration, shortPath } from "./text.js";
 import { isFileToken } from "./content.js";
 import { mix } from "./mermaid.js";
 import { openReading, readingCard } from "./reading.js";
-import { stepX } from "./menus.js";
+import { placeholders, stepX } from "./menus.js";
 import { LOOK } from "./look.js";
 import { messageFont } from "./appearance.js";
 const { color: K, radius: R, size: S, space: SP, motion: M, width: PW } = LOOK;
@@ -627,13 +627,10 @@ export function composer(view, t, w) {
       .when(focused, (h) => h.bg("#ffffff03"))
       .child(div().id("prompt-symbol").h(firstLine).flex_none().flex().items_center().font_family(MONO()).font_weight(600)
         .text_size(fs(17)).text_color("#8fb6ff").cursor_text().on_click(() => view.focusInput()).child("❯"))
-      .child(v_flex().id("prompt-editor").flex_1().min_w(0).min_h(Math.max(29, editorMin)).justify_center()
-        .on_size_change((size, cx) => {
-          const height = size.height / (view.z || 1);
-          if (view.promptHeight === height) return;
-          view.promptHeight = height;
-          if (view.promptCaret?.recalled) cx.notify();
-        })
+      .child(v_flex().id("prompt-editor").relative().flex_1().min_w(0).min_h(Math.max(29, editorMin)).justify_center()
+        .when(content?.text === "", b => b.child(h_flex().absolute().left(0).right(0).top(0).h(firstLine)
+          .child(div().min_w(0).truncate().font_family(family).font_weight(weight).text_size(view.reading.size)
+            .text_color(t.muted).child(placeholders(view.p.name)[view.placeholderNow()]))))
         .child(editor.w_full().min_h(editorMin).font_family(family).font_weight(weight)
           .text_size(view.reading.size).line_height(`${line}px`).text_color(t.foreground)))
       .child(h_flex().flex_none().h(firstLine).items_center().gap(6)

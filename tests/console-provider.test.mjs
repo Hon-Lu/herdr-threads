@@ -810,14 +810,13 @@ check("mermaid: answers read", [entryOf('{"w":10,"h":5}', "d/a.svg"), entryOf('{
   const main = src("main.js");
   const start = main.indexOf("\n  init(");
   const end = main.slice(start + 1).search(/\n  [A-Za-z_]\w*\([^)]*\) \{/) + start + 1;
-  // makeInputs too (a textarea per placeholder): init calls it, and the timer's step when the
-  // agent's name changes; render may only switch between them (pickInput), never call it.
+  // One retained prompt editor for the lifetime of this Console.
   const span = (name) => { const a = main.indexOf(`\n  ${name}(`); const b = main.slice(a + 1).search(/\n  [A-Za-z_]\w*\([^)]*\) \{/) + a + 1; return [a, b]; };
   const allowed = [[start, end], span("makeInputs")];
   const outside = [...main.matchAll(MAKE)].filter((m) => !allowed.some(([a, b]) => m.index > a && m.index < b)).map((m) => m[0]);
   check("states made in init and makeInputs only (main.js)", outside, []);
-  const [r0, r1] = span("render"), [p0, p1] = span("pickInput");
-  check("render and pickInput don't make textareas", [main.slice(r0, r1).includes("makeInputs("), main.slice(p0, p1).includes("makeInputs(")], [false, false]);
+  check("the editor is only constructed from init", [main.match(/this\.makeInputs\(/g)?.length,
+    main.slice(start, end).includes("this.makeInputs(")], [1, true]);
   check("no states made while drawing", ["composer.js", "timeline.js", "ui.js"].flatMap((f) => [...src(f).matchAll(MAKE)].map((m) => `${f}: ${m[0]}`)), []);
   const reading = src("reading.js").replace(/export function initReading\(view\) \{[\s\S]*?\n\}/, "");
   check("font search native state created only in initReading", [...reading.matchAll(MAKE)].length, 0);

@@ -142,6 +142,7 @@ async function fixture(store = new Map()) {
       if (args[0] === "read") { f.reads.push("read"); return { code: 0, stdout: f.screen }; }
       f.writes.push(args);
       if (args[0] === "send" && f.paste) await f.paste;
+      if (args[0] === "interrupt" && f.interruptOutcome) return { code: 0, stdout: JSON.stringify({ outcome: f.interruptOutcome }) };
       return f.failSend && args[0] === "send" ? { code: 1, stderr: f.sendError } : { code: 0 };
     },
   };
@@ -149,9 +150,10 @@ async function fixture(store = new Map()) {
   const view = new Console();
   view.reset(null);
   Object.assign(view, {
-    where: { terminal: "t1" }, inputsFor: "Claude", p: provider, input: editor(), single: editor(), tokenN: 0,
-    inputs: new Map(), toTerminal() { f.exposed++; },
+    where: { terminal: "t1" }, p: provider, single: editor(), tokenN: 0,
+    toTerminal() { f.exposed++; },
   });
+  view.makeInputs();
   f.finish = async () => { while (tasks.length) await tasks.shift(); };
   f.step = async () => { view.screenAt = 0; await view.step(cx); };
   f.key = (key, extra) => view.keyDown({ key, ...extra }, cx);
@@ -854,6 +856,176 @@ test("Writes recheck both live process and session, including the last Esc decis
   }
 });
 
+for (const create of [fixture, remoteFixture]) {
+  const host = create === fixture ? "local" : "SSH";
+  for (const timing of ["pasting", "sent", "first idle", "working"]) {
+    test(host + " rapid Esc during " + timing + " stops only this turn and returns the text once", async () => {
+      const f = await create(), v = f.view;
+      const log = (f.remoteLog ?? f.log).one;
+      const msg = "剛才打的字\nsecond line";
+      let release;
+      if (timing === "pasting") f.paste = new Promise(r => { release = r; });
+      v.setText(msg, f.cx);
+      const keys = promptKeys(f);
+      keys.press("enter");
+      await turn();
+      if (timing === "first idle") await f.step();
+      const started = async () => {
+        log.push(user("received", msg));
+        v.dirty = true; f.status = "working";
+        await f.step(); await turn();
+      };
+      if (timing === "working") await started();
+      for (let n = 0; n < 4; ++n) { keys.press("escape"); await turn(); }
+      if (timing !== "working") {
+        assert.deepEqual(f.writes, [["send", v.addr, msg]], "no key into an idle prompt or partially pasted text");
+        await started();
+      }
+      assert.equal(f.writes.at(-1)[0], "interrupt", "do not wait for the send to resolve");
+      release?.(); await f.finish();
+      v.setText("typing next", f.cx);
+      keys.press("escape"); await f.finish();
+      log.push(user("interrupted", "[Request interrupted by user]"));
+      v.dirty = true; f.status = "idle";
+      await f.step(); await f.finish(); await f.step();
+      assert.equal(v.text(), msg + "\ntyping next");
+      assert.deepEqual(f.writes, [["send", v.addr, msg], ["interrupt", "--json", "--timeout", "2", v.addr]]);
+      assert.ok(v.rows.some(r => r.key === "u:received"), "keep a real interruption in the transcript");
+      assert.equal(v.awaitingReceipt(), false);
+    });
+  }
+}
+
+test("Submitting and changing status keep the native input that owns Esc and typing", async () => {
+  const f = await fixture(), v = f.view;
+  const input = v.input;
+  v.setText("hello", f.cx);
+  promptKeys(f).press("enter");
+  assert.equal(v.input, input);
+  await f.finish();
+  f.status = "working"; await f.step();
+  assert.equal(v.input, input);
+  assert.equal(v.placeholderNow(), "working");
+});
+
+test("An authoritative working turn can be stopped while the app snapshot is still idle", async () => {
+  const f = await fixture(), v = f.view;
+  f.override = { turn: 4 };
+  f.submit("original"); await f.finish();
+  f.override.status = { state: "working", app: "claude-code" };
+  f.interruptOutcome = "stopped";
+  f.key("escape"); await f.finish();
+  assert.deepEqual(f.writes.at(-1), ["interrupt", "--json", "--timeout", "2", "t1"]);
+  f.override = { turn: 5 };
+  await f.step(); await f.finish();
+  assert.equal(v.text(), "original");
+  assert.equal(v.pending_sends.length, 0);
+});
+
+test("An early Esc still reaches Core when the app misses the entire working state", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.override = { turn: 4 };
+  f.submit("original"); await f.finish();
+  f.key("escape"); await f.finish();
+  assert.equal(f.writes.length, 1);
+  v.setText("next\n", f.cx);
+  f.override.status = { state: "working", app: "claude-code" };
+  f.interruptOutcome = "stopped";
+  await f.step(); await f.finish();
+  assert.equal(f.writes.at(-1)[0], "interrupt");
+  f.override = { turn: 5 };
+  await f.step(); await f.finish();
+  assert.equal(v.input.value(), "original\nnext\n");
+  assert.equal(v.pending_sends.length, 0);
+});
+
+test("Stopping the first prompt can restore it before a new session creates a log", async () => {
+  const f = await fixture(), v = f.view;
+  f.id = "fresh";
+  f.override = { turn: 0 };
+  await f.step();
+  assert.equal(v.log, null);
+  f.submit("first"); await f.finish();
+  f.status = "working"; await f.step();
+  f.interruptOutcome = "stopped";
+  f.key("escape"); await f.finish();
+  f.status = "idle"; f.override.turn = 1;
+  await f.step();
+  assert.equal(v.text(), "first");
+  assert.equal(v.awaitingReceipt(), false);
+});
+
+test("Esc before an SSH paste returns the draft immediately, even with a pending session read", async () => {
+  const f = await remoteFixture(), v = f.view;
+  let release;
+  f.preflight = new Promise(r => { release = r; });
+  v.setText("未送 [Image 1]", f.cx, ["C:/demo.png"]);
+  v.submit(f.cx); await turn();
+  f.key("escape"); f.key("escape");
+  assert.equal(v.text(), "未送 [Image 1]");
+  v.setText("changed", f.cx, []);
+  release(); await f.finish();
+  assert.equal(v.text(), "changed");
+  assert.deepEqual(f.writes, []);
+});
+
+test("An early Esc expires at a different prompt, a new turn, or an intervening approval", async () => {
+  for (const change of ["another user", "turn", "approval", "hidden", "session"]) {
+    const f = await remoteFixture(), v = f.view;
+    f.override = { turn: 5 };
+    f.submit("mine"); await f.finish();
+    f.key("escape"); await f.finish();
+    if (change === "another user") f.remoteLog.one.push(user("other", "another prompt"));
+    if (change === "turn") f.override.turn = 6;
+    if (change === "approval") { f.status = "blocked"; f.screen = approvalScreen("ls"); await f.step(); f.screen = prompt(); }
+    if (change === "hidden") { v.stop(); v.paused = false; }
+    if (change === "session") f.id = "two";
+    f.status = "working"; v.dirty = true;
+    await f.step(); await f.finish();
+    assert.deepEqual(f.writes, [["send", "loop/t1", "mine"]], change);
+    assert.equal(v.text(), "");
+  }
+});
+
+test("A delayed SSH lookup cannot interrupt after the cancellation expired", async () => {
+  const f = await remoteFixture(), v = f.view;
+  f.submit("mine"); await f.finish();
+  f.status = "working"; await f.step();
+  let release;
+  f.preflight = new Promise(r => { release = r; });
+  f.key("escape"); await turn();
+  v.stopRequest.at -= 12000;
+  release(); await f.finish();
+  assert.deepEqual(f.writes, [["send", "loop/t1", "mine"]]);
+});
+
+test("An unsuccessful interrupt leaves the message sent and allows another deliberate Esc", async () => {
+  const f = await fixture(), v = f.view;
+  f.submit("mine"); await f.finish();
+  f.status = "working"; await f.step();
+  f.interruptOutcome = "still_working";
+  f.key("escape"); await f.finish(); await f.step(); await f.finish();
+  assert.equal(v.text(), "");
+  assert.match(v.note, /stop/i);
+  assert.equal(f.writes.length, 2);
+  f.interruptOutcome = "stopped";
+  f.key("escape"); await f.finish();
+  assert.equal(f.writes.length, 3);
+  f.status = "idle"; await f.step();
+  assert.equal(v.text(), "mine");
+});
+
+test("A finished reply cannot be restored as if it were cancelled", async () => {
+  const f = await fixture(), v = f.view;
+  f.submit("mine"); await f.finish();
+  f.log.one.push(user("r", "mine")); f.status = "working"; await f.step();
+  f.key("escape"); await f.finish();
+  f.log.one.push({ type: "assistant", uuid: "a", message: { content: [{ type: "text", text: "finished" }] } },
+    user("i", "[Request interrupted by user]"));
+  f.status = "idle"; await f.step(); await f.finish();
+  assert.equal(v.text(), "");
+});
+
 test("Esc before final dispatch restores text, Esc while working interrupts exactly once", async () => {
   const f = await fixture(), v = f.view;
   let resume;
@@ -907,7 +1079,7 @@ function promptKeys({ view: v, cx }) {
     release(k) { release({ keystroke: k }, cx); },
     click(pos) { caret(pos); mouseUp?.({}, cx); },
     press(k, target, extra = {}) {
-      const binding = bindingFor(k);
+      const binding = !extra.native && bindingFor(k);
       if (binding) actions.get(binding.action)({}, cx);
       else if (["enter", "ctrl-enter", "shift-enter"].includes(k)) {
         // GPUI edits a multiline input before delivering its native submit event.
@@ -928,7 +1100,6 @@ test("Submit from mid-line preserves the entire draft locally and over SSH", asy
   for (const create of [fixture, remoteFixture]) {
     for (const [text, start, end] of [["ab", 1, 1], ["回頭補字再送出", 2, 4], ["一行\n\n再來 💡 ok", 9, 9]]) {
       const f = await create(), v = f.view;
-      v.makeInputs("Claude");
       v.setText(text, f.cx);
       v.input.set_selected_range({ start, end });
       promptKeys(f).press("enter");
@@ -940,7 +1111,6 @@ test("Submit from mid-line preserves the entire draft locally and over SSH", asy
 
 test("Shift+Enter edits the text once, then Enter queues it and Ctrl+Enter steers it intact", async () => {
   const f = await fixture(), v = f.view;
-  v.makeInputs("Claude");
   f.status = "working"; await f.step();
   v.setText("上下", f.cx);
   v.input.set_selected_range({ start: 1, end: 1 });
@@ -957,9 +1127,42 @@ test("Shift+Enter edits the text once, then Enter queues it and Ctrl+Enter steer
   assert.deepEqual(f.writes, [["send", "t1", "send now"]]);
 });
 
+test("A line joined after Shift+Enter stays joined even on the native submit path", async () => {
+  for (const create of [fixture, remoteFixture]) {
+    for (const join of ["backspace", "delete"]) {
+      const f = await create(), v = f.view;
+      v.setText("這一行很短", f.cx);
+      v.input.set_selected_range({ start: 3, end: 3 });
+      const keys = promptKeys(f);
+      keys.press("shift-enter");
+      assert.equal(v.input.value(), "這一行\n很短");
+      if (join === "delete") keys.click(3);
+      v.input.set_value("這一行很短");
+      v.input.set_selected_range({ start: 3, end: 3 });
+      v.input.fire("change", {}, f.cx);
+      keys.press("enter", null, { native: true });
+      await f.finish();
+      assert.deepEqual(f.writes, [["send", v.addr, "這一行很短"]]);
+    }
+  }
+});
+
+test("Native submit preserves selected chips, earlier blank lines and literal line breaks", async () => {
+  const f = await fixture(), v = f.view;
+  f.status = "working"; await f.step();
+  v.setText("a\n\n[Image 1]b", f.cx, ["C:/demo.png"]);
+  v.input.set_selected_range({ start: 3, end: v.input.value().length });
+  promptKeys(f).press("enter", null, { native: true });
+  assert.deepEqual(v.queue(), [{ text: "a\n\n[Image 1]b", images: ["C:/demo.png"] }]);
+  v.setText("前\n後", f.cx);
+  v.input.set_selected_range({ start: 2, end: 2 });
+  v.input.fire("submit", { secondary: true }, f.cx);
+  await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "前\n後"]]);
+});
+
 test("Enter leaves selected text and image chips intact if sending is unavailable", async () => {
   const f = await fixture(), v = f.view;
-  v.makeInputs("Claude");
   v.setText("a[Image 1]b", f.cx, ["C:/demo.png"]);
   v.input.set_selected_range({ start: 0, end: v.input.value().length });
   const before = v.snapshot();
@@ -976,6 +1179,87 @@ test("Prompt submit bindings leave single-line fields and Shift+Enter to the edi
     Object.assign(v, { slash: false, search: null, menu: null }, state);
     const keys = promptKeys(f);
     for (const key of ["enter", "ctrl-enter"]) assert.equal(keys.bindingFor(key), undefined);
+  }
+});
+
+test("Consecutive Up browses long entries without depending on a previous textarea height", async () => {
+  const f = await fixture(), v = f.view;
+  const long = "中文混合 English. ".repeat(18) + "\n下一行";
+  v.tl.history = ["older", long];
+  const keys = promptKeys(f);
+  keys.press("up");
+  assert.equal(v.text(), long);
+  v.promptHeight = 192;
+  keys.press("up", 7);
+  assert.equal(v.text(), "older");
+  keys.press("down");
+  assert.equal(v.text(), long);
+  keys.click(9);
+  keys.press("up", 3);
+  assert.equal(v.input.selected_range().start, 3);
+  assert.equal(v.text(), long);
+});
+
+test("Browsing extends to older pages without skipping duplicates or including live arrivals", async () => {
+  const f = await fixture(), v = f.view;
+  v.log.start = 50; v.log.prepended = 0;
+  v.log.older = async () => {
+    v.log.records.unshift(user("old", "earliest"), user("older", "first message"));
+    v.log.records.push(user("later", "new while browsing"));
+    v.log.prepended += 2; v.log.start = 0;
+  };
+  v.setText("draft", f.cx);
+  const keys = promptKeys(f);
+  keys.press("up");
+  assert.equal(v.text(), "first message");
+  v.loadOlder(f.cx); await f.finish();
+  keys.press("up");
+  assert.equal(v.histAt, 1);
+  assert.equal(v.text(), "first message");
+  keys.press("up");
+  assert.equal(v.text(), "earliest");
+  for (let n = 0; n < 3; n++) keys.press("down");
+  assert.equal(v.text(), "draft");
+  keys.press("up");
+  assert.equal(v.text(), "new while browsing");
+});
+
+test("An empty history read cannot hide later prompts", async () => {
+  const f = await fixture(), v = f.view;
+  f.log.one = [];
+  v.dirty = true; await f.step();
+  v.log.start = 1;
+  v.log.older = async () => { v.log.start = 0; };
+  const keys = promptKeys(f);
+  keys.press("up"); await f.finish();
+  f.log.one.push(user("later", "first real prompt"));
+  v.dirty = true; await f.step();
+  keys.press("up");
+  assert.equal(v.text(), "first real prompt");
+});
+
+test("Up can load an earlier SSH prompt through a page without prompts and ignores a late page after editing", async () => {
+  for (const edit of [false, true]) {
+    const f = await remoteFixture(), v = f.view;
+    v.log.start = 80; v.log.prepended = 0;
+    let calls = 0, resume;
+    const paused = new Promise(r => { resume = r; });
+    v.log.older = async () => {
+      calls++;
+      await paused;
+      v.log.start -= 40;
+      v.log.records.unshift(calls === 1 ? { type: "system", subtype: "turn_duration" } : user("older", "earlier"));
+      v.log.prepended++;
+    };
+    const keys = promptKeys(f);
+    keys.press("up");
+    assert.equal(v.text(), "remote message");
+    keys.press("up"); keys.press("up");
+    if (edit) { v.input.set_value("changed"); v.typed(f.cx); }
+    resume(); await f.finish();
+    assert.equal(calls, edit ? 1 : 2);
+    assert.equal(v.text(), edit ? "changed" : "earlier");
+    assert.deepEqual(f.writes, []);
   }
 });
 
@@ -1320,7 +1604,6 @@ test("A slash command cannot slip through a last-moment change to busy", async (
 
 test("Native submit events use Enter for queue and secondary Enter for immediate steering", async () => {
   const f = await fixture(), v = f.view;
-  v.makeInputs("Claude");
   f.status = "working"; await f.step();
   v.setText("one", f.cx); v.input.fire("submit", {}, f.cx);
   v.setText("two", f.cx); v.input.fire("submit", { secondary: true }, f.cx);
@@ -1753,7 +2036,9 @@ test("Dismissing an unconfirmed message releases the next row without resending 
 
 for (const pending of [true, false]) test((pending ? "Pending Esc" : "Working interrupt") + " cannot reach a question during the final session check", async () => {
   const f = await fixture(), v = f.view;
-  if (pending) { f.submit("pending"); await f.finish(); }
+  // The raw key path is now limited to submitted terminal commands. Text
+  // waits for work instead of issuing a key into an idle prompt.
+  if (pending) { f.submit("/compact"); await f.finish(); }
   else { f.status = "working"; await f.step(); }
   const before = [...f.writes];
   let resume;
@@ -2373,12 +2658,12 @@ test("Drafts and slash commands follow Reading without resizing controls or repl
   let native;
   const editorNode = state => { assert.equal(state, view.slash ? single : input); return native = el(); };
   const compose = load("composer.js", {
-    LOOK, messageFont, shortPath: s => s, div: el, h_flex: el, v_flex: el, icon: el, svg: el, Popup: { new: el },
+    LOOK, messageFont, placeholders: menus.placeholders, shortPath: s => s, div: el, h_flex: el, v_flex: el, icon: el, svg: el, Popup: { new: el },
     Textarea: { new: editorNode }, Input: { new: editorNode }, usageOf: () => ({}),
     MONO: () => "Tools", fs: n => n, lh: n => n + "px", TS: { meta: () => 13, tiny: () => 11 },
   }, "composer");
   const view = {
-    input, single, H: 500, addr: "t1", images: [], p: { name: "Claude" },
+    input, single, H: 500, addr: "t1", images: [], p: { name: "Claude" }, placeholderNow: () => "idle",
     sourceReady: () => true, modeNow: () => "default", modelState: () => ({}),
     text: () => (view.slash ? single : input).value(),
   };

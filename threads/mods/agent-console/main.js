@@ -7,7 +7,7 @@ import { theme, layout, shared, setShared, props, terminals, agents, panes, mach
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
-import { menuItems, menuOf, fileItems, modelReceipts, modelChoices, stepAt, MODE_LIST, placeholders } from "./menus.js";
+import { menuItems, menuOf, fileItems, modelReceipts, modelChoices, stepAt, MODE_LIST } from "./menus.js";
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState, messageStamp } from "./sent.js";
 import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
@@ -27,6 +27,7 @@ import { initReading, preferences, readingKey } from "./reading.js";
 import { composer, preparePanels, endButton, slashMenu, atMenu, askDrawer, approval, planCard, queued, otherDialog } from "./composer.js";
 
 const QUEUE = "agent-console.queue";
+const SEND_WINDOW = 10000;
 const QUEUE_ERROR = "Not sent. Edit the queued message to retry, or remove it.";
 const STEER_ERROR = "Not confirmed. Check the terminal before retrying.";
 const holdKey = key => "pending:" + key;
@@ -115,13 +116,7 @@ export default class AgentConsole extends View {
     this.searchInput.on("change", (_e, cx) => this.updateSearch(cx));
     this.searchInput.on("submit", (e, cx) => this.moveSearch(e.shift ? -1 : 1, cx));
     this.menuScroll = ScrollHandle.new();   // the / and @ menus: kept on the chosen row
-    // What the empty box says follows the chat's state (placeholderNow). It is the textarea's own
-    // placeholder, which gives way to text being composed with an input method (a mod can't see a
-    // composition). A placeholder can't change once made and a state can't be made during render,
-    // so one textarea per placeholder is made here (makeInputs, again in an event when the agent's
-    // name changes), and render only switches between them (pickInput) while the box is empty.
-    // Nothing is ever said under the box: its bottom edge never moves.
-    this.makeInputs(FIRST.name);
+    this.makeInputs();
     // The / menu's line: one row, whose ↑ ↓ Tab Esc reach the composer's key handler.
     this.single = InputState.new({ placeholder: "" });
     this.single.on("submit", (e, cx) => { if (e.shift) this.leaveSlash(cx, "\n"); else this.submit(cx, { steer: Boolean(e.secondary) }); });
@@ -156,13 +151,13 @@ export default class AgentConsole extends View {
     this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
     this.askPending = false; this.askSubmitting = false; this.verifiedPid = null;
     this.selection = null; this.excerpt = null; this.folded = new Set(); this.hoverRail = null; this.pageRows = [];
-    this.histDraft = null; this.histRows = null; this.histText = null;
-    this.promptCaret = null; this.handledArrows = new Set();
+    this.histDraft = null; this.histRows = null; this.histText = null; this.pendingRecall = null;
+    this.promptCaret = null; this.nativeEdit = null; this.handledArrows = new Set();
     this.rows = []; this.tl = null; this.dirty = true; this.readAt = 0;
     this.modelWatch = null; this.modelReadUntil = 0; this.staleModel = null; this.staleEffort = null;
     this.model = null; this.receipts = null; this.usage = null; this.todos = null; this.pendingTool = null;
     this.screenAt = 0; this.dialog = null; this.dialogAt = 0; this.dialogKind = null; this.line = {}; this.spin = null; this.bg = null;
-    this.sendJob = null; this.interrupting = false; this.lane = null;
+    this.sendJob = null; this.interrupting = false; this.stopRequest = null; this.lane = null;
     this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
     this.rebaseDelivery = false;
     this.open = new Set(); this.selectingCode = new Set(); this.mw = 0; this.diagrams = diagramsOf();
@@ -204,6 +199,7 @@ export default class AgentConsole extends View {
     if (this.menu?.kind === "reading" || this.menu?.kind === "activity") this.menu = this.drawerOn = this.drawerWant = null;
     this.activity?.observe(null);
     this.screenAt = 0;
+    this.stopRequest = this.pendingRecall = null;
     this.paused = true; this.ticking = 0; this.scrollTurn = null; this.scrollDirection = 0;
     this.sourceIssue = "Checking the Claude Code session…";
     this.loop?.cancel(); this.loop = null;
@@ -343,7 +339,6 @@ export default class AgentConsole extends View {
       }
     }
     this.p = providerOf(k, k.report);
-    if (this.p.name !== this.inputsFor) this.makeInputs(this.p.name);
     // /clear and /resume may change sessions without changing the terminal or even the PID.
     const cwd = k.foreground?.cwd ?? k.cwd;
     const machine = this.machine;
@@ -387,7 +382,7 @@ export default class AgentConsole extends View {
     // Keep a bounded fast poll even if the first idle read retires the send.
     const checkingModel = Boolean(this.modelWatch) || now < this.modelReadUntil;
     this.restoreHolds();
-    const checkingSend = this.pending_sends.some(p => !p.retired && now - p.dispatchedAt < 10000);
+    const checkingSend = this.pending_sends.some(p => !p.retired && now - p.dispatchedAt < SEND_WINDOW);
     // watchFolder is local only. Follow the remote byte cursor, with a quieter
     // idle cadence, and revalidate independently before every write.
     const busy = this.search || status === "working" || status === "blocked";
@@ -399,7 +394,7 @@ export default class AgentConsole extends View {
     // The screen: the question while it asks, the spinner while it works, the status lines.
     // Until delivery is resolved, keep checking even when the initial hc send is still pending.
     const watchingTasks = this.activity.count > 0 || this.menu?.kind === "activity";
-    const every = checkingModel ? 500 : this.activeSend() || this.activity.recheck ? 1000 : raw === "working" ? 2000 :
+    const every = checkingModel || this.stopRequest ? 500 : this.activeSend() || this.activity.recheck ? 1000 : raw === "working" ? 2000 :
       status === "blocked" || this.dialog ? 1500 : watchingTasks ? 2000 : 20000;
     if (moved || now - this.screenAt >= every) {
       this.screenAt = now;
@@ -431,6 +426,10 @@ export default class AgentConsole extends View {
       this.acceptStatusLine(d ? {} : this.p.screen.statusLine(screen));
       if (!this.held()) await this.checkDelivery(screen, cx);
       if (!current()) return;
+      if (this.stopRequest) {
+        await this.checkStop(screen, cx);
+        if (!current()) return;
+      }
       changed = true;
     }
     for (const p of this.pending_sends) {
@@ -486,6 +485,14 @@ export default class AgentConsole extends View {
     if (!this.log) return;
     const live = this.status === "working" || this.status === "blocked";
     const tl = this.p.buildTimeline(this.log.records, { live, cwd: this.sess?.cwd });
+    // Extend only the older end of the snapshot. Repeated text is common,
+    // and a new prompt arriving at the tail must not shift the current entry.
+    if (this.histRows && this.log.prepended > this.histAbove) {
+      const added = this.log.prepended - this.histAbove;
+      const count = tl.historyPositions.findIndex(i => i >= added);
+      this.histRows.unshift(...tl.history.slice(0, count < 0 ? undefined : count));
+      this.histAbove = this.log.prepended;
+    }
     const previousModel = this.modelState();
     this.tl = tl; this.rows = tl.rows.filter((r) => !this.withdrawn.has(r.key)); this.model = tl.model; this.usage = tl.usage; this.todos = tl.todos;
     this.acceptModelReceipts(modelReceipts(this.rows, this.log.records, this.log.prepended), previousModel);
@@ -569,10 +576,13 @@ export default class AgentConsole extends View {
     this.releaseHold(this.lastSent);
     this.lastSent = null;
   }
-  dismissPending(p, cx) { this.dropPending(p); cx.notify(); }
+  dismissPending(p, cx) {
+    if (this.stopRequest?.job === p) this.stopRequest = null;
+    this.dropPending(p); cx.notify();
+  }
 
   /** The most recent typed message, including one logged before the terminal replied.
-   *  A dismissed or unconfirmed bubble never keeps Esc bound or the fast poll running. */
+   *  An unconfirmed bubble is not an active send. See stopCandidate for early Esc. */
   activeSend() {
     return this.pending_sends.findLast((p) => p.position != null && p.state !== "unconfirmed") ?? this.lastSent;
   }
@@ -714,6 +724,7 @@ export default class AgentConsole extends View {
         this.note = "Couldn't clear the returned text. Check the terminal.";
         return;
       }
+      if (this.stopRequest?.job === p) this.stopRequest = null;
       this.dropPending(p);
       if (p.key) {
         this.withdrawn.add(p.key);
@@ -847,7 +858,7 @@ export default class AgentConsole extends View {
   // ------------------------------------------------------------------ the composer
 
   /** The composer's message: its text with "[Image k]" where each picture sits (send.js). */
-  text() { return (this.slash ? this.single.value() : contentToMessage(this.input.content()).text).replace(/\n$/, ""); }
+  text() { return this.slash ? this.single.value() : contentToMessage(this.input.content()).text; }
   /** Puts a message in the composer; `images` are the pictures its marks point at. */
   setText(v, cx, images = this.images) {
     this.endHistory();
@@ -878,42 +889,43 @@ export default class AgentConsole extends View {
     return "idle";
   }
 
-  /** A textarea for each placeholder (menus.js placeholders), for agent `name`. Never from render:
-   *  init, and the event that finds the agent's name changed. What is in the box stays. */
-  makeInputs(name) {
-    const was = this.input ?? null;
-    this.inputsFor = name;
-    this.inputs = new Map(Object.entries(placeholders(name)).map(([kind, placeholder]) => {
-      const s = TextareaState.new({ placeholder });
-      s.set_auto_grow(1, 8);            // one line to start, as tall as 8 before it scrolls
-      s.on("submit", (e, cx) => { if (!e.shift) this.submit(cx, { steer: Boolean(e.secondary) }); });
-      s.on("change", (_e, cx) => this.typed(cx));
-      s.on("paste_other", (_e, cx) => this.pasteImage(cx));
-      s.on("focus", (_e, cx) => { this.inputFocused = true; this.switchInput(this.placeholderNow(), cx); });
-      s.on("blur", () => { this.inputFocused = false; this.handledArrows.clear(); });
-      return [kind, s];
-    }));
-    this.input = this.inputs.get(this.placeholderNow?.() ?? "idle") ?? this.inputs.get("idle");
-    if (was) { try { this.input.set_value(was.content()); } catch {} if (this.inputFocused) this.input.focus(); }
+  // Keep one native editor through ready, sending, working and questions.
+  // Replacing it to change a hint can lose focus between Enter and Esc.
+  makeInputs() {
+    const s = this.input = TextareaState.new({ placeholder: "" });
+    s.set_auto_grow(1, 8);
+    s.on("submit", (e, cx) => this.nativeSubmit(s, e, cx));
+    s.on("change", (_e, cx) => {
+      const before = this.promptCaret;
+      this.typed(cx);
+      this.nativeEdit = before;
+    });
+    s.on("paste_other", (_e, cx) => this.pasteImage(cx));
+    s.on("focus", () => { this.inputFocused = true; });
+    s.on("blur", () => { this.inputFocused = false; this.pendingRecall = null; this.handledArrows.clear(); });
   }
 
-  /** To the textarea for placeholder `kind`, while the box is empty; it keeps the keyboard if the
-   *  box had it. Switches only (never makes one). */
-  switchInput(kind, cx) {
-    const want = this.inputs.get(kind);
-    if (!want || want === this.input || this.slash || this.input.value() !== "" || this.images.length) return;
-    const focused = this.inputFocused;
-    this.input = want;
-    if (focused) cx.timer.after(0, () => { if (this.input === want && !this.menu?.fontKey && !this.search) want.focus(); });
+  // Some hosts deliver a native submit instead of the bound action. GPUI
+  // emits change first, with a newline in place of the selection. Undo only
+  // that exact edit, including any replaced tokens, never a draft newline.
+  nativeSubmit(input, event, cx) {
+    const before = this.nativeEdit;
+    this.nativeEdit = null;
+    if (event.shift || input !== this.input || this.slash) return;
+    if (before?.input === input) {
+      const { start, end } = input.selected_range();
+      const at = start - 1, text = input.value(), old = before.text;
+      const tail = at + old.length - text.length + 1;
+      if (start === end && at >= 0 && tail >= at && text[at] === "\n" &&
+          text === old.slice(0, at) + "\n" + old.slice(tail)) {
+        input.set_value(before.content);
+        input.set_selected_range({ start: at, end: tail });
+        this.syncImages();
+        this.updateMenu();
+      }
+    }
+    this.submit(cx, { steer: Boolean(event.secondary) });
   }
-
-  /** Render: the placeholder that fits now, but only while the box doesn't have the keyboard: an
-   *  input method may be composing in it, which a mod can't see, and a switch would drop it. With
-   *  the keyboard it switches when the box takes it (focus) and when a message is sent. */
-  pickInput(cx) {
-    if (!this.inputFocused) this.switchInput(this.placeholderNow(), cx);
-  }
-
 
   /** Preserve literal newlines, inline file/image chips and the native UTF-16 selection. */
   snapshot() {
@@ -937,7 +949,7 @@ export default class AgentConsole extends View {
     const d = this.histDraft ?? this.snapshot();
     // A preflight still waiting to dispatch will be refused after a switch. Keep its text too.
     const typing = this.pending_sends.filter((p) => p.position == null && !p.fromQueue && !p.fromPicker);
-    if (this.sendJob && !this.sendJob.fromQueue && !this.sendJob.fromPicker && this.sendJob.position == null && !typing.includes(this.sendJob)) typing.push(this.sendJob);
+    if (this.sendJob && !this.sendJob.cancelled && !this.sendJob.fromQueue && !this.sendJob.fromPicker && this.sendJob.position == null && !typing.includes(this.sendJob)) typing.push(this.sendJob);
     if (typing.length) {
       let draft = contentToMessage(d.content);
       for (const p of typing.reverse()) draft = prependDraft(p, draft);
@@ -954,16 +966,24 @@ export default class AgentConsole extends View {
 
   endHistory() {
     this.histAt = -1; this.histRows = null; this.histDraft = null; this.histText = null;
-    this.promptCaret = null;
+    this.promptCaret = null; this.pendingRecall = null; this.nativeEdit = null;
   }
 
   /** A stable history while new messages arrive. Recalling /commands does not open a menu. */
   recall(key, cx) {
-    if (!this.histRows) {
-      this.histRows = [...this.tl.history];
+    this.pendingRecall = null;
+    if (!this.histRows?.length) {
+      this.histRows = [...(this.tl?.history ?? [])];
+      this.histAbove = this.log?.prepended ?? 0;
       this.histDraft = this.snapshot();
     }
-    if (key === "up" && this.histAt === this.histRows.length - 1) return;
+    if (key === "up" && this.histAt === this.histRows.length - 1) {
+      if (this.log?.start && !this.paused) {
+        this.pendingRecall = this.promptCaret;
+        this.loadOlder(cx);
+      }
+      return;
+    }
     this.histAt += key === "up" ? 1 : -1;
     if (this.histAt < 0) { this.restoreSnapshot(this.histDraft, cx); return; }
     const text = this.histRows[this.histRows.length - 1 - this.histAt];
@@ -982,10 +1002,11 @@ export default class AgentConsole extends View {
     const spans = [...(content.tokens ?? [])].sort((a, b) => a.range.start - b.range.start);
     let k = 0;
     const labels = spans.map((s) => (isFileToken(s.token) ? s.token.label : `Image ${++k}`));
-    if (spans.every((s, i) => s.token.label === labels[i])) return;
+    if (spans.every((s, i) => s.token.label === labels[i])) return this.rememberCaret(false, content);
     const sel = this.input.selected_range();
     this.input.set_value({ text: content.text, tokens: spans.map((s, i) => ({ range: s.range, token: { ...s.token, label: labels[i] } })) });
     this.input.set_selected_range(sel);
+    this.rememberCaret();
   }
 
   /** A picture put where the cursor is, as a token (pasted, dropped or picked). */
@@ -1030,8 +1051,6 @@ export default class AgentConsole extends View {
     const v = this.slash ? this.single.value() : this.input.value();
     if (this.histAt >= 0 && !this.slash && v === this.histText) return;
     this.endHistory();
-    // Emptied by a key (nothing is being composed then): the box says what fits now.
-    if (!this.slash && v === "") this.switchInput(this.placeholderNow(), cx);
     if (!this.excerpt && !this.slash && /^\/[^\s\n]*$/.test(v)) {
       this.slash = true; this.single.set_value(v); this.single.set_selected_range({ start: v.length, end: v.length }); this.input.set_value("");
       const current = this.currentTarget();
@@ -1145,9 +1164,9 @@ export default class AgentConsole extends View {
   // The textarea handles vertical motion before the wrapper sees a key. Its
   // selection is in UTF-16, including chips. Remember it across parent renders:
   // even an unrelated repaint can land between a native move and key-up.
-  rememberCaret(recalled = false) {
+  rememberCaret(recalled = false, content = this.input.content()) {
     const { start, end } = this.input.selected_range();
-    this.promptCaret = { input: this.input, text: this.input.value(), start, end, recalled };
+    this.promptCaret = { input: this.input, text: content.text, content, start, end, recalled };
   }
 
   composerKeys(box) {
@@ -1158,16 +1177,14 @@ export default class AgentConsole extends View {
       keys.add("enter");
       keys.add("ctrl-enter");
     }
+    this.nativeEdit = null;
+    if (!this.slash && (this.promptCaret?.input !== this.input || this.promptCaret.text !== this.input.value())) this.rememberCaret();
     if (!this.menu && !this.slash && !this.search) {
-      if (this.promptCaret?.input !== this.input || this.promptCaret.text !== this.input.value()) this.rememberCaret();
-      // Keep fast repeat on an empty prompt and a freshly recalled entry.
-      // At eight rows auto-grow stops, so only the editor knows where a
-      // visual line ends. The absolute end is always on the last row.
+      // Keep browsing until a real caret move or edit. The previous
+      // frame's height cannot tell us how a newly recalled entry wraps.
       const { text, recalled, end } = this.promptCaret;
       if (text) {
-        const rows = recalled ? text.split("\n", 8).length : 0;
-        const fits = rows > 0 && rows < 8 && this.promptHeight < (rows + 1) * this.reading.line - 1;
-        if (!fits && !(recalled && this.handledArrows.has("up"))) keys.delete("up");
+        if (!recalled || (this.histAt === this.histRows.length - 1 && !this.log?.start)) keys.delete("up");
         if (!recalled || end !== text.length) keys.delete("down");
       }
     }
@@ -1215,9 +1232,9 @@ export default class AgentConsole extends View {
     if (this.menu?.kind === "model") return new Set(["up", "down", "left", "right", "tab", "shift-tab", "escape"]);
     const editor = this.slash ? this.single : this.input;
     const keys = wantedKeys({ menu: this.menu, slash: this.slash, text: editor.value(), range: editor.selected_range(), histAt: this.histAt,
-      history: this.histRows?.length ?? this.tl?.history?.length ?? 0, preview: this.preview,
+      history: this.histRows?.length || this.tl?.history?.length || (this.log?.start ? 1 : 0), preview: this.preview,
       usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing), working: this.status === "working", asking: this.dialogKind === "other",
-      pending: Boolean(this.activeSend()) });
+      pending: Boolean(this.stopCandidate()) });
     if (this.filePicker || this.selectingCode.size) keys.add("escape");
     if (!this.preview) keys.add("ctrl-f");
     return keys;
@@ -1271,7 +1288,7 @@ export default class AgentConsole extends View {
       cx.stop_propagation();
       return true;
     }
-    if (!m && k === "escape" && (this.sendJob || this.status === "working" || this.activeSend())) {
+    if (!m && k === "escape" && (this.sendJob || this.status === "working" || this.stopCandidate())) {
       this.stopTurn(cx); cx.stop_propagation(); return true;
     }
     return false;
@@ -1326,9 +1343,9 @@ export default class AgentConsole extends View {
     if (this.status === "blocked" && this.askPending) { this.askSubmit(text, cx); return; }
     if (!text && !images.length) return;
     const clear = () => {
+      const commandLine = this.slash;
       this.excerpt = null; this.setText("", cx, []); this.note = null; this.histAt = -1; this.menu = null; this.drawerOn = null; this.drawerWant = null;
-      // Sent, with nothing composed yet: the box says what the next message does (Claude works now).
-      this.switchInput(this.status === "blocked" ? this.placeholderNow() : "working", cx);
+      if (commandLine) this.focusInput();
     };
     if (this.status === "blocked" && this.dialog && (this.dialogKind === "permission" || this.dialogKind === "plan")) {
       if (this.settling()) return;
@@ -1362,7 +1379,7 @@ export default class AgentConsole extends View {
     // This affects presentation only. The provider decides when to send a command.
     const skill = command && !fromPicker && !!catalogs.get(this.cacheKey())?.catalog.commands
       .some(c => c.skill && (c.name === name || c.aliases?.includes(name)));
-    const job = { ...m, steer, command, skill, fromQueue, fromPicker, at: ++this.sendSeq, state: "sending" };
+    const job = { ...m, steer, command, skill, fromQueue, fromPicker, decline: !!decline, at: ++this.sendSeq, state: "sending" };
     this.sendJob = job;
     if (!term) this.pending_sends.push(job);
     this.pinned = true;
@@ -1398,6 +1415,8 @@ export default class AgentConsole extends View {
         job.logEnd = this.log?.end;
         job.lastRecord = this.log?.lastRecordId;
         job.dispatchedAt = Date.now();
+        job.turn = terminal.turn;
+        this.stopRequest = null;
         this.clearLast();
         for (const p of this.pending_sends) if (!steer && p.state === "unconfirmed") {
           p.retired = true; this.releaseHold(p);
@@ -1462,6 +1481,7 @@ export default class AgentConsole extends View {
         return r;
       }
       if (this.sendJob === job) this.sendJob = null;
+      if (job.cancelled && job.position == null && !fromQueue && !fromPicker) return { ok: true };
       if (setting) {
         if (r.ok) {
           this.modelWatch = { ...setting, until: Date.now() + 10000 };
@@ -1471,9 +1491,11 @@ export default class AgentConsole extends View {
       }
       if (r.ok) {
         job.submitted = true; job.aside = r.aside;
+        if (this.stopRequest?.job === job) this.tryStop(this.stopRequest, task);
         if (fromQueue && this.note === STEER_ERROR) this.note = null;
         if (term && current()) this.toTerminal();
       } else {
+        if (this.stopRequest?.job === job) this.stopRequest = null;
         this.dropPending(job);
         if (this.lastSent === job) this.clearLast();
         if (fromQueue) {
@@ -1737,8 +1759,15 @@ export default class AgentConsole extends View {
           const last = terminals().find(x => x.address === addr);
           const observed = last?.report?.state ?? last?.status?.state ?? last?.status;
           if (!current() || this.held() || observed === "blocked") return failed;
-          if (io.stopping && (io.stopTarget !== this.activeSend() ||
-              (op === "interrupt" && observed !== "working"))) return failed;
+          if (io.stopping) {
+            const turn = io.stopping.job?.turn ?? k.turn;
+            if (!this.sameStop(io.stopping) || (turn == null && op === "interrupt" && observed !== "working")) return failed;
+            if (turn != null) {
+              const latest = await this.terminalDetails(addr);
+              if (!current() || !this.sameStop(io.stopping) || this.terminalPid(latest) !== sess.pid ||
+                  latest.turn !== turn || latest.status?.state !== status) return failed;
+            }
+          }
           if (clear && (this.activeSend() !== clear.job || this.dirty || this.sending || this.editing ||
               observed === "working" || p.screen.promptBody(screen).text !== clear.prompt)) return failed;
         }
@@ -1759,19 +1788,105 @@ export default class AgentConsole extends View {
     return io;
   }
 
-  /** Esc and Stop do not wait on a paste, an unknown-command probe or a settings change. */
+  // A first idle sample can arrive between hc accepting a paste and the
+  // agent announcing work. Keep Esc available only for our own recent send.
+  stopCandidate() {
+    return this.activeSend() ?? this.pending_sends.findLast(p => !p.retired && !p.recovered &&
+      !p.sawWork && !p.command && p.submitted && Date.now() - p.dispatchedAt < SEND_WINDOW);
+  }
+
+  // A delayed stop belongs to the same submission, not simply the same PID.
+  // The log cursor is stable across prepends. Core's turn advances on idle.
+  sameStop(request) {
+    const { job, cursor } = request;
+    if (this.stopRequest !== request || this.held() || this.paused || Date.now() - request.at >= SEND_WINDOW) return false;
+    if (!request.sent && job && this.status !== "working" &&
+        this.tl?.lastResponse - (this.log?.prepended ?? 0) >= (job.recordIndex ?? cursor)) return false;
+    const latest = this.tl?.historyPositions?.at(-1);
+    if (latest != null && latest - (this.log.prepended ?? 0) >= (job?.recordIndex != null ? job.recordIndex + 1 : cursor)) return false;
+    return job ? !job.failed && !job.retired : this.status === "working";
+  }
+
   stopTurn(cx) {
     const job = this.sendJob;
-    if (job && job.position == null) { job.cancelled = true; return; }
-    const pending = this.activeSend();
-    if (!pending && this.status !== "working") return;
+    if (job && job.position == null) {
+      if (job.cancelled) return;
+      job.cancelled = true;
+      if (!job.fromQueue && !job.fromPicker) {
+        this.dropPending(job);
+        this.restore(job, cx);
+        this.note = this.p.send.NOTES.cancelled;
+        cx.notify();
+      }
+      return;
+    }
+    const pending = this.stopCandidate();
+    if (this.interrupting || this.held() || (!pending && this.status !== "working")) return;
+    if (this.stopRequest && this.sameStop(this.stopRequest)) return;
+    const cursor = pending?.position ?? (this.log?.records.length ?? 0) - (this.log?.prepended ?? 0);
+    const request = this.stopRequest = { job: pending, cursor, at: Date.now() };
+    this.tryStop(request, cx);
+  }
+
+  tryStop(request, cx) {
+    if (this.interrupting || request.sent || !this.sameStop(request)) return;
+    const job = request.job;
     this.dispatchStop(cx, async (io, addr) => {
-      io.stopping = true; io.stopTarget = pending;
-      io.working = () => { if (pending) pending.sawWork = true; };
-      const r = await this.p.send.interrupt(io, addr, { pending: Boolean(pending && !pending.stopRequested) });
-      if (r.ok && pending) pending.stopRequested = true;
+      io.stopping = request;
+      io.working = () => { if (job) job.sawWork = true; };
+      // Ordinary input may still be inside a bracketed paste. Only a submitted
+      // local command can require a raw Esc without a working status.
+      const r = await this.p.send.interrupt(io, addr, { pending: Boolean(job?.command && job.submitted) });
+      if (request !== this.stopRequest) return { ok: true };
+      if (!r.ok || (r.waiting && !job)) this.stopRequest = null;
+      else if (!r.waiting) {
+        request.sent = true;
+        request.stopped = r.stopped;
+        if (job) job.stopRequested = true;
+      }
       return r;
     });
+  }
+
+  // Only a confirmed, early interruption can put a local copy back without
+  // a returned terminal draft. Keep the transcript and never clear another
+  // draft. A genuine returned prompt is handled separately by takeBack.
+  async checkStop(screen, cx) {
+    const request = this.stopRequest;
+    if (!request || this.interrupting) return;
+    const job = request.job;
+    if (!this.sameStop(request)) {
+      this.stopRequest = null;
+      return;
+    }
+    if (!request.sent) {
+      // The window can miss a whole working state. If Core supplied a turn
+      // number, query it directly and revalidate that turn before any write.
+      if (this.status === "working" || job?.turn != null) this.tryStop(request, cx);
+      return;
+    }
+    if (this.status === "working" || !job?.submitted || this.sending || this.editing) return;
+    const interrupted = () => job.key && this.tl?.interruptedPrompt === job.key;
+    if ((!request.stopped && !interrupted()) || !this.p.screen.promptBody(screen)) return;
+    // A fast reply may have retired the send before checkDelivery read the
+    // idle screen. Recheck the transcript before restoring a local copy.
+    if (this.log) {
+      await this.readLog(cx);
+      if (!this.sameStop(request) || !this.log || this.readError || this.dirty || this.log.end !== this.log.size ||
+          this.sending || this.editing || this.status === "working") return;
+      this.stopRequest = null;
+      if (!interrupted() && (!request.stopped ||
+          this.tl.lastResponse - (this.log.prepended ?? 0) >= (job.recordIndex ?? job.position))) return;
+    } else {
+      // A first prompt can be stopped before the session creates a file.
+      if (job.logEnd != null || job.turn == null || !request.stopped) return;
+      this.stopRequest = null;
+    }
+    if (job.command || job.fromQueue || job.steer || job.recovered || job.aside || job.fromPicker || job.decline) return;
+    this.dropPending(job);
+    if (job === this.lastSent) this.clearLast();
+    this.restore(job, cx);
+    this.note = "Stopped. The original message is back in the input.";
   }
 
   dispatchStop(cx, stop) {
@@ -2675,7 +2790,20 @@ export default class AgentConsole extends View {
       } catch {
         if (log === this.log && records === log.records) this.historyError = true;
       } finally {
-        if (log === this.log) { this.older = false; cx.notify(); }
+        if (log === this.log) {
+          this.older = false;
+          const request = this.pendingRecall;
+          this.pendingRecall = null;
+          // A key can join an outstanding scroll read. Continue through
+          // metadata-only pages, but never replace a newer edit or selection.
+          if (request && request === this.promptCaret && log.records === records && log.start < before &&
+              !this.historyError && !this.paused && !this.search && !this.menu && !this.preview && !this.usageOpen &&
+              request.input === this.input && request.text === this.input.value()) {
+            const range = this.input.selected_range();
+            if (range.start === request.start && range.end === request.end) this.recall("up", cx);
+          }
+          cx.notify();
+        }
       }
     });
   }
@@ -3040,7 +3168,6 @@ export default class AgentConsole extends View {
       : blocked && this.askPending && !this.menu ? askDrawer(this, t) : null;
     if (blocked && this.askPending && !this.menu) this.showDrawer("ask");
     if (this.drawerWant && this.drawerOn !== this.drawerWant) { const id = this.drawerWant; cx.timer.after(16, (cx) => { if (this.drawerWant === id) { this.drawerOn = id; cx.notify(); } }); }
-    this.pickInput(cx);
     const q = this.queue();
     preparePanels(this, cx, hasRows && !this.pinned, q.length);
     const waiting = queued(this, t, w, q);

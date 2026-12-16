@@ -159,9 +159,10 @@ If a read fails, click **Retry** to continue from the same place.
 new entries and returns to the newest message when clicked.
 
 In the prompt, ↑ and ↓ move through the lines of your draft, including wrapped
-lines. Press ↑ again on the first line to recall an earlier message. Press ↓ on
-the last line of a recalled message to move forward. Going past the newest one
-restores your draft and cursor position.
+lines. Press ↑ on the first line to recall an earlier message. Keep pressing ↑
+to browse older messages, even across pages. Moving the cursor or editing the text
+returns the arrows to line navigation. Press ↓ on the last line of a recalled
+message to move forward. Going past the newest one restores your draft and cursor position.
 
 Press `Ctrl+F` while reading the transcript or writing a prompt to search a local
 snapshot of this conversation. You can also click the magnifying glass in the footer. A highlighted search bar replaces the prompt at the bottom.
@@ -181,6 +182,7 @@ as text. It never guesses from a bot's working folder.
 
 Press Enter to submit the entire draft, even if the cursor is in the middle of a
 line or you have text selected. Shift+Enter inserts a line break at the cursor.
+Delete that break to send the joined line.
 
 While Claude works, choose how to follow up.
 
@@ -189,8 +191,12 @@ While Claude works, choose how to follow up.
 - **Steer now** (Ctrl+Enter) submits a message to the existing terminal during the turn.
   Claude decides when to read it. If a queued message cannot be steered, it stays
   in the queue. Slash commands and `!` commands wait for an idle terminal.
-- **Stop** (Esc) interrupts the current turn. While editing a queued message, Esc cancels
-  the edit and restores your draft.
+- **Stop** (Esc) interrupts the current turn. You can press Esc immediately after Enter.
+  If the message hasn't left Console yet, it goes back into the prompt. During delivery,
+  Console waits for that turn to start before interrupting it. A confirmed stop before
+  Claude replies puts a copy above anything you've typed since. Messages already recorded
+  can remain in the transcript. While editing a queued message, Esc cancels the edit and
+  restores your draft.
 
 **Sent to terminal** means Agent Console is waiting for the message to appear in
 the conversation log. When you return to a tab after sending pictures, Agent Console

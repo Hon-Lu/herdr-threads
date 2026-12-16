@@ -187,7 +187,7 @@ export async function interrupt(io, terminal, { pending = false } = {}) {
   const now = await stateOf(io, terminal);
   if (!now.live) return refuse("gone");
   if (now.status === "blocked") return refuse("blocked");
-  if (now.status !== "working" && !pending) return { ok: true };
+  if (now.status !== "working" && !pending) return { ok: true, waiting: true };
   // Some dialogs (for example Switch model?) do not report blocked. Only an actual
   // prompt can receive a pending Esc before Herdr has noticed a running turn.
   if (now.status !== "working" && !promptBody(await readScreen(io, terminal))) return refuse("blocked");
@@ -195,7 +195,11 @@ export async function interrupt(io, terminal, { pending = false } = {}) {
   if (now.status === "working") io.working?.();
   const args = now.status === "working" ? ["interrupt", "--json", "--timeout", "2", terminal] : ["keys", terminal, "esc"];
   const r = await io.hc(args).catch(() => null);
-  return r?.code === 0 ? { ok: true } : refuse("failed");
+  const outcome = parseJson(r?.stdout)?.outcome;
+  if (r?.code !== 0 || (outcome && outcome !== "stopped")) {
+    return { ok: false, note: "Couldn't confirm the stop. Check the terminal." };
+  }
+  return { ok: true, stopped: outcome === "stopped" };
 }
 
 /** Waits (up to `ms`) until Claude stops working; true once it has. */

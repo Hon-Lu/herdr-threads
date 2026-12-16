@@ -427,8 +427,9 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
   let turn = null, model = null, title = null, mode = null, usage = null, todos = null, n = 0;
   let lastCommand = null, lastUser = null;
   // Positions in the current record buffer let sends match replies without wall clocks.
-  let lastResponse = -1;
-  const history = [];
+  let lastResponse = -1, interruptedPrompt = null;
+  const history = [], historyPositions = [];
+  const remember = (text, position) => { history.push(text); historyPositions.push(position); };
   const key = (p, rec) => `${p}:${rec?.uuid ?? n++}`;
 
   // A turn's text always stays outside (as the terminal shows it): only the tool calls (and
@@ -503,7 +504,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
         for (let i = rows.length - 1; i >= 0 && rows[i].kind !== "user" && rows[i].kind !== "hc"; i--) if (rows[i].kind === "turn") { rows[i].ms = rec.durationMs ?? rows[i].ms; break; }
         continue;
       }
-      if (rec.subtype === "compact_boundary") { lastResponse = recordIndex; close(false); rows.push({ kind: "divider", key: key("d", rec), text: "Conversation compacted" }); continue; }
+      if (rec.subtype === "compact_boundary") { lastResponse = recordIndex; interruptedPrompt = null; close(false); rows.push({ kind: "divider", key: key("d", rec), text: "Conversation compacted" }); continue; }
       if (rec.subtype !== "local_command") continue;
     }
     if (type === "user" || type === "system") {
@@ -517,7 +518,10 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
       }
       const e = userEntry(rec, records[recordIndex + 1]);
       if (!e || (rec.attachment?.commandMode === "task-notification" && e.kind !== "hc")) continue;
-      if (e.kind === "interrupted" || e.kind === "output" || e.kind === "bash-out" || e.kind === "compacted") lastResponse = recordIndex;
+      if (e.kind === "interrupted" || e.kind === "output" || e.kind === "bash-out" || e.kind === "compacted") {
+        interruptedPrompt = e.kind === "interrupted" && turn?.user && lastResponse < turn.user.recordIndex ? turn.user.key : null;
+        lastResponse = recordIndex;
+      }
       switch (e.kind) {
         case "images": if (lastUser && lastUser.images.every((p) => p == null)) lastUser.images = lastUser.images.map((_, i) => e.paths[i] ?? null); continue;
         case "interrupted": if (turn) { turn.interrupted = true; turn.end = time(rec) ?? turn.end; } else rows.push({ kind: "note", key: key("n", rec), text: "Interrupted" }); continue;
@@ -543,23 +547,23 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
       if (e.kind === "command") {
         lastCommand = { kind: "command", recordIndex, key: key("c", rec), name: e.name, args: e.args, output: null, skill: false, at };
         rows.push(lastCommand);
-        history.push(`${e.name}${e.args ? " " + e.args : ""}`);
+        remember(`${e.name}${e.args ? " " + e.args : ""}`, recordIndex);
         open(rec);
         continue;
       }
       lastCommand = null;
-      if (e.kind === "bash") { rows.push({ kind: "bash", recordIndex, key: key("b", rec), command: e.command, output: null, error: false, at }); history.push(`!${e.command}`); open(rec); continue; }
+      if (e.kind === "bash") { rows.push({ kind: "bash", recordIndex, key: key("b", rec), command: e.command, output: null, error: false, at }); remember(`!${e.command}`, recordIndex); open(rec); continue; }
       if (e.kind === "hc") { rows.push({ ...e, key: key("h", rec), at }); lastUser = null; open(rec); continue; }
       // Keep the same receipt key if the skill body arrives in a later read.
       lastUser = { kind: "user", recordIndex, key: key(e.invocation ? "c" : "u", rec), text: e.text, images: Array.from({ length: e.images }, () => null), at };
       if (e.invocation) lastUser.invocation = e.invocation;
       rows.push(lastUser);
-      if (e.text) history.push(e.text);
+      if (e.text) remember(e.text, recordIndex);
       open(rec, lastUser);
       continue;
     }
     if (type !== "assistant") continue;
-    lastResponse = recordIndex;
+    lastResponse = recordIndex; interruptedPrompt = null;
     const msg = rec.message ?? {};
     if (msg.model && msg.model !== "<synthetic>") {
       model = msg.model;
@@ -592,7 +596,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
   let pending = null;
   if (running) for (let i = turn.steps.length - 1; i >= 0; i--) { const s = turn.steps[i]; if (s.kind === "tool") { if (s.tool.status === "running") pending = s.tool; break; } }
   close(running);
-  return { rows, model, title, mode, usage, todos, history, pending, lastResponse };
+  return { rows, model, title, mode, usage, todos, history, historyPositions, pending, lastResponse, interruptedPrompt };
 }
 
 /** A turn's steps as fold items: runs of reading, searching and commands become one group

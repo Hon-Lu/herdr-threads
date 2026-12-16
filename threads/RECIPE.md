@@ -590,16 +590,26 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
 - **Prompt history.** Give the textarea first use of ↑ and ↓ while editing, including
   soft wraps and empty lines. If the caret stays on the first line, ↑ recalls an older
   prompt. On the last line of a recalled prompt, ↓ moves forward. Keep consecutive
-  recalls working until the user moves the caret or edits the text. Restore the
-  original selection, chips and quote when returning to the draft.
+  recalls working until the user moves the caret or edits the text. At the oldest
+  loaded prompt, read earlier pages and continue the recall if the draft and cursor
+  are unchanged. Extend the older end of the list without displacing the current
+  entry when new messages arrive. Restore the original selection, chips and quote
+  when returning to the draft.
 - **Prompt editing.** Enter and Ctrl+Enter submit the draft before the textarea can
-  insert a newline or replace selected text. Shift+Enter inserts a line break.
+  insert a newline or replace selected text. If the host delivers a native submit
+  after editing the selection, undo only the edit made by that submit. Shift+Enter
+  inserts a line break. Keep the same textarea focused when its hint changes.
 - **While working.** Enter queues an ordinary follow-up locally. Ctrl+Enter or **Steer now**
   sends it to the running terminal, which can read it at the next step. Show both actions
   beside the input or just below it in narrow panes. A queued message can be edited, removed
   or steered individually. If a steer fails, leave that item in its original queue position.
   Keep `/` and `!` commands in order until the terminal is ready and keep approval responses
   separate. Restore the previous draft after editing a queued item.
+- **Stop.** Esc cancels an unsent prompt immediately. During delivery, keep one stop
+  request for the same session and turn. Check Core before interrupting and expire
+  the request after ten seconds. Never send a stop key into an ordinary paste or
+  an approval dialog. After a confirmed early interruption, restore a copy of the
+  prompt above new typing. Keep any recorded interruption in the transcript.
 - **Controls.** Identify the terminal and show its state under the prompt. The slash menu
   combines built-ins with personal, project, enabled plugin and current-account synced
   skills on that machine. Keep full names searchable and avoid ambiguous short names.

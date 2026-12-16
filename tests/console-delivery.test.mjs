@@ -76,7 +76,7 @@ function fixture() {
   const view = new Console();
   view.reset(null);
   Object.assign(view, {
-    where: { terminal: "t1", pane: "p1" }, inputsFor: "Claude", p: provider,
+    where: { terminal: "t1", pane: "p1" }, p: provider,
     scanDisk() {}, focusInput() {}, text: () => f.text,
     setText(text, _cx, images) { f.text = text; this.images = images; },
     snapshot: () => ({ content: { text: f.text, tokens: [] } }),
@@ -180,11 +180,14 @@ test("inconclusive delivery persists until dismissed and never consumes a new se
   const pending = f.view.pending_sends[0];
   await f.step("idle");
   assert.equal(pending.state, "unconfirmed");
-  assert.equal(f.esc(), false);
+  assert.equal(f.esc(), true, "remember cancellation through a stale idle sample");
+  await f.finish();
+  assert.ok(!f.events.some(e => /^(interrupt|keys)/.test(e)), "do not type into an idle terminal");
   f.view.sendNow({ text: "next", images: [] }, f.cx, false);
   await f.finish();
   await f.step("working", "", user("two", "next"));
   assert.deepEqual(f.view.pending_sends, [pending], "a later send has its own receipt");
+  assert.ok(!f.events.some(e => /^(interrupt|keys)/.test(e)), "no stop can follow a later send");
   // Check terminal and Dismiss are now independent native buttons.
   f.view.dismissPending(pending, f.cx);
   assert.deepEqual(f.view.pending_sends, []);
@@ -336,7 +339,6 @@ test("pictures survive an attempted text-only permission reply", async () => {
   const f = fixture();
   f.view.status = "blocked"; f.view.dialog = { sig: "x" }; f.view.dialogKind = "permission";
   f.view.images = ["picture.png"]; f.text = "[Image 1]";
-  f.view.switchInput = () => {};
   f.view.submit(f.cx);
   assert.deepEqual(f.view.images, ["picture.png"]);
   assert.equal(f.view.pending_sends.length, 0);
