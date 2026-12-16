@@ -129,9 +129,10 @@ choose **Quote selection**. The reply arrow next to Claude quotes the selected p
 or the whole reply. Expand the quote above the draft to check the source or remove it
 with **×**. The quote is included only when you send the message.
 
-Drag across a code block to select part of a line or several lines. You can copy the
-selection or quote it in your draft. **Copy** in the block header always copies the
-entire source, including lines beyond a shortened preview.
+In a syntax-highlighted code block, click **Select** next to **Copy** and drag
+across the lines you want to copy or quote. **Done** or Esc restores the colors.
+Plain text is directly selectable. **Copy** always copies the entire block,
+including lines beyond a shortened preview.
 
 The eye in the footer hides or shows tool details. Open the **gear** beside it to
 choose installed fonts for Latin text, Chinese or mixed text, and code blocks. Adjust

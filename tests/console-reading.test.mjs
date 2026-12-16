@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { findEntries, activeMark, otherMark, matchRanges, highlightMatches, toolFields } from "../threads/mods/agent-console/search.js";
 import { inlineInk } from "../threads/mods/agent-console/inline.js";
 import { messageFont, turnLayout, readingColumn, resolveAppearance, normalizeReading, consoleTheme, presentPage } from "../threads/mods/agent-console/appearance.js";
-import { baseName, toolState, toolTime, codePreview } from "../threads/mods/agent-console/text.js";
+import { baseName, toolState, toolTime, codePreview, plainCode } from "../threads/mods/agent-console/text.js";
 import { fontFrom, scaled, mathCode, plainMd } from "../threads/mods/agent-console/rich.js";
 import { ledger, pageOf, outputOf } from "../threads/mods/agent-console/ledger.js";
 
@@ -157,7 +157,7 @@ test("An answer has one set of controls across text, tools and code", () => {
 
 // Exercise the native targets and callbacks with a recorded GPUI surface.
 function timeline() {
-  const nodes = new Map(), timers = [], active = [];
+  const nodes = new Map(), timers = [], active = [], painted = [];
   const el = () => {
     const props = {};
     return new Proxy(props, { get: (_, op, api) => (...args) => {
@@ -165,6 +165,7 @@ function timeline() {
       else {
         props[op] = args[0];
         if (op === "id") nodes.set(args[0], props);
+        if (op === "child" && typeof args[0] === "string" && props.text_color) painted.push([args[0], props.text_color]);
         if (op === "child" && props.bg === activeMark) active.push(args[0]);
         if (op === "highlight_range" && args[2] === activeMark) active.push(props.markdown.slice(args[0], args[1]));
       }
@@ -172,21 +173,23 @@ function timeline() {
     } });
   };
   const markdown = (id, md) => el().id(id).markdown(md);
-  const host = { LOOK, messageFont, turnLayout, inlineInk, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf, toolFields, codePreview, activeMark, otherMark, matchRanges, highlightMatches,
+  const host = { LOOK, messageFont, turnLayout, inlineInk, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf, toolFields, codePreview, plainCode, activeMark, otherMark, matchRanges, highlightMatches,
     isMermaid: () => false, div: el, h_flex: el, v_flex: el, icon: el, svg: el, TextView: {markdown} };
   const source = readFileSync(new URL("../threads/mods/agent-console/timeline.js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const { draw, prepareMotion } = new Function(...Object.keys(host), source + "\nreturn {draw, prepareMotion}")(...Object.values(host));
-  const view = { pinned:true, folded:new Set(), open:new Set(), fileGroups:new Map(), scope:{}, p:{name:"Claude"} };
+  const view = { pinned:true, folded:new Set(), open:new Set(), fileGroups:new Map(), scope:{}, p:{name:"Claude"},
+    selectingCode: new Set(),
+    toggleCode(key) { if (!this.selectingCode.delete(key)) this.selectingCode.add(key); } };
   const cx = { notify() { cx.calls++; }, calls:0, timer:{ after(_ms, fn) { timers.push(() => fn(cx)); } } };
   const render = (records, visible = true, w = 760) => {
     const rows = presentPage(ledger(records, view));
     prepareMotion(view, rows, visible, cx);
     nodes.clear();
-    active.length = 0;
+    painted.length = active.length = 0;
     for (const row of rows) draw(view, row, consoleTheme({canvas:"#111113"}), w);
   };
-  return { render, view, cx, nodes, timers, active };
+  return { render, view, cx, nodes, timers, active, painted };
 }
 
 test("Inline code uses the brighter lavender while normal prose and controls keep their colours", () => {
@@ -425,6 +428,10 @@ test("A single code document supports a partial multiline quote, with tabs, soft
   const code = "function demo() {\n" + part + "\n}\n~~~\n```\n~~~~~\n<img src='x'>";
   const record = { kind:"reply", key:"demo", parts:[{md:"Example"}, {lang:"js", code}] };
   render([record], true, 320);
+  assert.equal(nodes.get("select-code-demo_1").child, "Select");
+  nodes.get("select-code-demo_1").on_click({}, cx);
+  render([record], true, 320);
+  assert.equal(nodes.get("select-code-demo_1").child, "Done");
   const block = nodes.get("log-code_demo_1");
   assert.equal(block.selectable, true);
   assert.equal(block.scrollable, false);
@@ -456,6 +463,9 @@ test("Search and partial selection in a shortened preview leave Copy bound to th
   const query = "needle", hits = findEntries(ledger([item]), query);
   view.search = { query, hits, at:0, aim:{key:hits[0].key,ratio:0.5} };
   render([item]);
+  assert.deepEqual(active, ["needle"]);
+  nodes.get("select-code-deep_0").on_click({}, cx);
+  render([item]);
   const doc = nodes.get("log-code_deep_0");
   assert.ok(doc.markdown.includes("\t🌕\tlet needle"));
   assert.ok(doc.markdown.length < code.length);
@@ -466,4 +476,57 @@ test("Search and partial selection in a shortened preview leave Copy bound to th
   view.copy = (_, text) => { copy = text; };
   nodes.get("copy-code-deep_0").on_click({}, cx);
   assert.equal(copy, code);
+});
+
+test("Select and Done affect only their code block and leave full Copy available in both modes", () => {
+  const { render, view, nodes, cx, painted } = timeline();
+  const first = 'const rows = read("before", 48);';
+  const parts = [{lang:"js", code:first}, {lang:"python", code:"return 19"}, {lang:"text", code:"literal text"}, {code:"untagged"}];
+  const records = [{kind:"reply", key:"a", parts}];
+  const copies = [];
+  view.copy = (key, source) => copies.push([key, source]);
+  const toggle = () => nodes.get("select-code-a_0").on_click({}, cx);
+  const copy = () => nodes.get("copy-code-a_0").on_click({}, cx);
+  render(records);
+  for (const [token, ink] of [["const","#c792ea"], ["read","#82aaff"], ['"before"',"#a5d6a7"], ["48","#f78c6c"]])
+    assert.ok(painted.some(([text, color]) => text === token && color === ink), token);
+  assert.equal(nodes.get("select-code-a_0").child, "Select");
+  assert.equal(nodes.get("select-code-a_1").child, "Select");
+  for (const n of [2,3]) {
+    assert.equal(nodes.has("select-code-a_" + n), false);
+    assert.equal(nodes.get("log-code_a_" + n).selectable, true);
+  }
+  copy();
+  toggle();
+  render(records);
+  assert.equal(nodes.get("select-code-a_0").child, "Done");
+  assert.equal(nodes.get("log-code_a_0").selectable, true);
+  assert.equal(nodes.get("select-code-a_1").child, "Select");
+  assert.ok(painted.some(([text, color]) => text === "return" && color === "#c792ea"));
+  copy();
+  assert.deepEqual(copies, [["a:0",first],["a:0",first]]);
+  toggle();
+  render(records);
+  assert.equal(nodes.get("select-code-a_0").child, "Select");
+  assert.ok(painted.some(([text, color]) => text === "const" && color === "#c792ea"));
+});
+
+test("Search stays on the same occurrence across tokens, soft wraps, tabs and mode changes", () => {
+  const { render, view, nodes, cx, active } = timeline();
+  const query = 'read("before", 48)';
+  const code = 'const a = ' + query + ';\n\tconst b = "🌕" + ' + query + ';';
+  const item = {kind:"reply", key:"hit", parts:[{lang:"js",code}]};
+  const hits = findEntries(ledger([item]), query);
+  const aim = {key:hits[1].key,ratio:0.5};
+  view.search = {query,hits,at:1,aim};
+  render([item], true, 220);
+  const ratio = aim.ratio;
+  assert.equal(active.join(""), query);
+  for (let i = 0; i < 2; ++i) {
+    nodes.get("select-code-hit_0").on_click({},cx);
+    render([item], true, 220);
+    assert.equal(active.join(""), query);
+    assert.equal(aim.ratio, ratio);
+    assert.equal(view.search.at, 1);
+  }
 });

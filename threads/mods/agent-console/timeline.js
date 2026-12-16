@@ -5,7 +5,7 @@ import { theme } from "herdr";
 import { icon, ICON } from "./ui.js";
 import { imageParts } from "./content.js";
 import { THUMB } from "./pics.js";
-import { codePreview, baseName, toolState, toolTime } from "./text.js";
+import { codePreview, plainCode, baseName, toolState, toolTime } from "./text.js";
 import { openChatFile } from "./open-link.js";
 import { fontFrom, scaled, mathCode, plainMd } from "./rich.js";
 import { isMermaid, mmdColors, fitDiagram } from "./mermaid.js";
@@ -594,18 +594,25 @@ function content(view, it, t, w, id, source) {
   return div().w_full().py(5).text_size(TS.meta()).text_color(t.dim).child(label(view, it, id, r.text ?? "", "body"));
 }
 
-/** A fenced code block: its language and Copy, then selectable source. `it.under`:
- *  a diagram's source, under its header (diagramHead). */
+/** A fenced block keeps one Copy action regardless of its reading mode. */
 function codeBlock(view, it, t, w, source) {
-  const p = it.p;
-  const id = `${it.r.key}:${it.i}`;
+  const p = it.p, id = `${it.r.key}:${it.i}`;
+  const syntax = !it.under && !plainCode(p.lang);
+  const selecting = view.selectingCode.has(it.key);
+  const compact = w < 177, copied = view.copied === id;
   const card = it.under ? v_flex().w_full().rounded_b(R.md).border_l_1().border_r_1().border_b_1() : v_flex().w_full().rounded(R.md).border_1();
   return card.border_color(t.border).bg(C.code).overflow_hidden()
-    .child(h_flex().h(28).px(12).items_center().border_b_1().border_color(t.border).text_size(TS.meta()).text_color(t.dim)
-      .child(div().flex_1().child(it.under ? "Source" : p.lang || "code"))
-      .child(action("copy-code-" + id, "Copy code", t, cx => view.copy(id, p.code, cx))
-        .child(icon(view.copied === id ? "check" : "copy", 12)).child(view.copied === id ? "Copied" : "Copy")))
-    .child(codeLines(view, it, source, p.code, t, w, view.search));
+    .child(h_flex().h(28).px(compact ? 6 : 12).gap(5).items_center().border_b_1().border_color(t.border).text_size(TS.meta()).text_color(t.dim)
+      .child(div().flex_1().min_w(0).truncate().child(it.under ? "Source" : p.lang || "code"))
+      .when(syntax, h => h.child(action("select-code-" + id, selecting ? "Show syntax colours (Esc)" : "Select text", t, cx => view.toggleCode(it.key, cx))
+        .min_w(compact ? 24 : 64).justify_center()
+        .when(selecting, b => b.bg("#21324e").text_color("#b9d4ff"))
+        .child(selecting ? icon("check", 12) : svg("mods/agent-console/select-text.svg").size(12).flex_none())
+        .when(!compact, b => b.child(selecting ? "Done" : "Select"))))
+      .child(action("copy-code-" + id, "Copy all code", t, cx => view.copy(id, p.code, cx))
+        .min_w(compact ? 24 : 57).justify_center()
+        .child(icon(copied ? "check" : "copy", 12)).when(!compact, b => b.child(copied ? "Copied" : "Copy"))))
+    .child(codeLines(view, it, source, p.code, t, w, view.search, syntax ? p.lang : null));
 }
 
 const previewLength = rows => rows.reduce((n, row, i) =>
@@ -613,7 +620,7 @@ const previewLength = rows => rows.reduce((n, row, i) =>
 
 // A match may span syntax tokens or soft wraps. Split just those runs,
 // keeping the language colours and the original code used by Copy.
-function markCode(el, prefix, text, query, active) {
+function codeMarks(text, query, active) {
   // An excerpt can start inside an earlier occurrence of a repeating term,
   // or end in the middle of a very long one. Anchor to the full-source hit.
   const ranges = matchRanges(active < 0 ? text : text.slice(0, active), query);
@@ -622,16 +629,67 @@ function markCode(el, prefix, text, query, active) {
     ranges.push({ start: active, end });
     for (const r of matchRanges(text.slice(end), query)) ranges.push({ start: end + r.start, end: end + r.end });
   }
-  for (const r of ranges) el.highlight_range(prefix + r.start, prefix + r.end, r.start === active ? activeMark : otherMark);
+  // A repeated letter in a minified file can yield thousands of contiguous
+  // highlights. Paint each uninterrupted background only once.
+  const marks = [];
+  for (const r of ranges) {
+    const last = marks.at(-1);
+    if (last?.end === r.start && last.start !== active && r.start !== active) last.end = r.end;
+    else marks.push(r);
+  }
+  return marks;
 }
 
-// One native selection spans all lines, including soft wraps. Keep offsets in
-// the original UTF-16 source so tabs and astral characters survive quoting.
-function codeLines(view, it, source, code, t, w, search) {
+// Split only the painted runs at match boundaries. Offsets count the source
+// characters, never the visual wrap or the spaces occupied by a tab.
+function syntaxLines(rows, marks, active, size) {
+  let pos = 0, index = 0;
+  // Herdr uses a 13 px monospace face for selectable fences by default.
+  // Keep the 12 px syntax font but give it the same baseline spacing.
+  const lineHeight = Math.round(scaled(13, reading.size / 14) * reading.leading);
+  return v_flex().w_full().min_w(0).px(14).py(14.5).font_family(reading.code).font_weight(reading.weight)
+    .text_size(size).line_height(`${lineHeight}px`).text_color(CODE_FG)
+    .children(rows.map(({ runs, indent }, i) => {
+      if (i && !indent) pos++;
+      const line = h_flex().w_full().min_w(0).items_start().flex_wrap();
+      if (!runs.length) line.child(" ");
+      for (const run of runs) {
+        const start = pos, end = start + run.text.length;
+        while (pos < end) {
+          while (marks[index]?.end <= pos) index++;
+          const mark = marks[index], inside = mark && mark.start <= pos;
+          const stop = Math.min(end, inside ? mark.end : mark?.start ?? end);
+          line.child(div().min_w(0).text_color(C.syntax[run.kind] ?? CODE_FG)
+            .when(!!inside, d => d.bg(mark.start === active ? activeMark : otherMark))
+            .child(run.text.slice(pos - start, stop - start)));
+          pos = stop;
+        }
+      }
+      return line;
+    }));
+}
+
+function selectableCode(view, id, source, text, marks, active, size) {
+  // Use a fence longer than any possible closing fence in the excerpt.
+  // Never interpret the agent's markup, links or embedded images.
+  let length = 3;
+  for (const m of text.matchAll(/~{3,}/g)) length = Math.max(length, m[0].length + 1);
+  const fence = "~".repeat(length), prefix = length + 1;
+  const el = TextView.markdown(id, fence + "\n" + text + "\n" + fence)
+    .raw_html(false).selectable(true).scrollable(false).w_full().min_w(0)
+    .font_family(reading.code).font_weight(reading.weight).text_size(size).line_height(`${size * reading.leading}px`).text_color(CODE_FG);
+  for (const r of marks) el.highlight_range(prefix + r.start, prefix + r.end, r.start === active ? activeMark : otherMark);
+  return select(view, el, id, source, { text, prefix });
+}
+
+// Both modes use the same preview and original UTF-16 offsets. Changing
+// modes must not change which part of a long file is visible or searchable.
+function codeLines(view, it, source, code, t, w, search, lang) {
   const key = it.key, id = "log-" + idOf(key);
   const size = scaled(LOOK.reading.codeSize, reading.size / 14);
-  const cols = Math.max(8, Math.floor((w - 52) / (size * 0.64)));
-  let { rows, clipped } = codePreview(code, null, cols, CODE_LINES);
+  // Allow the same two insets and mono advance as the native selection.
+  const cols = Math.max(8, Math.floor((w - 30) / (size * 0.6)));
+  let { rows, clipped } = codePreview(code, lang, cols, CODE_LINES);
   let start = 0, active = -1;
   if (search?.query || search?.preview?.key === key) {
     const current = search.hits[search.at], hit = current ?? search.preview;
@@ -650,11 +708,11 @@ function codeLines(view, it, source, code, t, w, search) {
       }
       start = cursor < lower ? Math.max(0, at - cols * 2) : cursor;
       if (/[\uDC00-\uDFFF]/.test(code[start])) start--;
-      rows = codePreview(code.slice(start), null, cols, CODE_LINES).rows;
+      rows = codePreview(code.slice(start), lang, cols, CODE_LINES).rows;
       // Give up leading context before truncating the match itself.
       if (at > start && at + query.length > start + previewLength(rows)) {
         start = at;
-        rows = codePreview(code.slice(start), null, cols, CODE_LINES).rows;
+        rows = codePreview(code.slice(start), lang, cols, CODE_LINES).rows;
       }
     }
     if (current?.key === key) active = at - start;
@@ -668,17 +726,10 @@ function codeLines(view, it, source, code, t, w, search) {
     }
   }
   const text = clipped ? code.slice(start, start + previewLength(rows)) : code;
-  // Use a fence longer than any possible closing fence in the excerpt.
-  // Never interpret the agent's markup, links or embedded images.
-  let length = 3;
-  for (const m of text.matchAll(/~{3,}/g)) length = Math.max(length, m[0].length + 1);
-  const fence = "~".repeat(length), prefix = length + 1;
-  const el = TextView.markdown(id, fence + "\n" + text + "\n" + fence)
-    .raw_html(false).selectable(true).scrollable(false).w_full().min_w(0)
-    .font_family(reading.code).font_weight(reading.weight).text_size(size).line_height(`${size * reading.leading}px`).text_color(CODE_FG);
-  if (search?.query) markCode(el, prefix, text, search.query, active);
+  const marks = search?.query ? codeMarks(text, search.query, active) : [];
   return v_flex().w_full().min_w(0)
-    .child(select(view, el, id, source, { text, prefix }))
+    .child(lang && !view.selectingCode.has(key) ? syntaxLines(rows, marks, active, size)
+      : selectableCode(view, id, source, text, marks, active, size))
     .when(clipped, v => v.child(div().px(12).py(6).text_size(TS.meta()).text_color(t.dim).child("… Preview shortened · Copy includes all code")));
 }
 

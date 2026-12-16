@@ -160,7 +160,7 @@ export default class AgentConsole extends View {
     this.sendJob = null; this.interrupting = false; this.lane = null;
     this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
     this.rebaseDelivery = false;
-    this.open = new Set(); this.mw = 0; this.diagrams = diagramsOf();
+    this.open = new Set(); this.selectingCode = new Set(); this.mw = 0; this.diagrams = diagramsOf();
     this.pageAnchor = null; this.seek = "end"; this.tail = null;
     this.scrollTurn = null; this.scrollDirection = 0; this.dragY = null;
     this.historyError = false; this.historySpace = 0; this.headSize = null; this.turnDigits = 2;
@@ -1104,6 +1104,7 @@ export default class AgentConsole extends View {
       .on_key_down((e, cx) => {
         const k = e.keystroke ?? e.key;
         if (k === "ctrl-f" || (k === "f" && e.modifiers?.control) ||
+            (k === "escape" && this.selectingCode.size) ||
             (this.search && ["up", "down", "escape"].includes(k))) this.keyDown(e, cx);
       });
   }
@@ -1118,6 +1119,7 @@ export default class AgentConsole extends View {
       history: this.histRows?.length ?? this.tl?.history?.length ?? 0, preview: this.preview,
       usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing), working: this.status === "working", asking: this.dialogKind === "other",
       pending: Boolean(this.activeSend()) });
+    if (this.selectingCode.size) keys.add("escape");
     if (!this.preview) keys.add("ctrl-f");
     return keys;
   }
@@ -1148,6 +1150,10 @@ export default class AgentConsole extends View {
     if (k === "shift-tab" && !this.slash) { this.cycleMode(cx); cx.stop_propagation(); return true; }
     if (m && k === "tab") { this.pickMenu(m.at, cx, false); cx.stop_propagation(); return true; }
     if (m && k === "escape") { this.closeMenu(cx); cx.stop_propagation(); return true; }
+    if (k === "escape" && this.selectingCode.size) {
+      this.toggleCode([...this.selectingCode].at(-1), cx);
+      cx.stop_propagation(); return true;
+    }
     if (!m && k === "escape" && this.editing) { this.cancelEdit(cx); cx.stop_propagation(); return true; }
     if (!m && k === "escape" && this.dialog && this.dialogKind === "other") { this.cancelDialog(cx); cx.stop_propagation(); return true; }
     const digit = /^alt-([1-9])$/.exec(k);
@@ -2302,6 +2308,15 @@ export default class AgentConsole extends View {
     cx.notify();
   }
 
+  // Selection mode belongs to a single block, even across tool rows in the
+  // same reply. Esc returns the last block to syntax colours before Stop.
+  toggleCode(key, cx) {
+    if (!this.selectingCode.delete(key)) this.selectingCode.add(key);
+    if (this.selection?.id === "log-" + idOf(key)) this.selection = null;
+    this.consoleFocus?.focus();
+    cx.notify();
+  }
+
   quoteSelection(cx) {
     const sel = this.selection;
     if (sel) this.insertQuote(sel.source, sel.text, cx);
@@ -2626,6 +2641,13 @@ export default class AgentConsole extends View {
     const page = pageOf(steps, this.pinned && !this.search ? null : this.pageAnchor);
     const previousHead = this.firstKey;
     this.pageRows = page.rows;
+    // A folded or paged-out block must not keep intercepting Esc in the
+    // composer. Search uses its own window and restores the original page.
+    if (!search && this.selectingCode.size) {
+      for (const key of this.selectingCode) {
+        if (!page.rows.some(row => row.key === key)) this.selectingCode.delete(key);
+      }
+    }
     this.firstKey = page.rows[0]?.key;
     const retained = this.pageAnchor === previousHead;
     if (!search && !this.pinned && (this.pageAnchor?.around || retained)) this.pageAnchor = this.firstKey;

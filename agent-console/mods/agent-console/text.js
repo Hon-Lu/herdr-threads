@@ -101,10 +101,16 @@ export function codeRows(line, lang, columns) {
   const runs = plainCode(lang) ? [{ text: line }] : colorLine(line, lang);
   let used = 0;
   for (const run of runs) {
+    // Move a token to the next row before splitting it. A number like 123
+    // should not leave its first digit at the end of the preceding row.
+    if (used && run.kind && used + run.text.length > columns) {
+      rows.push([]);
+      used = 0;
+    }
     let part = "";
     for (const c of run.text) {
       const n = c.codePointAt(0);
-      const width = c === "\t" ? 4 : n >= 0x1100 && (n <= 0x11ff || n >= 0x2e80) ? 2 : 1;
+      const width = c === "\t" ? 8 : n >= 0x1100 && (n <= 0x11ff || n >= 0x2e80) ? 2 : 1;
       if (used + width > columns && used) {
         if (part) rows.at(-1).push({ kind: run.kind, text: part });
         rows.push([]);

@@ -22,3 +22,12 @@ test("Only very large previews clip and continuation rows retain their indent", 
     assert.ok(preview.rows.flatMap((r) => r.runs).length <= 4096);
   }
 });
+
+test("A narrow syntax preview wraps before a number without changing the copied source", () => {
+  const line = "const values = [" + "123, ".repeat(23) + "];";
+  const rows = codeRows(line, "js", 47);
+  const numbers = rows.flat().filter(run => run.kind === "number");
+  assert.equal(numbers.length, 23);
+  assert.ok(numbers.every(run => run.text === "123"));
+  assert.equal(rows.flat().map(run => run.text).join(""), line);
+});

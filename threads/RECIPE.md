@@ -561,9 +561,12 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   When away from the end, float **Scroll to end** and the new entry count at the bottom
   center of the transcript. Give new rows and opened panels a short entrance. Keep existing
   rows still on history loads and session changes.
-- **Selection.** Render each code preview as one selectable document. Preserve source
-  indentation and soft wraps. Keep Copy bound to the full block, including hidden lines.
-  Use a reply arrow to quote a selection
+- **Selection.** Show syntax colors by default for language-tagged code. Place Select
+  beside Copy in the 28 px header. Switch only that block to one selectable document.
+  Done restores its colors. Esc closes the active menu or search first, then exits
+  the most recently enabled selection before it can stop a turn. Plain text remains
+  directly selectable. Keep indentation, search hits and the preview range in both
+  modes. Copy always includes the full block. Use a reply arrow to quote a selection
   or the response. Keep the quote separate from the draft. Show the source and a removable
   preview. Prefix quoted lines with `>` on submission.
 - **Search.** Ctrl+F and the magnifying glass in the footer open a local snapshot of the

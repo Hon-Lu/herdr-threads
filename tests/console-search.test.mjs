@@ -870,3 +870,84 @@ test("Ctrl+F and Esc before a scheduled window shift is painted preserve the vis
   f.tick();
   assert.equal(position(render(), live), y);
 });
+
+function codeSelection() {
+  const f = fixture([{ kind: "reply", key: "demo", parts: [
+    { md: "Examples" }, { code: "const a = 1;" }, { code: "const b = 2;" },
+  ] }]);
+  const { v, cx } = f;
+  v.list = scrollHandle();
+  v.searchList = scrollHandle();
+  v.consoleFocus = { focus: () => f.focus.push("console") };
+  v.sourceIO = () => assert.fail("Escape must stay inside the Console");
+  v.renderLedger({}, 800, 16, false, cx);
+  const keys = v.pageRows.filter(row => row.kind === "code").map(row => row.key);
+  assert.deepEqual(keys, ["code|demo:1", "code|demo:2"]);
+  return { ...f, first: keys[0], second: keys[1] };
+}
+
+test("Focused Console Escape leaves one code block at a time in reverse activation order, without stopping Claude", () => {
+  const { v, cx, first, second, focus } = codeSelection();
+  let stopped = 0;
+  cx.stop_propagation = () => stopped++;
+  v.toggleCode(first, cx);
+  v.toggleCode(second, cx);
+  v.toggleCode(first, cx);
+  assert.deepEqual([...v.selectingCode], [second]);
+  v.toggleCode(first, cx);
+  assert.equal(focus.at(-1), "console");
+  const root = v.bindConsoleFind(element()).props;
+  assert.equal(root.track_focus, v.consoleFocus);
+  assert.equal(root.key_context, "AgentConsoleView");
+  root.on_key_down({ keystroke: "escape", composing: true }, cx);
+  assert.deepEqual([...v.selectingCode], [second, first]);
+  assert.equal(stopped, 0);
+  root.on_key_down({ keystroke: "escape" }, cx);
+  assert.deepEqual([...v.selectingCode], [second]);
+  root.on_key_down({ keystroke: "escape" }, cx);
+  assert.equal(v.selectingCode.size, 0);
+  assert.equal(stopped, 2);
+  root.on_key_down({ keystroke: "escape" }, cx);
+  assert.equal(stopped, 2, "the transcript should not claim Escape after the last selection closes");
+  assert.equal(v.status, "working");
+});
+
+test("Search and modal Escape take precedence over active code selection", () => {
+  const { v, cx, first, focus, keys, tick } = codeSelection();
+  v.toggleCode(first, cx);
+  keys("ctrl-f");
+  tick();
+  assert.equal(focus.at(-1), "search");
+  assert.equal(keys("escape"), true);
+  tick();
+  assert.equal(v.search, null);
+  assert.ok(v.selectingCode.has(first));
+  v.menu = { kind: "model", items: [] };
+  assert.equal(keys("escape"), true);
+  assert.equal(v.menu, null);
+  assert.ok(v.selectingCode.has(first));
+  v.preview = {};
+  assert.equal(keys("escape"), true);
+  assert.equal(v.preview, null);
+  assert.ok(v.selectingCode.has(first));
+  assert.equal(keys("escape"), true);
+  assert.equal(v.selectingCode.size, 0);
+  assert.equal(v.status, "working");
+});
+
+test("An idle draft claims Escape only while a code block is selectable", () => {
+  const { v, cx, first, second, keys, draft } = codeSelection();
+  v.status = "idle";
+  assert.equal(v.wantedKeys().has("escape"), false);
+  v.toggleCode(first, cx);
+  v.toggleCode(second, cx);
+  v.selection = { id: "log-" + first, text: "const a" };
+  v.input.focus();
+  assert.ok(keyContext(v.wantedKeys()).includes("AgentConsoleEscape"));
+  assert.equal(keys("escape"), true);
+  assert.equal(v.selection.text, "const a", "an unrelated block must retain its selection");
+  assert.equal(keys("escape"), true);
+  assert.equal(v.selection, null);
+  assert.equal(v.wantedKeys().has("escape"), false);
+  assert.deepEqual(draft, { text: "中文 🌘", range: { start: 1, end: 4 } });
+});
