@@ -638,7 +638,10 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     in the card, 32 px in: an edit's diff (1 px `border`, radius 8, a `surface` band with the path and +n −n,
     lines on green or red at 10%, 60 at most), a command and its first 12 output lines, a
     question's answers, a plan, a sub-agent's task and result. Long lines there wrap inside the
-    column. Tool and diff previews mark shortened lines.
+    column. Tool and diff previews mark shortened lines. Click a tool output to expand the retained
+    lines and click again to collapse. The first 12 are visible initially. Report additional lines
+    separately from lines discarded by the 400-line or 81,920-character cap. Expanding releases
+    bottom follow so the reader can continue from line 13.
   - Quiet 12 px `dim` lines: dividers between rules (Conversation compacted…), notes with
     `circle-x`.
   - What arrived since the last read fades in and rises 6 px (native transitions, 600 ms, a

@@ -125,7 +125,7 @@ export default class Chat extends View {
     this.screenAt = 0; this.dialog = null; this.dialogAt = 0; this.dialogKind = null; this.line = {}; this.spin = null; this.bg = null;
     this.sendJob = null; this.interrupting = false; this.lane = null;
     this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
-    this.open = new Set(); this.shut = new Set(); this.heights = new Map(); this.mw = 0; this.diagrams = diagramsOf();
+    this.open = new Set(); this.full = new Set(); this.shut = new Set(); this.heights = new Map(); this.mw = 0; this.diagrams = diagramsOf();
     this.pinned = true; this.older = false; this.copied = null; this.images = []; this.born = new Map(); this.seen = null;
     this.preview = null; this.withdrawn = new Set(); this.takingBack = false; this.claimed = new Set(); this.lastSent = null; this.sendSeq = 0; this.geo = new Map(); this.downAt = null;
     this.measureJobs = new Map(); this.lastFrame = []; this.fileIndex = new Map();
@@ -1379,6 +1379,13 @@ export default class Chat extends View {
       if (e?.state === "ok") this.openPreview([e.path], 0, cx, "Mermaid diagram", { [e.path]: { w: e.w, h: e.h } });
       else if (e?.state === "text") this.copy(id, part.code, cx);
     } else if (kind === "more") this.loadOlder(cx);
+    else if (kind === "det") {
+      // A click on a tool's output shows all of it that was kept, and a second click the first lines again.
+      const detail = this.lastShown.find((x) => x.it.key === key)?.it;
+      if (!detail?.expandable || this.preview || Date.now() - (this.previewShutAt ?? 0) < 500) return;
+      this.beginToggle(key, cx);
+      flip(this.full, detail.t.id);
+    }
     cx.notify();
   }
 
@@ -1651,8 +1658,19 @@ export default class Chat extends View {
     const f = frameOf(rows, p);
     const out = rows.map((r, i) => ({ ...r.x, slot: f[i].h, o: f[i].o, anim: true }));
     const res = [...shown.slice(0, start), ...out, ...shown.slice(end)];
-    if (p >= 1) { this.anim = null; this.wheel(cx); }
-    else cx.timer.after(0, (cx) => cx.notify());
+    if (p >= 1) {
+      this.anim = null;
+      // A click far down a long output can leave the entire collapsed preview above the viewport.
+      // Keep the normal anchor whenever any part of the preview is still visible.
+      const it = shown[start].it;
+      if (it.kind === "detail" && !it.full) {
+        const bottom = shown.slice(0, start + 1).reduce((sum, row) => sum + row.slot, 0);
+        if (bottom <= this.list.offset().y / (this.z || 1)) {
+          try { this.list.scroll_to_item(start, "center"); } catch { cx.timer.after(0, () => this.list.scroll_to_item(start, "center")); }
+        }
+      }
+      this.wheel(cx);
+    } else cx.timer.after(0, (cx) => cx.notify());
     return res;
   }
 
@@ -1825,7 +1843,9 @@ export default class Chat extends View {
       .when(!this.pinned && hasRows, (r) => r.child(h_flex().w_full().absolute().bottom(this.footH + 12).justify_center()
         .child(h_flex().id("to-end").h(28).px(12).gap(6).items_center().rounded(LOOK.radius.full).bg(t.raised).border_1().border_color(t.input).shadow_lg()
           .text_size(TS.meta()).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.popover))
-          .on_click((_e, cx) => { this.pinned = true; this.fresh = 0; this.list.scroll_to_bottom(); cx.notify(); })
+          // The transcript row under this floating button can also have a click action.
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.pinned = true; this.fresh = 0; this.list.scroll_to_bottom(); cx.notify(); })
           .child(icon("chevron-down", 14)).child("Scroll to end").when(this.fresh > 0, (h) => h.child(div().text_color(t.muted).child(`· ${this.fresh} new`))))))
       .child(foot)
       .when(Boolean(this.preview), (r) => r.child(this.previewLayer(t)));
