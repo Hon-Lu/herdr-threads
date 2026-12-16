@@ -775,7 +775,9 @@ check("mermaid: answers read", [entryOf('{"w":10,"h":5}', "d/a.svg"), entryOf('{
   check("keys: escape cancels a question on screen", w({ text: "x", asking: true }), "escape");
   check("keys: nothing to take", w({ text: "x" }), "");
   check("keys: context flags", keyContext(new Set(["up", "escape"])), "TimelineTerminalChat TimelineTerminalChatUp TimelineTerminalChatEscape");
-  check("keys: bindings only under the flags", keyBindings().map((b) => b.context), ["TimelineTerminalChatUp > Input", "TimelineTerminalChatDown > Input", "TimelineTerminalChatLeft > Input", "TimelineTerminalChatRight > Input", "TimelineTerminalChatTab > Input", "TimelineTerminalChatEscape > Input", "TimelineTerminalChatShiftTab > Input", "TimelineTerminalChatCtrlF > Input", "TimelineTerminalChatEnter > Input", "TimelineTerminalChatCtrlEnter > Input", "TimelineTerminalChatView"]);
+  check("keys: bindings only under the flags", keyBindings().map((b) => b.context), ["TimelineTerminalChatUp > Input", "TimelineTerminalChatDown > Input", "TimelineTerminalChatLeft > Input", "TimelineTerminalChatRight > Input", "TimelineTerminalChatTab > Input", "TimelineTerminalChatEscape > Input", "TimelineTerminalChatShiftTab > Input", "TimelineTerminalChatCtrlF > Input", "TimelineTerminalChatEnter > Input", "TimelineTerminalChatCtrlEnter > Input",
+    "TimelineTerminalChatAltLeft > Input", "TimelineTerminalChatAltRight > Input",
+    ...Array.from({ length: 9 }, (_, i) => `TimelineTerminalChatAlt${i + 1} > Input`), "TimelineTerminalChatView"]);
 }
 
 {

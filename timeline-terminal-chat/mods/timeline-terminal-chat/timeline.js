@@ -11,6 +11,7 @@ import { fontFrom, scaled, mathCode, plainMd } from "./rich.js";
 import { isMermaid, mmdColors, fitDiagram } from "./mermaid.js";
 import { failureLine, outputOf } from "./ledger.js";
 import { activeMark, otherMark, highlightMatches, matchRanges, toolFields } from "./search.js";
+import { outputPage, toolInk } from "./tool-output.js";
 import { inlineInk, skillInk } from "./inline.js";
 import { messageFont, turnLayout } from "./appearance.js";
 import { LOOK } from "./look.js";
@@ -297,29 +298,67 @@ function label(view, it, id, text, field, tool) {
   return highlightMatches(el, md, "literal", view.search, it.key, field, tool);
 }
 
+// The click may clear a native selection before mouse-up. Read the settled
+// selection at activation time, including the short grace period in select().
+function toolControls(view, key, source, raw, title, page, t) {
+  const selected = () => [key + "-cmd", key + "-output"].includes(view.selection?.id) ? view.selection.text : null;
+  const copy = selected() ? "Copy selection" : page.count > 80 || page.limited
+    ? `Copy ${page.count}${page.limited ? " kept" : ""} ${page.count === 1 ? "line" : "lines"}` : "Copy";
+  const quote = selected() ? "Quote selection" : page.quote && page.quote !== raw ? `Quote excerpt · lines ${page.range}` : "Quote in draft";
+  return h_flex().flex_none()
+    .child(action("quote-" + key, quote, t, cx => view.insertQuote(source, selected() || page.quote || title, cx))
+      .child(svg("mods/timeline-terminal-chat/quote.svg").size(15)))
+    .child(action("copy-" + key, copy, t, cx => view.copy(key, selected() || raw || title, cx))
+      .child(icon(view.copied === key ? "check" : "copy", 13))
+      .when(copy !== "Copy" && view.W >= 560, h => h.child(copy)));
+}
+
 function detail(view, tool, key, source, t, rowKey) {
   const x = tool.input ?? {}, output = outputOf(tool);
   const { title, output: raw } = toolFields(tool, view.p);
-  const text = raw || String(title);
-  const fg = tool.status === "error" ? C.del : CODE_FG;
-  const lines = raw.split("\n");
-  const truncated = Math.max(output.total ?? 0, lines.length) - Math.min(80, lines.length);
+  const fail = tool.status === "error" || tool.status === "denied";
   const hit = view.search?.preview;
-  const focused = hit?.tool === tool.id && hit?.field === "output";
-  const line = focused
-    ? raw.slice(0, hit.offset).split("\n").length - 1 : 0;
-  const start = line >= 80 ? Math.min(line - 20, lines.length - 80) : 0;
-  if (focused && view.search.aim?.key === rowKey && view.search.aim.ratio != null)
-    view.search.aim.ratio = (line - start + 1) / (Math.min(lines.length, 80) + 1);
-  const skip = start ? matchRanges(lines.slice(0, start).join("\n"), view.search.query).length : 0;
-  const excerpt = lines.slice(start, start + 80).join("\n");
+  const focused = hit?.tool === tool.id && hit?.field === "output" && view.search?.hits[view.search.at] === hit;
+  const state = "output|" + tool.id, full = view.open.has(state);
+  const page = outputPage(raw, output, full, focused ? hit : null, view.search?.query);
+  if (focused && view.search.aim?.key === rowKey && view.search.aim.ratio != null) {
+    view.search.aim.ratio = page.ratio;
+    // Search can open this tool before its first native measurement. Allow
+    // for the summary, command and footer as well as the output itself.
+    view.search.aim.previewHeight = (page.visible + 5) * fs(20);
+  }
+  const command = (x.command ? "$ " : "") + title;
+  const ink = !fail && !view.search?.query;
+  const cmd = ink && (x.command || x.file_path || x.code) ? toolInk(command, true) : null;
+  const color = ink ? toolInk(page.excerpt) : null;
+  const props = { small: true, key: rowKey, tool: tool.id };
+  const open = view.open;
+  const toggleOutput = cx => {
+    if (view.open !== open) return;
+    toggle(open, state);
+    view.selection = null;
+    // Don't follow a growing tail while reading line 80. Search owns a
+    // separate open set, scroll handle and measurements until Esc.
+    view.pinned = false;
+    view.pageAnchor = view.firstKey;
+    view.scrollTurn = null;
+    view.scrollDirection = 0;
+    if (focused) view.seek = { key: rowKey, ratio: page.ratio };
+    else if (full) view.seek = { key: rowKey, after: true, y: view.list.viewport_size().height - 50 };
+    cx.notify();
+  };
   return v_flex().w_full().rounded(6).border_1().border_color(t.border).bg(C.code).overflow_hidden()
     .child(h_flex().w_full().gap(6).px(10).py(5)
-      .child(div().flex_1().min_w(0).child(plain(view, key + "-cmd", (x.command ? "$ " : "") + title, source, CODE_FG, { small: true, key: rowKey, field: "title", tool: tool.id })))
-      .child(controls(view, key, source, excerpt || text, { ...t, muted: "#b8bac3", foreground: "#ffffff" }, true)))
+      .child(div().flex_1().min_w(0).child(plain(view, key + "-cmd", command, source, cmd ? "#a8d5ff" : CODE_FG,
+        { ...props, field: "title", ink: cmd })))
+      .child(toolControls(view, key, source, raw, title, page, { ...t, muted: "#b8bac3", foreground: "#ffffff" })))
     .when(!!raw, v => v.child(v_flex().w_full().border_t_1().border_color(C.line).px(10).py(7)
-      .child(plain(view, key + "-output", excerpt, source, fg, { small: true, key: rowKey, field: "output", tool: tool.id, skip }))
-      .when(truncated > 0, d => d.child(div().pt(4).text_size(TS.meta()).text_color("#adafbb").child("… " + truncated + " more lines")))));
+      .child(plain(view, key + "-output", page.excerpt, source, fail ? C.del : color ? "#b9c0fa" : CODE_FG,
+        { ...props, field: "output", skip: page.skip, ink: color }))
+      .when(!!page.note, d => d.child(h_flex().w_full().flex_wrap().gap(6).pt(6).text_size(TS.meta()).text_color("#adafbb")
+        .when(!!page.button, h => h.child(action("more-" + key, full ? "Return to preview" : "Expand retained output", t, toggleOutput)
+          .text_color("#a8d5ff").child(icon(full ? "chevron-up" : "chevron-down", 12)).child(page.button)))
+        .child(div().min_w(0).child(page.note))))));
 }
 
 const toolName = tool => String(tool.name ?? tool.verb ?? "Tool").replace(/^mcp__/, "").split("__").pop();

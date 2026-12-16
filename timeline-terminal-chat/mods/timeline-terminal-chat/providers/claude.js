@@ -7,7 +7,9 @@ import { parseDialog, dialogOn, background, backgroundActivity, spinner, statusL
 import * as send from "./claude/send.js";
 import { fallbackCatalog, withFound, frontmatter, opensInTerminal, bundleNames, scannedCommands } from "./claude/catalog.js";
 import { Log, findSession } from "./claude/reader.js";
+import { nodeBin } from "../nodebin.js";
 import { remoteExec } from "../remote-exec.js";
+import { compactWindow } from "./claude/compact.js";
 import { contextWindow, contextInfo } from "./claude/usage.js";
 import { usageOption, usageKey, readUsage, syncRelay, relayResult, setOwnSwitch, loadOwnSwitch } from "./claude/relay.js";
 
@@ -24,8 +26,9 @@ async function scanCommands(cwd, machine = null) {
     const r = await remoteExec(machine, node, python, args);
     return r.code === 0 ? scannedCommands(JSON.parse(r.stdout)) : [];
   }
-  for (const tool of ["node", "python3", "python"]) {
-    const script = tool === "node" ? [scripts[0]] : ["-I", scripts[1]];
+  const node = await nodeBin();
+  for (const tool of [node, "python3", "python"].filter(Boolean)) {
+    const script = tool === node ? [scripts[0]] : ["-I", scripts[1]];
     const r = await exec(tool, [...script, ...args], { timeout: 8000 }).catch(() => null);
     if (r?.code === 0) return scannedCommands(JSON.parse(r.stdout));
   }
@@ -75,6 +78,6 @@ export const claude = {
   // The / menu: its commands and skills.
   commands: { scan: scanCommands, fallback: fallbackCatalog, withFound, opensInTerminal },
 
-  usage: { contextWindow, contextInfo, option: usageOption, key: usageKey, read: readUsage,
+  usage: { contextWindow, contextInfo, compactWindow, option: usageOption, key: usageKey, read: readUsage,
     sync: syncRelay, result: relayResult, setOwn: setOwnSwitch, loadOwn: loadOwnSwitch },
 };

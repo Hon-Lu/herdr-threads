@@ -16,6 +16,7 @@ import { backgroundTasks } from "../threads/mods/timeline-terminal-chat/provider
 import * as screen from "../threads/mods/timeline-terminal-chat/providers/claude/live.js";
 import { projectSlug, isClaude, buildTimeline, modelLabel } from "../threads/mods/timeline-terminal-chat/providers/claude/parse.js";
 import { fallbackCatalog, opensInTerminal, withFound } from "../threads/mods/timeline-terminal-chat/providers/claude/catalog.js";
+import { pastedPath, clipboardCommand, DraftPictures } from "../threads/mods/timeline-terminal-chat/draft-pictures.js";
 import { wantedKeys, KEYS, keyContext, bindings } from "../threads/mods/timeline-terminal-chat/keys.js";
 
 const source = (file) => readFileSync(new URL("../threads/mods/timeline-terminal-chat/" + file, import.meta.url), "utf8")
@@ -70,6 +71,14 @@ function editor() {
   let value = { text: "", tokens: [] }, range = { start: 0, end: 0 };
   const handlers = new Map();
   return {
+    replace_with_token(token) {
+      const { start, end } = range, shift = token.text.length - (end - start);
+      const tokens = value.tokens.filter(s => s.range.end <= start || s.range.start >= end).map(s =>
+        s.range.end <= start ? s : { token:s.token, range:{start:s.range.start+shift,end:s.range.end+shift} });
+      tokens.push({ token, range:{ start, end:start + token.text.length } });
+      value = { tokens, text:value.text.slice(0,start) + token.text + value.text.slice(end) };
+      range = { start:start+token.text.length,end:start+token.text.length };
+    },
     set_auto_grow() {}, on(key, handler) { handlers.set(key, handler); }, fire(key, ...args) { handlers.get(key)(...args); },
     focus() {}, value: () => value.text, content: () => structuredClone(value),
     set_value(v) { value = typeof v === "string" ? { text: v, tokens: [] } : structuredClone(v); },
@@ -123,7 +132,8 @@ async function fixture(store = new Map()) {
     },
   };
   const host = {
-    Activity, ...sent, ...menus, ...content, quoted, wantedKeys, KEYS, keyContext, home, appHome: home, window: () => ({ platform: "windows" }),
+    Activity, ...sent, ...menus, ...content, quoted, wantedKeys, KEYS, keyContext, home, appHome: home,
+    pastedPath, clipboardCommand, window: () => ({ platform: f.platform ?? "windows" }), fileProbe: () => path => f.probe(path),
     View: class {}, TextareaState: { new: editor }, Diagrams: class {}, exec: () => assert.fail("unexpected helper"), notify: (n) => f.notifications.push(n),
     terminals, activeTab, agents: () => f.agents ?? [], panes: () => f.panes ?? [],
     layout: () => null, findNode: () => null,
@@ -142,6 +152,7 @@ async function fixture(store = new Map()) {
       }
       if (args[0] === "read") { f.reads.push("read"); return { code: 0, stdout: f.screen }; }
       f.writes.push(args);
+      if (args[0] === "put" && f.put) return f.put(args);
       if (args[0] === "send" && f.paste) await f.paste;
       if (args[0] === "interrupt" && f.interruptOutcome) return { code: 0, stdout: JSON.stringify({ outcome: f.interruptOutcome }) };
       return f.failSend && args[0] === "send" ? { code: 1, stderr: f.sendError } : { code: 0 };
@@ -2949,4 +2960,218 @@ test("A new three-image prompt can be the first row of a reopened tail, even wit
   assert.equal(pending.key, "u:new");
   assert.deepEqual(v.sharedHolds(), []);
   assert.equal(f.writes.length, 1);
+});
+
+function pastePath(f, path, prefix = "看這張 ") {
+  const v = f.view;
+  v.setText(prefix, f.cx, []);
+  v.rememberCaret();
+  const text = prefix + path;
+  v.input.set_value(text);
+  v.input.set_selected_range({ start: text.length, end: text.length });
+  v.input.fire("change", {}, f.cx);
+}
+
+test("Removing a picture edits its token only and preserves literal marks, file chips and caret", async () => {
+  const f = await fixture(), v = f.view;
+  v.setText("💡 [Image 2] ", f.cx);
+  v.addImage("a.png", f.cx);
+  v.addImage("b.png", f.cx);
+  v.input.replace_with_token({ id:"file-1", label:"test.txt", text:"@test.txt" });
+  v.addImage("c.png", f.cx);
+  v.removeImage(1, f.cx);
+  assert.deepEqual(v.images, ["a.png", "c.png"]);
+  assert.equal(v.text(), "💡 [Image 2] [Image 1]@test.txt[Image 2]");
+  assert.deepEqual(v.input.content().tokens.map(t => t.token.label), ["Image 1", "test.txt", "Image 2"]);
+  assert.equal(v.input.selected_range().start, v.input.value().length);
+});
+
+test("A Finder path pasted into text waits for verification and never changes a later draft", async () => {
+  for (const action of ["attach", "missing", "escape", "edit", "move"]) {
+    const f = await fixture(), v = f.view;
+    f.platform = "macos";
+    let done;
+    f.probe = path => {
+      assert.equal(path, "/tmp/紅 色.png");
+      return new Promise(resolve => { done = resolve; });
+    };
+    const path = "file:///tmp/紅%20色.png";
+    pastePath(f, path);
+    assert.ok(v.uploading);
+    if (action === "escape") f.key("escape");
+    if (action === "edit") v.setText("changed", f.cx, []);
+    if (action === "move") v.input.set_selected_range({start:0, end:0});
+    done(action !== "missing");
+    await f.finish();
+    assert.equal(v.text(), action === "attach" ? "看這張 [Image 1]" : action === "edit" ? "changed" : "看這張 " + path);
+    assert.deepEqual(v.images, action === "attach" ? ["/tmp/紅 色.png"] : []);
+    assert.equal(v.uploading, false);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("SSH pasted text waits for explicit consent and submits at most once after upload", async () => {
+  for (const action of ["ok", "edit", "cancel", "failed", "switch"]) {
+    const f = await remoteFixture(), v = f.view, path = "C:\\圖片\\拍照.png";
+    const uploads = [], sent = [];
+    v.draftPicture = (dest, src) => { uploads.push([dest, src]); return {}; };
+    let done;
+    f.put = () => new Promise(resolve => { done = resolve; });
+    v.sendNow = item => sent.push(item);
+    pastePath(f, path);
+    const offer = v.pictureOffer;
+    assert.equal(offer.path, path);
+    assert.deepEqual(f.writes, []);
+    if (action === "edit") {
+      v.setText("changed", f.cx, []);
+      v.acceptPicture(offer, f.cx);
+      await f.finish();
+      assert.deepEqual(f.writes, []);
+      continue;
+    }
+    v.acceptPicture(offer, f.cx);
+    v.acceptPicture(offer, f.cx);
+    await turn();
+    assert.deepEqual(f.writes, [["put", "--json", "loop/t1", path]]);
+    v.submit(f.cx); v.submit(f.cx);
+    if (action === "cancel") f.key("escape");
+    if (action === "switch") f.select("local");
+    const dest = "C:/remote/pic-2.png";
+    done(action === "failed" ? {code:1} : {code:0, stdout:JSON.stringify({path:dest})});
+    await f.finish();
+    assert.deepEqual(uploads, action === "ok" ? [[dest, path]] : []);
+    assert.equal(sent.length, action === "ok" ? 1 : 0);
+    if (action === "ok") assert.deepEqual(sent[0].images, [dest]);
+    else assert.equal(v.text(), "看這張 " + path);
+    assert.equal(v.uploading, false);
+  }
+});
+
+for (const host of [fixture, remoteFixture]) test(host.name + " answers keep each question's notes and picks, ignoring repeats", async () => {
+  const f = await host(), v = f.view;
+  const calls = [], options = [{label:"CSV"}, {label:"JSON"}];
+  const questions = [{question:"Format", options}, {question:"Fields", multiSelect:true, options}];
+  v.p.askQuestions = () => questions;
+  v.p.send = { ...v.p.send, answerAsk: async (_io, addr, sig, qs, answers) => {
+    calls.push({ addr, sig, qs, answers });
+    return { ok:true };
+  }};
+  Object.assign(v, {status:"blocked", askPending:true, dialog:{sig:"prompt", options:[]},
+    pendingTool:{name:"AskUserQuestion", id:"ask"}, dialogAt:0});
+  assert.ok(v.wantedKeys().has("alt-right") && v.wantedKeys().has("alt-2"));
+  assert.ok(!v.wantedKeys().has("alt-3"));
+  v.submit(f.cx);
+  assert.match(v.note, /Pick an option/);
+  v.setText("保留中文", f.cx);
+  f.key("alt-2");
+  assert.equal(v.text(), "");
+  f.key("alt-2"); f.key("alt-1");
+  v.setText("附日期", f.cx);
+  f.key("alt-left");
+  assert.equal(v.text(), "保留中文");
+  f.key("alt-right");
+  assert.equal(v.text(), "附日期");
+  v.submit(f.cx); v.submit(f.cx);
+  await f.finish();
+  v.submit(f.cx); await f.finish();
+  assert.deepEqual(calls, [{addr:v.addr, sig:"prompt", qs:questions,
+    answers:[{picks:[1], other:"保留中文"}, {picks:[0,1], other:"附日期"}]}]);
+  assert.equal(v.text(), "");
+  assert.equal(v.askSubmitting, false);
+});
+
+test("Node discovery validates the login shell path, caches success only and never invokes a shell on other platforms", async () => {
+  const calls = [], path = "/Users/我的 文件/.nvm/bin/node";
+  let valid = false, platform = "windows";
+  const node = load("nodebin.js", {window:()=>({platform}), exec:async (cmd, args) => {
+    calls.push([cmd,...args]);
+    if (cmd === "node") throw new Error("not on PATH");
+    if (cmd === "/bin/zsh") return {code:0, stdout:"banner\n" + path + "\n"};
+    if (cmd === "/bin/bash") return {code:0, stdout:"alias node=node18"};
+    assert.equal(cmd, path);
+    return {code:0, stdout:valid ? "v22.1.0\n" : "not installed"};
+  }}, "nodeBin");
+  assert.equal(await node(), null);
+  assert.deepEqual(calls, [["node","--version"]]);
+  platform = "macos";
+  assert.equal(await node(), null);
+  assert.deepEqual(calls.slice(-3), [["/bin/zsh","-lic","command -v node"],[path,"--version"],["/bin/bash","-lic","command -v node"]]);
+  valid = true;
+  assert.equal(await node(), path);
+  const n = calls.length;
+  assert.equal(await node(), path);
+  assert.equal(calls.length, n);
+});
+
+test("Only single newly pasted local image paths qualify, including escaped spaces and Unicode", () => {
+  const candidate = (s, platform, tokens) => pastedPath("", {text:s, tokens}, {start:s.length, end:s.length}, platform);
+  assert.equal(candidate(" '/Users/demo/A B.png' ").path, "/Users/demo/A B.png");
+  assert.equal(candidate("/Users/demo/A\\ B.jpg").path, "/Users/demo/A B.jpg");
+  assert.equal(candidate("file:///C:/demo/%E5%9C%96.png", "windows").path, "C:/demo/圖.png");
+  for (const s of ["file://host/demo/x.png", "file:///tmp/%00abc.png", "/tmp/a.jpg\n/tmp/b.jpg",
+    "/review", "/image.jpg", "https://server/x.png", "@img.png", "file:/tmp/x.png", "/tmp/not.png.txt"]) {
+    assert.equal(candidate(s), null);
+  }
+  assert.equal(candidate("/tmp/a.png", "macos", [{range:{start:0,end:10}}]), null);
+  const dest = "/tmp/圖 'quote'.png", [cmd, args] = clipboardCommand("macos", "mod", dest);
+  assert.equal(cmd, "osascript");
+  assert.equal(args.at(-1), dest);
+  assert.ok(!args.slice(0,-1).join(" ").includes(dest));
+  assert.equal(clipboardCommand("linux","mod",dest), null);
+});
+
+test("Draft previews isolate same-name reattachments, failed reads and delayed writes without deleting originals", async () => {
+  const path = "/work/test.png", files = new Map(), deleted = [], reads = [];
+  let delay, revision = 1, release;
+  const cache = new DraftPictures("/app", {
+    mkdir:async () => {},
+    read:async (path, upload) => {
+      reads.push(upload ?? path);
+      if (path.includes("broken")) return null;
+      const bytes = Buffer.alloc(24);
+      bytes.write("GIF89a", "ascii"); bytes.writeUInt16LE(300,6); bytes.writeUInt16LE(revision,8);
+      return bytes;
+    },
+    writeFile:async (file, bytes) => {
+      if (delay) await new Promise(done => { release = done; });
+      files.set(file, bytes);
+    },
+    unlink:async file => { deleted.push(file); files.delete(file); },
+  }, () => {});
+  const a = cache.get(path, "C:/client/a.png");
+  await a.ready;
+  assert.equal(cache.get(path), a);
+  assert.deepEqual(reads, ["C:/client/a.png"]);
+  await cache.keep([]);
+  revision++;
+  const b = cache.get(path);
+  await b.ready;
+  assert.notEqual(a.rel, b.rel);
+  assert.equal(b.size.h, 2);
+  assert.equal(reads.at(-1), path);
+  const bad = cache.get("/work/broken.png");
+  await bad.ready;
+  assert.ok(bad.failed);
+  delay = true;
+  const late = cache.get("/work/other.png");
+  await turn(); await cache.keep([]);
+  release(); await late.ready;
+  assert.equal(files.size, 0);
+  assert.equal(late.rel, undefined);
+  assert.equal(deleted.length, 3);
+  assert.ok(deleted.every(file => file.startsWith("/app/drafts/")));
+});
+
+test("The floating end button stops both press and click, then scrolls exactly once", () => {
+  const events = [], cx = {stop_propagation: () => events.push("stop")};
+  const handlers = {};
+  const node = new Proxy(handlers, { get: (target, key, self) => (...args) => {
+    if (key === "on_mouse_down") target.press = args[1];
+    if (key === "on_click") target.click = args[0];
+    return self;
+  }});
+  const button = load("composer.js", {LOOK, shortPath: s => s, icon: () => node, h_flex: () => node, TS: {meta: () => 12}}, "endButton");
+  button({goLatest:()=>events.push("latest")}, {}, 600);
+  handlers.press({},cx); handlers.click({},cx);
+  assert.deepEqual(events, ["stop","stop","latest"]);
 });

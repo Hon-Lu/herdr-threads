@@ -3,7 +3,9 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { LOOK } from "../threads/mods/timeline-terminal-chat/look.js";
 import assert from "node:assert/strict";
-import { findEntries, activeMark, otherMark, matchRanges, highlightMatches, toolFields } from "../threads/mods/timeline-terminal-chat/search.js";
+import { findEntries, activeMark, otherMark, matchRanges, highlightMatches, toolFields, revealEntry } from "../threads/mods/timeline-terminal-chat/search.js";
+import { outputPage, toolInk } from "../threads/mods/timeline-terminal-chat/tool-output.js";
+import { textLines } from "../threads/mods/timeline-terminal-chat/providers/claude/parse.js";
 import { inlineInk } from "../threads/mods/timeline-terminal-chat/inline.js";
 import { messageFont, turnLayout, readingColumn, resolveAppearance, normalizeReading, consoleTheme, presentPage } from "../threads/mods/timeline-terminal-chat/appearance.js";
 import { baseName, toolState, toolTime, codePreview, plainCode } from "../threads/mods/timeline-terminal-chat/text.js";
@@ -173,7 +175,7 @@ function timeline() {
     } });
   };
   const markdown = (id, md) => el().id(id).markdown(md);
-  const host = { LOOK, messageFont, turnLayout, inlineInk, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf, toolFields, codePreview, plainCode, activeMark, otherMark, matchRanges, highlightMatches,
+  const host = { LOOK, outputPage, toolInk, messageFont, turnLayout, inlineInk, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf, toolFields, codePreview, plainCode, activeMark, otherMark, matchRanges, highlightMatches,
     isMermaid: () => false, div: el, h_flex: el, v_flex: el, icon: el, svg: el, TextView: {markdown} };
   const source = readFileSync(new URL("../threads/mods/timeline-terminal-chat/timeline.js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
@@ -529,4 +531,75 @@ test("Search stays on the same occurrence across tokens, soft wraps, tabs and mo
     assert.equal(aim.ratio, ratio);
     assert.equal(view.search.at, 1);
   }
+});
+
+test("A 1000-line result exposes line 81, retained copy, bounded quotes and independent search", () => {
+  const { render, nodes, view, cx, active } = timeline();
+  const lines = Array.from({length:1000}, (_,i) => "測試 😀  " + (i+1) + " •");
+  const output = textLines(lines.join("\n"));
+  const tool = { name:"Bash", id:"demo", input:{ command:'cat "src/示範.js"' }, output, status:"ok" };
+  const records = [{kind:"turn",key:"t",items:[{kind:"tool",tool}]}];
+  const value = () => nodes.get("op-demo-output").markdown;
+  let copy, quote;
+  Object.assign(view, { W:860, firstKey:"head", list:{viewport_size:()=>({height:700})},
+    copy:(_id,s)=>copy=s, insertQuote:(_source,s)=>quote=s });
+  view.open.add("demo"); render(records);
+  assert.ok(value().includes("80 •") && !value().includes("81 •"));
+  assert.ok(nodes.get("op-demo-cmd").markdown.includes("<mark "));
+  assert.equal(nodes.get("copy-op-demo").tooltip,"Copy 400 kept lines");
+  nodes.get("copy-op-demo").on_click({},cx);
+  assert.equal(copy, lines.slice(0,400).join("\n"));
+  nodes.get("more-op-demo").on_click({},cx); render(records);
+  assert.equal(view.pageAnchor, "head"); assert.equal(view.pinned,false);
+  assert.ok(value().includes("81 •") && value().includes("400 •"));
+  nodes.get("quote-op-demo").on_click({},cx);
+  assert.equal(quote,lines.slice(0,12).join("\n"));
+  nodes.get("op-demo-output").on_selection_change({text:"測試 😀  320 •"},cx);
+  nodes.get("quote-op-demo").on_click({},cx);
+  nodes.get("copy-op-demo").on_click({},cx);
+  assert.equal(copy,quote); assert.equal(copy,"測試 😀  320 •");
+  const original = view.open;
+  for (const n of [79,80,81,320,400]) {
+    const query = "😀  " + n + " •", hits = findEntries(ledger(records), query);
+    const hit = hits.at(-1), aim={key:hit.key,ratio:hit.ratio};
+    view.open = new Set(["demo"]);
+    view.search = {hits,at:hits.length-1,query:query.trim(),preview:hit,aim};
+    render(records);
+    assert.ok(value().includes(query), JSON.stringify({n,first:value().slice(0,60),last:value().slice(-60),hit:hit.field,off:hit.offset,query}));
+    assert.ok(active.includes(query.trim()), "active " + n);
+    assert.ok(aim.ratio > 0 && aim.ratio < 1);
+    assert.ok(aim.previewHeight >= 80 * 16);
+  }
+  view.search=null;view.open=original;render(records);
+  assert.ok(value().includes("400 •"));
+  nodes.get("more-op-demo").on_click({},cx); render(records);
+  assert.ok(!value().includes("81 •"));
+  tool.status="error";render(records);
+  assert.equal(nodes.get("op-demo-output").text_color,"#f87171");
+  assert.ok(!nodes.get("op-demo-cmd").markdown.includes("<mark "));
+});
+
+test("Omitted rows and character limits are distinct, with bounded accents and literal fallback", () => {
+  const o = textLines(("x".repeat(5000)+"\n").repeat(1000));
+  const page = outputPage(o.lines.join("\n"), o, false);
+  assert.match(page.note,/not kept/); assert.match(page.note,/shortened/);
+  assert.equal(page.button,"");assert.ok(page.quote.length<=1601);
+  for(const value of ["operation completed", "<script>hello</script>", "https://test.test", "a".repeat(12001),
+    ('{"key":true,"key":false},'.repeat(100)+"\n").repeat(12)]) assert.equal(toolInk(value),null);
+  for(const code of ['const filename = "中文/😀.js";\nreturn filename;', '$ cat "C:\\測試 目錄\\a.ini"']) {
+    const md = toolInk(code,code.startsWith("$")); assert.ok(md);
+    assert.equal(strip(md),plainMd(code));
+  }
+});
+
+test("Search inside a fully expanded log uses a private excerpt and maps escaped literals exactly", () => {
+  const prev = {open:new Set(["one","output|one","output|two"]), folded:new Set(["u"]),fileGroups:new Map()};
+  const cur = revealEntry(prev, {tool:"one",field:"output",key:"ops|one",turnKey:"u",start:0});
+  assert.equal(cur.open.has("output|one"), false);
+  assert.ok(cur.open.has("output|two") && cur.open.has("one") && prev.open.has("output|one"));
+  assert.ok(prev.folded.has("u") && !cur.folded.has("u"));
+  const s = plainMd(("  中文 😀 +a_b | x&y\n").repeat(400).trimEnd());
+  const found = matchRanges(s, "😀 +a_b | x&y\n  中", "literal");
+  assert.equal(found.length, 399);
+  assert.ok(found.every(r => s.slice(r.start,r.end) === "😀 \\+a\\_b \\| x\\&y  \n\u00a0\u00a0中"));
 });

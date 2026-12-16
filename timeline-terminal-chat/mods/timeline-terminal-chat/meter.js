@@ -44,9 +44,10 @@ export function usageOf(view, now = Date.now()) {
   const screenPct = view.line?.context;
   const size = contextWindow({ saved, model: view.model, used: view.usage, screenPct });
   const pct = Number.isFinite(screenPct) ? screenPct : saved?.context_window?.used_percentage;
-  const ctx = contextInfo(view.usage, size) ?? (Number.isFinite(pct) ? { pct: Math.max(0, Math.min(100, Math.round(pct))) } : null);
+  const compact = view.compact && view.compact.key === view.sessionKey && view.compact.model === view.model ? view.compact : null;
+  const ctx = contextInfo(view.usage, size, compact?.value?.tokens, { model: view.model, version: view.tl?.version }) ?? (Number.isFinite(pct) ? { pct: Math.max(0, Math.min(100, Math.round(pct))) } : null);
   const fresh = x => x && (x.resetsAt == null || x.resetsAt > now) ? x : null;
   const five = fresh(saved?.five), seven = fresh(saved?.seven);
   const chip = five ? { label: "5h", pct: five.pct } : seven ? { label: "7d", pct: seven.pct } : null;
-  return { ctx, on, inLayout: setting != null, saved, five, seven, chip };
+  return { ctx, compact, on, inLayout: setting != null, saved, five, seven, chip };
 }

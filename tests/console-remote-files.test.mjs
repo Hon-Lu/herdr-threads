@@ -305,3 +305,16 @@ test("Background image reads share two slots and cancel the remaining chunks whe
   assert.deepEqual(await Promise.all(images), [null, null, null, null]);
   assert.equal(calls, 2);
 });
+
+test("A hidden view cancels decoding inside a large SSH image without starting another transfer", async () => {
+  let current = true, calls = 0, pauses = 0;
+  const bytes = Buffer.alloc(550000, 251);
+  const picture = load("remote-files.js", {remoteExec:async () => {
+    calls++;
+    return {code:0, stdout:bytes.length + " 1\n" + bytes.toString("base64")};
+  }}, "remotePicture");
+  assert.equal(await picture("box", "/big.png", () => current, async () => { current = false; }), null);
+  const data = await picture("box", "/big.png", () => true, async () => { pauses++; });
+  assert.ok(pauses > 1 && Buffer.from(data).equals(bytes));
+  assert.equal(calls, 2);
+});

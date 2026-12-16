@@ -77,6 +77,26 @@ function matcher(query) {
 
 export function matchRanges(source, query, mode) {
   if (!query || !source || query.length > source.length) return [];
+  // Literal tools can have hundreds of aligned lines. Decode only the
+  // escaped runs and walk the offset deltas once, without building two
+  // arrays and concatenating the entire log one character at a time.
+  if (mode === "literal") {
+    const moves = [];
+    let removed = 0;
+    const text = source.replace(/\\[\\`*_{}\[\]<>()#+.!|~$=:&^>-]|\u00a0|  \n/g, (s, i) => {
+      if (s === "\u00a0") return " ";
+      const after = i + 1 - removed;
+      removed += s.length - 1;
+      moves.push({ after, removed });
+      return s.at(-1);
+    });
+    let next = 0, delta = 0;
+    const pos = i => {
+      while (next < moves.length && moves[next].after <= i) delta = moves[next++].removed;
+      return i + delta;
+    };
+    return Array.from(text.matchAll(matcher(query)), m => ({ start: pos(m.index), end: pos(m.index + m[0].length) }));
+  }
   const { text, starts, ends } = projection(source, mode);
   const ranges = [];
   for (const m of text.matchAll(matcher(query))) {
@@ -175,6 +195,9 @@ export function revealEntry(previous, hit) {
   const open = new Set(previous.open), folded = new Set(previous.folded), fileGroups = new Map(previous.fileGroups);
   folded.delete(hit.turnKey);
   if (hit.tool != null) {
+    // Jump directly to a window around the hit, even if the live tool
+    // was fully expanded. Esc restores the exact live expansion.
+    if (hit.field === "output") open.delete("output|" + hit.tool);
     open.add(hit.tool);
     open.add(hit.key);
     fileGroups.set(hit.key, hit.start);

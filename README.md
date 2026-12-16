@@ -46,6 +46,10 @@ Made for Windows. macOS and Linux should mostly work but are untested.
 - **Timeline** groups your prompt, the work and Claude's replies into a single foldable turn.
   Click the left rail to fold, press `Ctrl+F` in the view to find text and use the gear to
   adjust reading preferences. Use it for local Claude Code and remote Herdr spaces over SSH.
+  Expand a tool to preview 80 lines. Show more reveals the retained output. Select a passage
+  to copy or quote just that part. Hover over a draft thumbnail to check it before sending.
+  In an SSH space, pasting a local picture path leaves it as text until you choose **Attach**.
+  Click the context percentage for an estimate of the tokens left before auto-compact.
 - **Agent Chat** keeps its centred layout for local Claude Code. You can expand the
   tool calls between messages. Each card shows ✓ or ✗, elapsed time, and any diffs,
   highlighted shell commands or output. Click an output to expand past 12 lines or click again to

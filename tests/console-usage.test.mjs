@@ -584,3 +584,55 @@ test("simultaneous renders from both packages converge on one reversible status 
   assert.equal(f.files.get(settings), original);
   assert.deepEqual(f.writes.filter(p => p === settings), [settings, settings]);
 });
+
+test("Local context follows the latest model, version and highest applicable scope", async () => {
+  const model = "claude-opus-5-5", cwd = "C:\\demo\\app", files = new Map();
+  const compactWindow = load("providers/claude/compact.js", { ...rules, home: () => "user",
+    readTextFile: async path => files.get(path) ?? null }, "compactWindow");
+  const get = async (used, version = "2.1.334") => contextInfo(used, contextWindow({ model }),
+    (await compactWindow(model, { cwd })).tokens, { model, version }).left;
+  assert.equal(await get(164000), 203000);
+  assert.equal(await get(197000, "2.1.333"), 770000);
+  assert.equal(await get(420000), 547000);
+  files.set("user/.claude/settings.json", '{"autoCompactWindow":1000000}');
+  assert.equal(await get(197000), 770000);
+  files.set("C:/demo/app/.claude/settings.json", '{"autoCompactWindow":267000}');
+  assert.equal(await get(164000), 70000);
+  files.set("C:/demo/app/.claude/settings.local.json", '{"modelSettings":{"us.claude-opus-5-5[1m]":{"autoCompactWindow":467000}}}');
+  assert.equal(await get(164000), 270000);
+  assert.equal(await compactWindow(model, { cwd, machine: "home" }), null);
+  assert.equal(contextWindow({ model: "claude-haiku-5-4" }), 200000);
+  assert.equal(contextWindow({ model: "claude-opus-4-7" }), 1000000);
+});
+
+test("Card refresh is independent of usage opt-in and rejects late settings across hosts", async () => {
+  const f = fixture(false), view = f.view, requests = [];
+  Object.assign(view, { model: "claude-opus-5-5", usage: 164000, usageOpen: true, sessionKey: "remote", machine: "home" });
+  view.p.usage.compactWindow = () => new Promise(done => requests.push(done));
+  view.refreshCompact(f.cx, true);
+  view.sessionKey = "local"; view.machine = null;
+  view.refreshCompact(f.cx, true);
+  requests[1]({ source: "Project", tokens: 267000 });
+  requests[0]({ source: "User", tokens: 1000000 });
+  await f.drain();
+  assert.equal(meter.usageOf(view).ctx.left, 70000);
+  view.refreshCompact(f.cx, true);
+  requests[2]({ source: "Project local", tokens: 467000 });
+  await f.drain();
+  assert.equal(meter.usageOf(view).ctx.left, 270000);
+  assert.equal(f.writes.length, 0);
+});
+
+test("An absolute macOS Node path is one executable in both the probe and the saved relay command", async () => {
+  const bin = "/Users/測試/A $B/bin/node", dir = "/Users/demo/app data", calls = [];
+  const locate = load("providers/claude/relay.js", {
+    window: () => ({ platform:"macos" }), appHome: () => dir,
+    nodeBin: async () => bin,
+    exec: async (p, args) => { calls.push([p, ...args]); return {code:0, stdout:"/Users/demo/.claude\n"}; },
+  }, "locate");
+  const helper = dir + "/mods/timeline-terminal-chat/providers/claude/usage-relay.cjs";
+  const relay = await locate();
+  assert.deepEqual(calls, [[bin, helper, "--config-dir"]]);
+  assert.equal(relay.path, "/Users/demo/.claude/settings.json");
+  assert.equal(relay.command, `"/Users/測試/A \\$B/bin/node" "${helper}" "${dir}/data/timeline-terminal-chat/usage"`);
+});

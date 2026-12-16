@@ -62,6 +62,66 @@ platform = 'windows' if os.name == 'nt' else 'macos' if sys.platform == 'darwin'
 print(json.dumps(dict(home=home, root=root, platform=platform, found=found, session=session)))
 `;
 
+// Resolve on the agent host. No configuration file, model dictionary, path,
+// credential or other project data is included in the response.
+const nodeCompact = nodeConfig + String.raw`
+const [key, cwd] = process.argv.slice(1);
+if (!path.isAbsolute(cwd)) throw Error("Invalid project");
+const files = [path.join(cwd,'.claude','settings.local.json'),path.join(cwd,'.claude','settings.json'),path.join(root,'settings.json')];
+const canonical = name => {
+  const id = name.toLowerCase().replace(/\[1m\]$/, '');
+  return /claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?\b/.exec(id)?.[0] ?? id;
+};
+function resolve() {
+  for (const [i, file] of files.entries()) {
+    let st;
+    try { st = fs.statSync(file); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    if (!st.isFile() || st.size > 1048576) return null;
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/,''));
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+    const models = doc.modelSettings ?? {};
+    const own = models[key] ?? Object.entries(models).find(([k]) => canonical(k) === key)?.[1];
+    for (const v of [own?.autoCompactWindow, doc.autoCompactWindow]) {
+      if (v === 'auto') return [i,null];
+      if (Number.isFinite(v) && v >= 100000) return [i,v];
+    }
+  }
+  return [3,null];
+}
+try { process.stdout.write(JSON.stringify(resolve())); } catch { process.stdout.write('null'); }
+`;
+
+const pythonCompact = pythonConfig + String.raw`
+import stat, math
+key, cwd = sys.argv[1:]
+if not os.path.isabs(cwd): raise ValueError('Invalid project')
+files = [os.path.join(cwd,'.claude','settings.local.json'),os.path.join(cwd,'.claude','settings.json'),os.path.join(root,'settings.json')]
+def canonical(name):
+    name = re.sub(r'\[1m\]$', '', name.lower())
+    m = re.search(r'claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?\b', name, re.ASCII)
+    return m.group(0) if m else name
+def resolve():
+    for i, file in enumerate(files):
+        try: st = os.stat(file)
+        except FileNotFoundError: continue
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576: return None
+        with open(file, encoding='utf-8-sig') as f: doc = json.load(f)
+        if not isinstance(doc,dict): return None
+        models = doc.get('modelSettings') or {}
+        own = models.get(key) or next((v for k,v in models.items() if canonical(k) == key),{}) or {}
+        for v in [own.get('autoCompactWindow'),doc.get('autoCompactWindow')]:
+            if v == 'auto': return [i,None]
+            if isinstance(v,(float,int)) and math.isfinite(v) and v >= 100000: return [i,v]
+    return [3,None]
+try: print(json.dumps(resolve()))
+except Exception: print('null')
+`;
+
+export async function remoteCompact(machine, model, cwd) {
+  const r = await remoteExec(machine, nodeCompact, pythonCompact, [model, cwd]);
+  return r.code === 0 ? JSON.parse(r.stdout) : null;
+}
+
 export async function remoteSession(machine, pid) {
   const r = await remoteExec(machine, nodeSession, pythonSession, [pid]);
   if (r.code !== 0) return null;

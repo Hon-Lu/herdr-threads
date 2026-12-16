@@ -1,5 +1,6 @@
 // Exercise the remote programs without connecting to Herdr, SSH or Claude.
 import { test } from "node:test";
+import { contextInfo, contextWindow, modelKey } from "../threads/mods/timeline-terminal-chat/providers/claude/usage.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, unlinkSync } from "node:fs";
@@ -15,14 +16,17 @@ function load(file, env, exports) {
 
 function reader(exec, machines = () => []) {
   const { remoteExec } = load("remote-exec.js", { exec, machines }, "remoteExec");
-  const remote = load("providers/claude/remote.js", { remoteExec }, "remoteSession,remoteRange");
+  const remote = load("providers/claude/remote.js", { remoteExec }, "remoteSession,remoteRange,remoteCompact");
   const local = [];
   const forbidden = () => { local.push("local"); throw Error("unexpected host file access"); };
   const api = load("providers/claude/reader.js", {
     ...remote, parseLines, projectSlug, exec: forbidden, appHome: forbidden, home: forbidden,
     readTextFile: forbidden, window: forbidden, readdir: forbidden,
   }, "findSession,Log");
-  return { ...api, remoteExec, local };
+  const compact = load("providers/claude/compact.js", {
+    ...remote, modelKey, readTextFile: forbidden, home: forbidden,
+  }, "compactWindow");
+  return { ...api, ...compact, remoteExec, local };
 }
 
 test("Explicit machine and separate arguments are required, even for a cached runtime", async () => {
@@ -145,6 +149,33 @@ function fixture(t, runtime) {
 
 for (const runtime of ["node", "python3"]) {
   const skip = runtime !== "node" && noPython;
+  test(runtime + " resolves compression on its own host and emits only a scope and a threshold", { skip }, async t => {
+    const f = fixture(t, runtime), model = "us.anthropic.claude-opus-5-5[1m]";
+    const session = { cwd: f.cwd, machine: "target" };
+    const dir = join(f.cwd, ".claude");
+    mkdirSync(dir);
+    const set = (base, setting, local = false) => writeFileSync(join(base, local ? "settings.local.json" : "settings.json"),
+      JSON.stringify({ ...setting, env: { secret: "NEVER_TRANSFER" } }));
+    const get = async (expected, source) => {
+      const setting = await f.compactWindow(model, session, "target");
+      assert.equal(setting?.source, source);
+      assert.equal(contextInfo(164000, contextWindow({ model }), setting?.tokens, { model, version: "2.1.334" }).left, expected);
+    };
+    await get(203000, "Model default");
+    set(f.root, { autoCompactWindow: 1000000 });
+    await get(803000, "User");
+    set(dir, { autoCompactWindow: 267000 });
+    await get(70000, "Project");
+    set(dir, { modelSettings: { "claude-opus-5-5": { autoCompactWindow: 467000 } } }, true);
+    await get(270000, "Project local");
+    set(dir, { modelSettings: { "claude-opus-5-5@20261216": { autoCompactWindow: "auto" } } }, true);
+    await get(203000, "Project local");
+    writeFileSync(join(dir,"settings.local.json"),'{"invalid":"NEVER_TRANSFER",');
+    assert.equal(await f.compactWindow(model, session, "target"), null);
+    assert.equal(await f.compactWindow(model, session, "other"), null);
+    assert.ok(f.transfers.every(s => /^(?:ok|null|\[[0-3],\s*(?:\d+|null)\])$/.test(s.trim())));
+  });
+
   test(runtime + " discovers only the registered session on the remote machine", { skip }, async t => {
     const f = fixture(t, runtime);
     const find = known => f.findSession(42, known, f.cwd, "target");

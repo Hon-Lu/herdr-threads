@@ -1,4 +1,5 @@
 // Never run the local collector for a remote session.
+import { nodeBin } from "../../nodebin.js";
 import { remoteExec } from "../../remote-exec.js";
 import { appHome, home, readTextFile, exec, window } from "herdr";
 import { readSaved } from "./usage.js";
@@ -65,7 +66,9 @@ export async function readUsage(session, option, machine = null) {
 async function locate() {
   const root = slash(appHome());
   if (/["$`%\r\n]/.test(root)) throw new Error("Unsupported characters in the Herdr folder path.");
-  const runners = [["node", "cjs"], ["python3", "py"], ["python", "py"]];
+  const node = window()?.platform === "macos" ? await nodeBin() : "node";
+  const runners = [["python3", "py"], ["python", "py"]];
+  if (node) runners.unshift([node, "cjs"]);
   if (window()?.platform === "windows") runners.push(["powershell", "ps1", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
   for (const [cmd, ext, ...flags] of runners) {
     const script = `${root}/mods/timeline-terminal-chat/providers/claude/usage-relay.${ext}`;
@@ -74,7 +77,8 @@ async function locate() {
     if (out?.code !== 0) continue;
     const dir = slash(out.stdout.trim() || home() + "/.claude");
     if (!/^(?:[A-Za-z]:)?\//.test(dir) || /[\r\n]/.test(dir)) throw new Error("Claude’s configuration folder must be an absolute path.");
-    const command = [cmd, ...flags, `"${script}"`, `"${folder()}/usage"`].join(" ");
+    const bin = cmd === "node" || ext !== "cjs" ? cmd : `"${cmd.replace(/["$`\\]/g, "\\$&")}"`;
+    const command = [bin, ...flags, `"${script}"`, `"${folder()}/usage"`].join(" ");
     return { path: dir + "/settings.json", command };
   }
   throw new Error("The usage relay needs Node.js, Python or PowerShell and an installed Timeline.");

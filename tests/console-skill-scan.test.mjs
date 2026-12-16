@@ -11,7 +11,7 @@ import { menuItems } from "../threads/mods/timeline-terminal-chat/menus.js";
 const app = fileURLToPath(new URL("../threads/", import.meta.url));
 const provider = join(app, "mods", "timeline-terminal-chat", "providers", "claude");
 const source = readFileSync(provider + ".js", "utf8").replace(/^import .* from .*$/gm, "").split("export const claude")[0];
-const scan = host => new Function(...Object.keys(host), source + "\nreturn scanCommands;")(...Object.values(host));
+const scan = host => new Function("nodeBin", ...Object.keys(host), source + "\nreturn scanCommands;")(async () => "node", ...Object.values(host));
 const python = ["python3", "python"].find(tool => spawnSync(tool, ["-I", "-c", "pass"]).status === 0);
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), "console-skills-"));

@@ -552,9 +552,25 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   Never mark a mention on the strength of a menu match alone.
   Consecutive identical `/model` receipts collapse into one event
   with a count. The expanded event shows every original time and result.
+- **Tool output.** Start with 80 lines and offer the rest of the retained text (up to 400 lines).
+  Show the line range, omitted lines and shortened lines separately. Expanding keeps the current
+  reading position. Search can show a window around any retained match. Esc returns to the original
+  view. Accent short commands and code in one selectable document. Keep errors red and let search
+  highlighting take priority. Copy takes the selection or the retained text. Quote takes the
+  selection or a short excerpt (up to 12 lines and 1,600 characters).
 - **Images.** Fit each thumbnail to its original aspect ratio. Group adjacent images
   in reading order with a 6 px gap. Wrap to the available width and reserve only the
   height of the tallest thumbnail on each line. Text between images starts a new line.
+- **Draft pictures.** Use a 34 px strip of numbered thumbnail buttons above the editor.
+  Hover for a larger preview and filename, click to enlarge, or remove with ×. Renumber only
+  actual attachment tokens. Paste clipboard pictures on Windows or macOS. In a local macOS
+  session, check a newly pasted image path before attaching it. In SSH spaces, leave the
+  path as text until the user chooses Attach. A file pick or drop requests an upload directly.
+  Use the local original to preview a successful upload. Restore remote drafts from the host.
+  Only delete private preview copies and temporary clipboard exports owned by the view.
+- **Questions.** Alt+1 through Alt+9 toggle or choose options. Alt+Left and Alt+Right move
+  between questions (Option on macOS). Keep picks and notes per question. Submit only once
+  and reject a blank answer. Leave the terminal available for other prompts.
 - **History.** The native scrollbar spans the entire loaded conversation, including
   in search. Render an overlapping window of interactive rows. Reserve space above
   and below it using estimated heights until measured. Count file links with their
@@ -622,7 +638,10 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   Refresh the chip and the open card together from a new status or successful command
   receipt. Ignore older screen data while the terminal catches up. A bare `/model` typed by the user still opens
   the native picker in the terminal.
-- **Context and usage.** Estimate context from the log and screen. Use the optional
+- **Context and usage.** Estimate context from the log and screen. Keep the context percentage
+  separate from the estimate until auto-compact. While the card is open, check the verified
+  session host for a project-local, project or user override, in that order. Label the source
+  or show that the estimate is unavailable. Never use local settings for SSH. Use the optional
   `timeline_usage_limits` switch in Settings > Look, or the usage card in a standalone pane.
   Timeline and Agent Chat share the local relay. Apply changes even when the terminal is
   visible. Skip writes during mod checks. A fresh install leaves collection off.
@@ -671,6 +690,9 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   Keep previous data folders in place because a transcript can name an old image
   by absolute path. Copy code from its source instead of the wrapped preview.
   Mermaid rendering uses the bundled renderer in `mermaid/` and a local cache.
+- **Local helpers.** Try Node on PATH first. On macOS a Dock launch may need to find Node
+  via a login shell. Verify the executable before caching its path. SSH helpers still resolve
+  their own runtime on the host.
 - **Usage relay.** Read the layout's switch when available. A standalone pane can
   set `data/timeline-terminal-chat/options.json` through its usage card. Resolve Claude's
   settings using `CLAUDE_CONFIG_DIR` or `~/.claude`. Start with the installed

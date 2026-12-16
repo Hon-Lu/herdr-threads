@@ -81,21 +81,22 @@ const SHOWN = 400;    // lines kept of a tool's output or a diff
 const LINE_CHARS = 4096, OUTPUT_CHARS = 80 * 1024;  // bound both a single line and an entire preview
 function shownLines(lines, most = SHOWN) {
   const out = [];
-  let left = OUTPUT_CHARS;
+  let left = OUTPUT_CHARS, shortened = 0;
   for (const line of lines) {
     if (out.length >= most || left <= 0) break;
     const cap = Math.min(left, LINE_CHARS);
     const s = line.length <= cap ? line : line.slice(0, cap).replace(/[\uD800-\uDBFF]$/, "") + "… [truncated]";
+    if (line.length > cap) shortened++;
     out.push(s);
     left -= s.length;
   }
-  return out;
+  return shortened ? { lines: out, shortened } : { lines: out };
 }
 /** Text as lines to show, at most SHOWN, and how many there were. */
 export function textLines(s, most = SHOWN) {
   const t = stripAnsi(String(s ?? "")).replace(/\r\n?/g, "\n").replace(/^(\s*\n)+/, "").replace(/\s+$/, "");
   const all = t ? t.split("\n") : [];
-  return { lines: shownLines(all, most), total: all.length };
+  return { ...shownLines(all, most), total: all.length };
 }
 
 /** A tool result's text (its blocks joined; an image is "[image]"). */
@@ -150,7 +151,7 @@ export function editDiff(name, input = {}, result = null) {
     });
   }
   const add = lines.filter((l) => l[0] === "+").length, del = lines.filter((l) => l[0] === "-").length;
-  return { lines: shownLines(lines), total: lines.length, add, del };
+  return { ...shownLines(lines), total: lines.length, add, del };
 }
 
 /**
@@ -424,7 +425,7 @@ export function withdrawn(records) {
 export function buildTimeline(records, { live = false, cwd = null } = {}) {
   const rows = [];
   const tools = new Map();
-  let turn = null, model = null, title = null, mode = null, usage = null, todos = null, n = 0;
+  let turn = null, model = null, version = null, title = null, mode = null, usage = null, todos = null, n = 0;
   let lastCommand = null, lastUser = null;
   // Positions in the current record buffer let sends match replies without wall clocks.
   let lastResponse = -1, interruptedPrompt = null;
@@ -567,6 +568,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
     const msg = rec.message ?? {};
     if (msg.model && msg.model !== "<synthetic>") {
       model = msg.model;
+      version = rec.version ?? null;
       const u = msg.usage;
       if (u) usage = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
     }
@@ -596,7 +598,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
   let pending = null;
   if (running) for (let i = turn.steps.length - 1; i >= 0; i--) { const s = turn.steps[i]; if (s.kind === "tool") { if (s.tool.status === "running") pending = s.tool; break; } }
   close(running);
-  return { rows, model, title, mode, usage, todos, history, historyPositions, pending, lastResponse, interruptedPrompt };
+  return { rows, model, version, title, mode, usage, todos, history, historyPositions, pending, lastResponse, interruptedPrompt };
 }
 
 /** A turn's steps as fold items: runs of reading, searching and commands become one group

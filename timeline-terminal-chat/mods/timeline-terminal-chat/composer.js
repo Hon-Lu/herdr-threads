@@ -2,8 +2,8 @@
 // drawers that grow from its top edge (the / and @ menus, Claude's question), the cards that pop
 // up over a chip, plus permissions, plans and queued messages above the editor.
 // Drawing only: every handler calls back into the view (main.js).
-import { div, svg } from "gpui-kit";
-import { settings } from "herdr";
+import { div, svg, image } from "gpui-kit";
+import { settings, window } from "herdr";
 import { v_flex, h_flex, Textarea, Input, Popup } from "gpui-base";
 import { icon, ICON } from "./ui.js";
 import { duration, shortPath } from "./text.js";
@@ -257,23 +257,66 @@ export function askDrawer(view, t) {
       .child(mark)
       .child(v_flex().flex_1().min_w(0).child(div().text_size(TS.body()).font_weight(500).child(o.label))
         .when(Boolean(o.description) && o.description !== o.label, (v) => v.child(div().text_size(TS.tiny()).text_color(t.dim).child(o.description))))
-      .child(kbd(t, `Alt+${i + 1}`));
+      .when(i < 9, row => row.child(kbd(t, (window()?.platform === "macos" ? "⌥" : "Alt+") + (i + 1))));
   });
   const body = v_flex().px(14).pb(2)
     .child(div().pt(2).pb(6).child(markdown(`askq-${tool.id}-${st.q}`, q.question, t.popover).w_full().text_size(TS.body()).line_height(lh(22.4)).text_color("#ececefd9")))
     .children(opts)
-    .when(q.multiSelect, (v) => v.child(div().pt(4).text_size(TS.tiny()).text_color(t.dim).child("Choose any; type below to add your own.")));
+    .child(div().pt(4).text_size(TS.tiny()).text_color(t.dim).child(
+      (q.multiSelect ? "Choose any" : "Pick one") + " or type below. Enter to submit" +
+      (qs.length > 1 ? (window()?.platform === "macos" ? " · ⌥← / ⌥→" : " · Alt+← / Alt+→") : "")));
   return drawerFrame(view, t, "ask", st.closed ? [head] : [head, body]);
 }
 
-/** The pictures waiting to go, as chips over the text (each also a token where it was pasted):
- *  a click shows it large, ✕ takes it out of the text too. */
-const attachRow = (view, t) => h_flex().px(14).pt(10).gap(6).flex_wrap().children(view.images.map((p, i) => h_flex().id(`img-${i}`).gap(4).h(24).px(8).rounded(R.sm)
-  .border_1().border_color(t.input).text_size(TS.meta()).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.raised))
-  .on_click((_e, cx) => view.openPreview(view.images, i, cx)).child(icon("image", 12))
-  .child(div().flex_none().text_color(t.foreground).child(`Image ${i + 1}`))
-  .child(div().max_w(160).truncate().child(String(p).split(/[\\/]/).pop()))
-  .child(div().id(`img-x-${i}`).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { cx.stop_propagation(); view.removeImage(i, cx); }).child(icon("x", 12)))));
+// Compact numbered attachments. Hover is a preview, not a second hit
+// target. The separate remove button never opens the full picture.
+function attachRow(view, t, w) {
+  const narrow = w < 400, images = view.images;
+  const chip = (path, i) => {
+    const { rel, size, failed } = view.draftPicture(path);
+    const label = String(path).split(/[\\/]/).pop();
+    const short = narrow ? String(i + 1) : "Image " + (i + 1);
+    const over = view.draftHover?.path === path && view.draftHover.i === i;
+    const preview = over && rel && size && view.H > 260 && !view.preview;
+    const width = Math.min(214, w - 12), scale = preview ? Math.min((width - 14) / size.w, Math.min(170, view.H * .32) / size.h, 1) : 0;
+    const ratio = size ? Math.max(36 / size.w, 26 / size.h) : 0;
+    const thumb = div().w(36).h(26).flex_none().rounded(5).bg("#101012").overflow_hidden().flex().items_center().justify_center()
+      .child(rel && size ? image(rel).flex_none().w(Math.min(2048, Math.ceil(size.w * ratio))).h(Math.min(2048, Math.ceil(size.h * ratio)))
+        : icon("image", 14, failed ? t.blocked : t.dim));
+    return h_flex().id("draft-" + i).flex_none().relative().h(34).rounded(8).border_1()
+      .border_color(over ? "#7197cd" : t.input).bg(over ? "#242830" : t.canvas)
+      .child(h_flex().id("img-" + i).h(32).pl(3).gap(narrow ? 5 : 8).text_color(t.foreground).text_size(13).cursor_pointer()
+        .on_hover((on, cx) => {
+          if (on && view.images[i] === path) view.draftHover = { i, path };
+          else if (view.draftHover?.i === i) view.draftHover = null;
+          cx.notify();
+        })
+        .when(!rel || view.H <= 260, d => d.tooltip(label + (failed ? " · Preview unavailable" : "")))
+        .on_click((_e, cx) => { cx.stop_propagation(); if (view.images[i] === path) view.previewDraft(i, cx); })
+        .child(thumb).child(short))
+      .child(div().id("img-x-" + i).w(25).h(32).flex().items_center().justify_center().cursor_pointer()
+        .text_color(t.muted).tooltip("Remove Image " + (i + 1)).hover(s => s.text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); if (view.images[i] === path) view.removeImage(i, cx); }).child(icon("x", 12)))
+      .when(!!preview, d => d.child(v_flex().absolute().bottom(39).w(width).p(6).gap(5).rounded(10).border_1().border_color(t.input)
+        .when((i % Math.max(1, Math.floor((w - 22) / (narrow ? 83 : 131)))) > 0, p => p.right(0))
+        .bg(t.popover).shadow_lg().items_center()
+        .child(image(rel).w(Math.max(1, Math.floor(size.w * scale))).h(Math.max(1, Math.floor(size.h * scale))).rounded(5))
+        .child(h_flex().w_full().gap(5).px(3).text_size(12).text_color(t.foreground)
+          .child(div().flex_1().min_w(0).truncate().child(label))
+          .child(div().flex_none().text_color(t.dim).child(`${size.w}×${size.h}`)))));
+  };
+  return h_flex().w_full().px(14).pt(10).gap(6).flex_wrap().children(images.map(chip));
+}
+
+function offerRow(view, t, offer) {
+  return h_flex().px(12).py(6).gap(8).text_size(TS.meta()).text_color(t.muted)
+    .child(icon("image", 14)).child(div().flex_1().min_w(0).truncate().child(offer.path.split(/[\\/]/).pop()))
+    .child(div().id("picture-upload").text_color(t.accent).cursor_pointer().hover(s => s.underline())
+      .on_click((_e, cx) => view.acceptPicture(offer, cx)).child("Attach to " + view.machine))
+    .child(div().id("picture-text").cursor_pointer().tooltip("Keep as text (Esc)").on_click((_e, cx) => {
+      view.pictureOffer = null; view.focusInput(); cx.notify();
+    }).child(icon("x", 13)));
+}
 
 /** A picture's token in the text: a small chip, "Image k". A file's: its icon, its name and ✕
  *  (a click takes it out). */
@@ -297,9 +340,14 @@ function usageCard(view, t, w, u) {
         .child(div().h_full().bg(color).w(`${pct}%`))));
   };
   const c = u.ctx;
+  const estimate = u.compact?.pending ? "Checking auto-compact settings…"
+    : u.compact && !u.compact.value ? "Auto-compact settings unavailable"
+    : c?.left > 0 ? `About ${tokens(c.left)} until auto-compact` : "Auto-compact expected soon";
   if (c) body.child(section("Context used", c.pct)
     .when(Number.isFinite(c.window), v => v.child(div().child(`${tokens(c.used)} of ${tokens(c.window)} tokens`))
-      .child(div().child(c.left > 0 ? `About ${tokens(c.left)} until auto-compact` : "Auto-compact expected soon"))));
+      .child(div().child(estimate))
+      .when(!!u.compact?.value?.source, col => col.child(div().text_size(TS.meta()).child(
+        `${view.machine ? "Remote · " : ""}${u.compact.value.source} · estimate`)))));
   const heading = "5-hour and 7-day limits";
   const action = (id, label, onClick, settings = false) => h_flex().id(id).flex_none().gap(5)
     .text_color(t.accent).cursor_pointer().hover(s => s.underline()).on_click((_e, cx) => onClick(cx))
@@ -521,7 +569,8 @@ export function endButton(view, t, w) {
   const button = h_flex().h(28).px(compact ? 8 : 12).gap(6).items_center().rounded(R.full)
     .bg(t.raised).border_1().border_color(t.input).shadow_lg().text_size(TS.meta()).text_color(t.foreground)
     .cursor_pointer().tooltip("Scroll to end").hover(s => s.bg(t.popover)).active(s => s.bg(t.selected))
-    .on_click((_e, cx) => view.goLatest(cx))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => { cx.stop_propagation(); view.goLatest(cx); })
     .child(icon("chevron-down", 14))
     .when(!compact, h => h.child("Scroll to end"))
     .when(view.fresh > 0, h => h.child(div().text_color(t.muted).child(`${compact ? "" : "· "}${view.fresh} new`)));
@@ -585,7 +634,7 @@ export function composer(view, t, w) {
   const editing = view.editing != null;
   const answering = !editing && view.status === "blocked" && view.askPending;
   const draft = view.text();
-  const enabled = ready && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
+  const enabled = ready && !view.askSubmitting && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
   const choices = working && !editing && ready && !view.held();
   const inline = w >= fs(680);
   const sendIcon = editing ? "check" : "arrow-up";
@@ -604,7 +653,7 @@ export function composer(view, t, w) {
     ? Input.new(view.single)
     : Textarea.new(view.input).token(imageToken(view, t)).on_token_click((e, cx) => {
         if (isFileToken(e.token)) { view.removeFile(e.token.id, cx); return; }
-        const i = view.images.indexOf(e.token.text); if (i >= 0) view.openPreview(view.images, i, cx);
+        const i = view.images.indexOf(e.token.text); if (i >= 0) view.previewDraft(i, cx);
       });
   const focused = view.inputFocused || view.slash;
   // Programmatic edits (quote, recall, queue edit) can leave native auto-grow
@@ -618,7 +667,8 @@ export function composer(view, t, w) {
   const editorMin = Math.min(line * rows, Math.max(firstLine, view.H * 0.36));
   return v_flex().w_full().flex_none().relative()
     .when(!!view.excerpt, v => v.child(panel(view, "quote", quoteBar(view, t))))
-    .when(view.images.length > 0, (v) => v.child(attachRow(view, t).pb(6)))
+    .when(!!view.pictureOffer, v => v.child(offerRow(view, t, view.pictureOffer)))
+    .when(view.images.length > 0, (v) => v.child(attachRow(view, t, w).pb(6)))
     .when(view.editing != null, (v) => v.child(h_flex().px(11).py(6).gap(6).text_size(TS.meta()).text_color(t.muted)
       .child(icon("pencil", 12)).child("Enter to save ·")
       .child(div().id("edit-cancel").text_color(t.foreground).underline().cursor_pointer().on_click((_e, cx) => view.cancelEdit(cx)).child("Cancel"))))

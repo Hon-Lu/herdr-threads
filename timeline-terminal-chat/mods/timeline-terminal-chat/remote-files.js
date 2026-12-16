@@ -73,17 +73,17 @@ const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 // Limit background downloads so a page full of screenshots does not flood
 // the same SSH connection used for messages and approvals.
 const downloads = new Set();
-export async function remotePicture(machine, path, current = () => true) {
+export async function remotePicture(machine, path, current = () => true, pause) {
   while (downloads.size >= 2) await Promise.race(downloads);
   if (!current()) return null;
-  const pending = readPicture(machine, path, current);
+  const pending = readPicture(machine, path, current, pause);
   const slot = pending.catch(() => null);
   downloads.add(slot);
   try { return await pending; }
   finally { downloads.delete(slot); }
 }
 
-async function readPicture(machine, path, current) {
+async function readPicture(machine, path, current, pause) {
   const chunk = 3 * 1024 * 1024;
   let dest, snapshot, at = 0;
   do {
@@ -102,6 +102,12 @@ async function readPicture(machine, path, current) {
     dest ??= new Uint8Array(size);
     let buf = 0, bits = 0;
     for (let i = 0; i < data.length && at < end; i++) {
+      // A full SSH chunk is 4 MiB of base64. Yield within the chunk too:
+      // long synchronous loops can exhaust the view's render time budget.
+      if (pause && i && i % 65536 === 0) {
+        await pause();
+        if (!current()) return null;
+      }
       const digit = alphabet.indexOf(data[i]);
       if (digit < 0) return null;
       buf = (buf << 6) | digit;

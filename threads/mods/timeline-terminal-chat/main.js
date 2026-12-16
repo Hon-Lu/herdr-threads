@@ -15,6 +15,7 @@ import { draw, idOf, prepareMotion, setFont, font, fs, TS, historySkeleton, file
 import { ledger, pageOf, quoted } from "./ledger.js";
 import { ScrollRange } from "./scroll.js";
 import { findEntries, revealEntry } from "./search.js";
+import { nodeBin } from "./nodebin.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
 import { LOOK } from "./look.js";
@@ -22,6 +23,7 @@ import { Activity } from "./activity.js";
 import { remoteFiles, remotePicture } from "./remote-files.js";
 import { fileProbe } from "./open-link.js";
 import { checkFileBatch, withFileRows } from "./file-links.js";
+import { DraftPictures, clipboardCommand, pastedPath } from "./draft-pictures.js";
 import { localImage, imageSize, fitScale, stepFrom, clampPan, zoomAt, frameBox, pageTo } from "./pics.js";
 import { initReading, preferences, readingKey } from "./reading.js";
 import { composer, preparePanels, endButton, slashMenu, atMenu, askDrawer, approval, planCard, queued, otherDialog } from "./composer.js";
@@ -45,7 +47,8 @@ const modDir = () => `${appHome().replace(/\\/g, "/")}/mods/timeline-terminal-ch
 // Mermaid diagrams, made once each for every chat (mermaid.js).
 let diagrams = null;
 const diagramsOf = () => diagrams ??= new Diagrams({
-  dir: `${dataDir()}/mermaid`, script: `${modDir()}/mermaid/render.cjs`, exec,
+  dir: `${dataDir()}/mermaid`, script: `${modDir()}/mermaid/render.cjs`,
+  exec: async (cmd, args, opts) => exec(cmd === "node" ? await nodeBin() ?? cmd : cmd, args, opts),
   readText: (p) => readFile(p, "utf8"), writeText: (p, s) => writeFile(p, s),
   mkdir: (p) => mkdir(p, { recursive: true }), unlink: (p) => unlink(p),
 });
@@ -153,7 +156,6 @@ export default class TimelineTerminalChat extends View {
     this.addr = addr;
     this.machine = machineOf(addr);
     this.remoteVerifiedAt = 0;
-    this.uploading = false;
     this.releasePictures();
     this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the Claude Code session…";
     this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
@@ -181,6 +183,7 @@ export default class TimelineTerminalChat extends View {
     this.localFiles = addr && !addr.includes("/") ? { home: home(), platform: window()?.platform } : null;
     this.checkingLinks = false;
     this.watching = null;
+    this.compact = null;
     this.usageOpen = false; this.usageOn = false; this.usageClosedAt = 0;
     this.limits = null; this.limitsRequest = null; this.limitsAt = 0;
     this.menu = null; this.drawerOn = null; this.drawerWant = null; this.asks = new Map(); this.histAt = -1; this.editing = null; this.fresh = 0;
@@ -192,6 +195,9 @@ export default class TimelineTerminalChat extends View {
   start(cx) {
     if (this.loop) return;
     this.paused = false;
+    // Only the async context can yield between image chunks after the
+    // render that requested them has returned.
+    cx.spawn(async task => { this.yieldPicture = () => task.sleep(1); });
     this.loop = cx.timer.every(500, (cx) => { this.tick(cx); });
     const loop = this.loop;
     cx.timer.after(0, (cx) => {
@@ -444,6 +450,7 @@ export default class TimelineTerminalChat extends View {
       if (p.state === "unconfirmed" && p.sawWork && p.stopRequested) this.releaseHold(p);
     }
     this.refreshUsage(cx, moved);
+    if (this.usageOpen) this.refreshCompact(cx);
     // The queue: the next message once Claude is free.
     const q = this.queue();
     if (q.length && !this.queueFailed(q[0]) && this.queueIdle()) {
@@ -870,10 +877,11 @@ export default class TimelineTerminalChat extends View {
   /** Puts a message in the composer; `images` are the pictures its marks point at. */
   setText(v, cx, images = this.images) {
     this.endHistory();
-    const slash = !this.excerpt && !images.length && (Boolean(menuOf(v)?.kind === "slash") || (/^\/\S*( [^\n]*)?$/.test(v) && this.slash));
+    const slash = !this.answering() && !this.excerpt && !images.length && (Boolean(menuOf(v)?.kind === "slash") || (/^\/\S*( [^\n]*)?$/.test(v) && this.slash));
     const content = messageToContent(slash ? "" : v, slash ? [] : images, () => `img-${++this.tokenN}`);
     this.input.set_value(content);
     this.images = contentToMessage(content).images;
+    this.draftPics?.keep(this.images);
     this.single.set_value(slash ? v : "");
     this.slash = slash;
     const end = slash ? v.length : content.text.length;
@@ -905,7 +913,11 @@ export default class TimelineTerminalChat extends View {
     s.on("submit", (e, cx) => this.nativeSubmit(s, e, cx));
     s.on("change", (_e, cx) => {
       const before = this.promptCaret;
-      this.typed(cx);
+      const platform = window()?.platform;
+      const candidate = before?.input === s && this.histAt < 0 && !this.slash && !this.uploading &&
+        (platform === "macos" || this.machine) && pastedPath(before.text, s.content(), s.selected_range(), platform);
+      this.typed(cx, candidate);
+      if (candidate) this.offerPicture(candidate, cx);
       this.nativeEdit = before;
     });
     s.on("paste_other", (_e, cx) => this.pasteImage(cx));
@@ -947,6 +959,7 @@ export default class TimelineTerminalChat extends View {
     this.input.set_value(d.slash ? "" : d.content);
     this.single.set_value(d.slash ? d.content : "");
     this.images = contentToMessage(this.input.content()).images;
+    this.draftPics?.keep(this.images);
     (d.slash ? this.single : this.input).set_selected_range(d.range);
     this.updateMenu();
     cx.notify();
@@ -973,6 +986,9 @@ export default class TimelineTerminalChat extends View {
   }
 
   endHistory() {
+    this.pictureOffer = null;
+    if (this.attachment?.replace) this.cancelAttachment();
+    if (this.attachment) this.attachment.submit = null;
     this.histAt = -1; this.histRows = null; this.histDraft = null; this.histText = null;
     this.promptCaret = null; this.pendingRecall = null; this.nativeEdit = null;
   }
@@ -996,7 +1012,7 @@ export default class TimelineTerminalChat extends View {
     if (this.histAt < 0) { this.restoreSnapshot(this.histDraft, cx); return; }
     const text = this.histRows[this.histRows.length - 1 - this.histAt];
     this.histText = text; this.excerpt = null;
-    this.images = []; this.input.set_value(text);
+    this.images = []; this.draftPics?.keep([]); this.pictureOffer = null; this.cancelAttachment(); this.input.set_value(text);
     const end = key === "up" && text.includes("\n") ? text.indexOf("\n") : text.length;
     this.input.set_selected_range({ start: end, end });
     this.rememberCaret(true);
@@ -1007,6 +1023,7 @@ export default class TimelineTerminalChat extends View {
   syncImages() {
     const content = this.input.content();
     this.images = contentToMessage(content).images;
+    this.draftPics?.keep(this.images);
     const spans = [...(content.tokens ?? [])].sort((a, b) => a.range.start - b.range.start);
     let k = 0;
     const labels = spans.map((s) => (isFileToken(s.token) ? s.token.label : `Image ${++k}`));
@@ -1047,26 +1064,35 @@ export default class TimelineTerminalChat extends View {
 
   /** A picture's ✕ in the composer: its token goes, and the marks after it count down. */
   removeImage(i, cx) {
-    const m = contentToMessage(this.input.content());
-    const text = m.text.replace(`[Image ${i + 1}]`, "").replace(/\[Image (\d+)\]/g, (s, k) => (Number(k) > i + 1 ? `[Image ${Number(k) - 1}]` : s));
-    this.setText(text, cx, m.images.filter((_, j) => j !== i));
+    const { text, tokens = [] } = this.input.content();
+    const image = tokens.filter(s => !isFileToken(s.token)).sort((a,b) => a.range.start - b.range.start)[i];
+    if (!image) return;
+    const { start, end } = image.range;
+    const shift = n => n <= start ? n : n < end ? start : n - (end - start);
+    const caret = this.input.selected_range();
+    this.input.set_value({ text: text.slice(0, start) + text.slice(end),
+      tokens: tokens.filter(s => s !== image).map(s => ({ token: s.token,
+        range: { start: shift(s.range.start), end: shift(s.range.end) } })) });
+    this.input.set_selected_range({ start: shift(caret.start), end: shift(caret.end) });
+    this.draftHover = null;
+    this.typed(cx);
     this.focusInput();
   }
 
   /** Each change: the menus follow the text; a / at the start moves to the one-row line. */
-  typed(cx) {
+  typed(cx, path = null) {
     if (["model", "reading", "activity"].includes(this.menu?.kind)) this.closeMenu(cx);
     const v = this.slash ? this.single.value() : this.input.value();
     if (this.histAt >= 0 && !this.slash && v === this.histText) return;
     this.endHistory();
-    if (!this.excerpt && !this.slash && /^\/[^\s\n]*$/.test(v)) {
+    if (!path && !this.answering() && !this.excerpt && !this.slash && !this.input.content().tokens?.length && /^\/[^\s\n]*$/.test(v)) {
       this.slash = true; this.single.set_value(v); this.single.set_selected_range({ start: v.length, end: v.length }); this.input.set_value("");
       const current = this.currentTarget();
       cx.timer.after(0, () => { if (current() && this.slash) this.single.focus(); });
     } else if (this.slash && !v.startsWith("/")) this.leaveSlash(cx, "");
     if (!this.slash) this.syncImages();
     if (this.slash || menuOf(v)?.kind === "slash") this.scanDisk(cx);
-    this.updateMenu();
+    if (path) this.closeMenu(cx); else this.updateMenu();
     if (this.menu?.kind === "at") this.loadFiles(cx);
     cx.notify();
   }
@@ -1082,7 +1108,7 @@ export default class TimelineTerminalChat extends View {
   }
 
   updateMenu() {
-    const next = menuOf(this.text());
+    const next = this.answering() ? null : menuOf(this.text());
     const m = this.excerpt && next?.kind === "slash" ? null : next;
     if (this.menu && !["slash", "at"].includes(this.menu.kind) && !m) return;   // a chip's pick stays
     if (!m) { this.menu = null; this.drawerOn = null; this.drawerWant = null; return; }
@@ -1243,7 +1269,13 @@ export default class TimelineTerminalChat extends View {
       history: this.histRows?.length || this.tl?.history?.length || (this.log?.start ? 1 : 0), preview: this.preview,
       usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing), working: this.status === "working", asking: this.dialogKind === "other",
       pending: Boolean(this.stopCandidate()) });
-    if (this.filePicker || this.selectingCode.size) keys.add("escape");
+    if (this.filePicker || this.selectingCode.size || this.pictureOffer || this.attachment) keys.add("escape");
+    if (this.answering() && !this.menu && !this.preview && !this.usageOpen) {
+      const qs = this.p.askQuestions(this.pendingTool);
+      if (qs.length > 1) { keys.add("alt-left"); keys.add("alt-right"); }
+      const options = qs[this.askState().q]?.options ?? [];
+      for (let i = 0; i < Math.min(options.length, 9); i++) keys.add("alt-" + (i + 1));
+    }
     if (!this.preview) keys.add("ctrl-f");
     return keys;
   }
@@ -1277,16 +1309,23 @@ export default class TimelineTerminalChat extends View {
     if (k === "shift-tab" && !this.slash) { this.cycleMode(cx); cx.stop_propagation(); return true; }
     if (m && k === "tab") { this.pickMenu(m.at, cx, false); cx.stop_propagation(); return true; }
     if (m && k === "escape") { this.closeMenu(cx); cx.stop_propagation(); return true; }
+    if (k === "escape" && (this.pictureOffer || this.attachment)) {
+      this.pictureOffer = null; this.cancelAttachment();
+      cx.notify(); cx.stop_propagation(); return true;
+    }
     if (k === "escape" && this.selectingCode.size) {
       this.toggleCode([...this.selectingCode].at(-1), cx);
       cx.stop_propagation(); return true;
     }
     if (!m && k === "escape" && this.editing) { this.cancelEdit(cx); cx.stop_propagation(); return true; }
     if (!m && k === "escape" && this.dialog && this.dialogKind === "other") { this.cancelDialog(cx); cx.stop_propagation(); return true; }
+    if (!m && this.answering() && (k === "alt-left" || k === "alt-right")) {
+      this.askGo(k === "alt-left" ? -1 : 1, cx); cx.stop_propagation(); return true;
+    }
     const digit = /^alt-([1-9])$/.exec(k);
     if (digit) {
       const n = Number(digit[1]);
-      if (this.askPending && this.status === "blocked") this.askPick(n - 1, cx);
+      if (this.answering()) this.askPick(n - 1, cx);
       else if (this.dialog && this.dialog.options.some((o) => o.n === n)) this.answerOption(n, cx);
       cx.stop_propagation();
       return true;
@@ -1308,8 +1347,12 @@ export default class TimelineTerminalChat extends View {
    *  in now, read at Claude's next step). A question: the answer, or for a permission, "no, do
    *  this instead". A command that draws in the terminal switches there. */
   submit(cx, { steer = false } = {}) {
-    if (this.uploading) return;
     if (this.search) return;
+    if (this.uploading) {
+      if (this.attachment) this.attachment.submit ??= { steer };
+      return;
+    }
+    this.pictureOffer = null;
     if (this.menu?.kind === "activity") this.closeMenu(cx);
     if (this.menu?.kind === "reading") { this.closeMenu(cx); return; }
     if (!this.sourceReady() || (steer && this.held() && !this.editing)) return;
@@ -1675,6 +1718,26 @@ export default class TimelineTerminalChat extends View {
     });
   }
 
+  // The session object is refreshed on every poll. The verified scope stays
+  // stable until the host, PID, session or working directory actually changes.
+  refreshCompact(cx, force = false) {
+    const { sess, machine, model, compact, sessionKey, p } = this;
+    if (!sess?.id || !model || !Number.isFinite(this.usage) || !p.usage?.compactWindow) return;
+    if (!force && compact?.key === sessionKey && compact.model === model && Date.now() - compact.at < 30000) return;
+    const current = this.currentTarget();
+    const request = this.compact = { key: sessionKey, model, at: Date.now(), pending: true };
+    cx.spawn(async task => {
+      const value = await p.usage.compactWindow(model, sess, machine).catch(() => null);
+      if (this.compact !== request) return;
+      if (!current() || !this.usageOpen || this.model !== model || this.sessionKey !== sessionKey) {
+        this.compact = null;
+        return;
+      }
+      this.compact = { ...request, pending: false, value };
+      task.notify();
+    });
+  }
+
   openUsageSettings(cx) {
     this.closeUsage(cx);
     run("app.settings", { section: "look" });
@@ -1700,12 +1763,13 @@ export default class TimelineTerminalChat extends View {
     this.usageFrom = from;
     this.usageOpen = true; this.usageOn = false; cx.notify();
     this.refreshUsage(cx, true);
+    this.refreshCompact(cx, true);
     cx.timer.after(16, (cx) => { if (this.usageOpen) { this.usageOn = true; cx.notify(); } });
   }
 
   closeUsage(cx, outside = false) {
     if (!this.usageOpen) return;
-    this.usageOpen = false; this.usageOn = false;
+    this.usageOpen = false; this.usageOn = false; this.compact = null;
     if (outside) this.usageClosedAt = Date.now();
     cx.notify();
   }
@@ -2005,6 +2069,10 @@ export default class TimelineTerminalChat extends View {
 
   // ------------------------------------------------------------------ Claude's question
 
+  answering() {
+    return !this.editing && this.status === "blocked" && this.askPending && this.dialog && this.pendingTool?.name === "AskUserQuestion";
+  }
+
   askState() {
     const id = this.pendingTool?.id ?? "-";
     if (!this.asks.has(id)) this.asks.set(id, { q: 0, answers: this.p.askQuestions(this.pendingTool).map(() => ({ picks: [] })), closed: false });
@@ -2012,30 +2080,46 @@ export default class TimelineTerminalChat extends View {
   }
 
   askPick(i, cx) {
-    if (this.settling()) return;
+    if (!this.answering() || this.settling() || this.askSubmitting || this.askState().sent) return;
     const qs = this.p.askQuestions(this.pendingTool), st = this.askState(), q = qs[st.q];
     if (!q || i < 0 || i >= q.options.length) return;
     const a = st.answers[st.q];
     if (q.multiSelect) a.picks = a.picks.includes(i) ? a.picks.filter((x) => x !== i) : [...a.picks, i].sort((x, y) => x - y);
-    else { a.picks = [i]; if (st.q < qs.length - 1) st.q++; }
-    cx.notify();
+    else { a.picks = [i]; if (st.q < qs.length - 1) return this.askGo(1, cx); }
+    this.focusInput(); cx.notify();
   }
 
-  askGo(d, cx) { const st = this.askState(), n = this.p.askQuestions(this.pendingTool).length; st.q = Math.max(0, Math.min(n - 1, st.q + d)); cx.notify(); }
+  askGo(d, cx) {
+    if (!this.answering() || this.settling() || this.askSubmitting || this.attachment) return;
+    const st = this.askState(), next = st.q + d;
+    if (!st.answers[next] || st.sent) return;
+    if (this.images.length || this.excerpt) {
+      this.note = "Remove the attachment or quote before switching questions.";
+      cx.notify(); return;
+    }
+    st.answers[st.q].other = this.text();
+    st.q = next;
+    st.closed = false;
+    this.setText(st.answers[next].other ?? "", cx);
+    this.focusInput();
+  }
 
   /** Sends the answers: the picks, and what is typed as the shown question's own words. */
   askSubmit(text, cx) {
     if (this.editing || !this.sourceReady()) return;
     const qs = this.p.askQuestions(this.pendingTool), st = this.askState(), d = this.dialog;
-    if (!qs.length || !d || this.settling() || this.askSubmitting) return;
-    const answers = st.answers.map((a, i) => ({ picks: a.picks, other: i === st.q ? text : "" }));
+    if (!qs.length || !d || this.settling() || this.askSubmitting || st.sent) return;
+    const answers = st.answers.map((a, i) => ({ picks: [...a.picks], other: (i === st.q ? text : a.other ?? "").trim() }));
     if (!answers.some((a) => a.picks.length || a.other)) { this.note = "Pick an option or type an answer"; cx.notify(); return; }
     const scope = this.scope, draft = this.text();
     this.askSubmitting = true;
     this.busy(cx, async (io, task) => {
       try {
         const r = await this.p.send.answerAsk(io, this.addr, d.sig, qs, answers);
-        if (r.ok && scope === this.scope && this.text() === draft) this.setText("", task);
+        if (r.ok && scope === this.scope) {
+          st.sent = true;
+          if (this.text() === draft && !this.editing && !this.images.length) this.setText("", task);
+        }
         return r;
       } finally { if (scope === this.scope) this.askSubmitting = false; }
     });
@@ -2212,49 +2296,111 @@ export default class TimelineTerminalChat extends View {
 
   // ------------------------------------------------------------------ pictures and files
 
-  /** A picture on the clipboard (a paste with no text): saved beside Herdr, sent as its path. */
-  pasteImage(cx) {
-    const current = this.currentTarget(), editing = this.editing;
-    if (!current()) return;
-    if (window()?.platform !== "windows") { this.note = "Pasting a picture doesn't work on this computer yet: drop the file in"; cx.notify(); return; }
-    const file = `${dataDir()}/paste-${Date.now()}.png`.replace(/\//g, "\\");
-    cx.spawn(async (cx) => {
-      const r = await exec("powershell", ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", `${modDir()}/paste-image.ps1`, file]).catch(() => null);
-      if (!current() || editing !== this.editing) return;
-      if (r?.stdout.trim() === "ok") this.dropped([file], cx); else this.note = "No picture on the clipboard";
+  // Only a native edit proposes a path. A restored message and slash command
+  // remain literal. A remote path never causes a client file read by itself.
+  offerPicture(candidate, cx) {
+    if (!this.sourceReady() || this.uploading) return;
+    if (this.machine) {
+      this.pictureOffer = candidate;
       cx.notify();
-    });
+    } else this.startAttachment([candidate.path], cx, { replace: candidate });
+  }
+
+  acceptPicture(offer, cx) {
+    if (!this.machine || this.pictureOffer !== offer || this.input.value() !== offer.text) return;
+    this.pictureOffer = null;
+    this.startAttachment([offer.path], cx, { replace: offer });
+  }
+
+  cancelAttachment() {
+    if (!this.attachment) return;
+    this.attachment = null;
+    this.uploading = false;
+    this.note = null;
+  }
+
+  pasteImage(cx) {
+    const platform = window()?.platform;
+    if (platform !== "windows" && platform !== "macos") {
+      this.note = "Drop or attach the image file on this computer."; cx.notify(); return;
+    }
+    const path = `${dataDir()}/paste-${Date.now()}-${Math.random().toString(36).slice(2)}.png`;
+    this.startAttachment([platform === "windows" ? path.replace(/\//g, "\\") : path], cx, { clipboard: platform });
   }
 
   dropped(paths, cx) {
-    if (this.uploading || !this.sourceReady()) return;
-    const add = (p, task) => IMAGE_EXT.test(p) ? this.addImage(p, task) : this.addFile(p, task);
-    if (this.machine) {
-      // Transfer only explicit selections. History and drafts already carry host
-      // paths and must never trigger an upload of a same-named client file.
-      const current = this.currentTarget(), editing = this.editing, addr = this.addr;
-      const scope = this.scope, io = this.sourceIO(cx, current);
-      this.uploading = true;
-      this.note = "Attaching to " + this.machine + "…";
-      cx.spawn(async task => {
-        let error = null;
-        try {
-          for (const path of paths ?? []) {
-            if (!current() || editing !== this.editing) return;
-            const r = await io.hc(["put", "--json", addr, path]);
-            if (!current() || editing !== this.editing) return;
-            const remote = r.code === 0 && JSON.parse(r.stdout)?.path;
-            if (typeof remote !== "string" || !/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(remote) ||
-                /[\r\n\0]/.test(remote)) throw new Error();
-            add(remote, task);
-          }
-        } catch { error = "Could not attach the file. Check the remote connection."; }
-        finally {
-          if (this.scope === scope) { this.uploading = false; this.note = error; task.notify(); }
-        }
-      });
-    } else for (const path of paths ?? []) add(path, cx);
+    if (!paths?.length || this.uploading || !this.sourceReady()) return;
+    if (this.machine) return this.startAttachment(paths, cx);
+    for (const p of paths) IMAGE_EXT.test(p) ? this.addImage(p, cx) : this.addFile(p, cx);
+    this.focusInput(); cx.notify();
+  }
+
+  // A single owner spans both clipboard conversion and the optional upload.
+  // Enter can wait for that owner. Esc, an edit or a session change invalidates
+  // the pending send. A lost reply must never trigger a second upload.
+  startAttachment(paths, cx, { clipboard, replace } = {}) {
+    if (!paths.length || this.uploading || !this.sourceReady() || this.search) return;
+    const { editing, addr, machine, input } = this, target = this.currentTarget();
+    const job = this.attachment = { replace, submit: null };
+    const current = () => this.attachment === job && target() && this.editing === editing &&
+      input === this.input && (!replace || (!this.slash && input.value() === replace.text));
+    this.uploading = true;
+    this.note = machine ? "Attaching to " + machine + "…" : null;
     this.focusInput();
+    cx.spawn(async task => {
+      let kept = false, error = null, complete = false;
+      try {
+        if (!current()) return;
+        if (clipboard) {
+          await mkdir(dataDir(), { recursive: true });
+          if (!current()) return;
+          const [program, args] = clipboardCommand(clipboard, modDir(), paths[0]);
+          const r = await exec(program, args, { timeout: 10000 }).catch(() => null);
+          if (r?.code !== 0 || r.stdout.trim() !== "ok") { error = "No picture on the clipboard"; return; }
+        }
+        if (replace && !machine) {
+          const exists = await fileProbe()(replace.path).catch(() => false);
+          const sel = input.selected_range();
+          if (sel.start !== replace.caret || sel.end !== sel.start) return;
+          if (!exists) { complete = true; return; } // an ordinary text paste
+        }
+        const io = machine ? this.sourceIO(task, current) : null;
+        for (const path of paths) {
+          if (!current()) return;
+          let dest = path;
+          if (machine) {
+            const r = await io.hc(["put", "--json", addr, path]);
+            if (!current()) return;
+            dest = r.code === 0 && JSON.parse(r.stdout)?.path;
+            if (typeof dest !== "string" || !/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(dest) ||
+                /[\r\n\0]/.test(dest) || (IMAGE_EXT.test(path) && !IMAGE_EXT.test(dest))) throw new Error();
+          }
+          if (replace) input.set_selected_range(replace.range);
+          if (IMAGE_EXT.test(dest)) {
+            this.addImage(dest, task);
+            // Only a successful, explicit put has a client-side original.
+            // Never treat a path from history or the server as a local one.
+            if (machine) {
+              const preview = this.draftPicture(dest, path);
+              if (clipboard) await preview.ready; // finish reading before unlink
+            }
+          } else this.addFile(dest, task);
+          kept = true;
+        }
+        complete = true;
+      } catch { error = machine ? "Could not attach the file. Check the remote connection." : "Could not attach the picture."; }
+      finally {
+        // Only the new clipboard export is ours. Never unlink a picked original.
+        if (clipboard && (machine || !kept)) unlink(paths[0]).catch(() => null);
+        if (this.attachment === job) {
+          this.attachment = null; this.uploading = false;
+          this.note = error;
+          task.notify();
+          if (complete && job.submit && target() && editing === this.editing && !this.search && !this.preview)
+            this.submit(task, job.submit);
+        }
+      }
+    });
     cx.notify();
   }
 
@@ -2269,10 +2415,48 @@ export default class TimelineTerminalChat extends View {
 
   // GPUI images require an app-relative file. A view owns only the copies it
   // created, even when another window shows the same session and path.
+  draftPicture(path, upload) {
+    const machine = this.machine;
+    if (this.paused || !this.images.includes(path) ||
+        !localImage(path, machine ? this.sess?.platform : window()?.platform, "")) return {};
+    if (!this.draftPics) {
+      const cache = this.draftPics = new DraftPictures(dataDir(), {
+        mkdir, unlink, writeFile,
+        read: (p, original) => original ? readFile(original) : !machine ? readFile(p) :
+          remotePicture(machine, p, () => this.draftPics === cache && this.images.includes(p), this.yieldPicture),
+      }, () => { this.redraw = true; });
+    }
+    return this.draftPics.get(path, upload);
+  }
+
+  previewDraft(i, cx) {
+    const p = this.images[i], entry = this.draftPicture(p);
+    this.draftHover = null;
+    if (!entry.rel) {
+      if (entry.failed) { this.note = "Picture preview unavailable. Check the file or connection."; cx.notify(); }
+      else if (entry.ready) {
+        const current = this.currentTarget();
+        cx.spawn(async task => {
+          await entry.ready;
+          if (current() && this.images[i] === p && this.draftPics?.entries.get(p) === entry && entry.rel) this.previewDraft(i, task);
+        });
+      }
+      return;
+    }
+    const paths = this.images.filter(path => this.draftPicture(path).rel);
+    const at = this.images.slice(0, i).filter(path => this.draftPicture(path).rel).length;
+    this.openPreview(paths, at, cx, null, Object.fromEntries(paths.map(path => [path, this.draftPicture(path).size])));
+    if (this.preview) this.preview.draft = true;
+  }
+
   releasePictures() {
+    this.cancelAttachment();
+    this.draftHover = this.pictureOffer = null;
+    const drafts = this.draftPics?.keep([]);
+    this.draftPics = null;
     const old = this.pictureCache;
     this.pictureCache = new Map();
-    const work = [];
+    const work = [drafts];
     for (const pic of old?.values() ?? []) {
       if (pic.file) work.push(unlink(pic.file).catch(() => null));
     }
@@ -2292,7 +2476,7 @@ export default class TimelineTerminalChat extends View {
     const pic = { rel: null, size: null };
     cache.set(path, pic);
     pic.ready = (async () => {
-      const bytes = await remotePicture(machine, path, () => cache === this.pictureCache);
+      const bytes = await remotePicture(machine, path, () => cache === this.pictureCache, this.yieldPicture);
       if (!bytes || cache !== this.pictureCache) return;
       const size = imageSize(bytes);
       if (!size || size.w * size.h > 64000000) return;
@@ -2410,7 +2594,7 @@ export default class TimelineTerminalChat extends View {
           .child(TextView.markdown("remote-excerpt", pv.text.replace(/^/gm, "    ")).raw_html(false).w_full()));
     }
     const path = pv.paths[pv.at];
-    const rel = this.thumb(path, pv.label === "Mermaid");
+    const rel = pv.draft ? this.draftPicture(path).rel : this.thumb(path, pv.label === "Mermaid");
     const n = pv.paths.length, many = n > 1;
     const z = this.z || 1, W = Math.max(160, this.W), H = Math.max(160, this.H);
     const size = pv.sizes.get(path) ?? null;
@@ -3009,7 +3193,9 @@ export default class TimelineTerminalChat extends View {
     const last = search?.aim;
     if (!this.seek && last?.ratio != null && (last.width !== w || last.paneHeight !== this.H))
       this.seek = { key: last.key, ratio: last.ratio };
-    const aim = this.seek?.key ? this.seek : null;
+    // Keep the zero-height marker through follow-up renders: native
+    // scroll_to_item resolves its child index at layout, after JS redraws.
+    const aim = this.seek?.key ? this.seek : !this.seek ? search?.aim : null;
     if (search && aim) {
       aim.width = w;
       aim.paneHeight = this.H;
@@ -3020,12 +3206,14 @@ export default class TimelineTerminalChat extends View {
       const h = size.height / (this.z || 1);
       if (key) search.heights.set(key, h);
       else search.height = h;
-      // A previously unseen long row needs one correction after native layout.
-      // Never recenter on routine redraws, delayed callbacks or manual scrolling.
-      if (aim && search.aim === aim && !aim.corrected && !this.seek &&
-          (key === aim.key && aim.ratio != null && h > search.height / 2 || !key && aim.height !== h)) {
-        aim.corrected = true;
-        this.seek = aim;
+      // The viewport may settle before a TextView supplies the real row
+      // height. Correct each independently, never after a manual scroll.
+      const target = search.aim;
+      if (!target || this.seek || target.ratio == null) return;
+      if (key ? key === target.key && h > search.height / 2 && Math.abs(target.row - h) > 1
+              : Math.abs(target.height - h) > 1) {
+        target.corrected = true;
+        this.seek = target;
         cx.notify();
       }
     };
@@ -3050,13 +3238,16 @@ export default class TimelineTerminalChat extends View {
         // scroll_to_item only reveals a direct child. A transparent viewport-
         // sized marker with zero net height gives it an exact interval to show.
         const height = aim.height = search?.height || aim.height || Math.max(1, this.H - 70);
-        const row = search?.heights.get(aim.key) ?? 0;
+        // A native row that stays the same height when search opens may
+        // not emit another resize, even with a different excerpt.
         const head = aim.head ?? 0, tail = aim.tail ?? 0;
+        const estimate = aim.previewHeight ? aim.previewHeight + head + tail : 0;
+        const row = aim.row = search?.heights.get(aim.key) ?? (estimate || range.sizes.get(aim.key)?.height || 0);
         const within = head + Math.max(0, row - head - tail) * (aim.ratio ?? 0);
         const y = aim.y ?? height * 0.35 - (row > height / 2 ? within : 0);
         const at = firstRow + i + (aim.after && (rows[i].key === aim.key || aim.key === this.tail) ? 1 : 0);
         elements.splice(at, 0, div().w(1).h(height).flex_none().mt(-y).mb(y - height));
-        this.list.scroll_to_item(at);
+        if (this.seek === aim) this.list.scroll_to_item(at);
       }
     }
     this.lastIndex = elements.length - 1;

@@ -5,7 +5,8 @@
 // (cx.propagate) doesn't reach the textarea in Herdr: it ends at Herdr's command fallback,
 // "timeline-terminal-chat-up failed: unknown command".
 
-export const KEYS = ["up", "down", "left", "right", "tab", "escape", "shift-tab", "ctrl-f", "enter", "ctrl-enter"];
+export const KEYS = ["up", "down", "left", "right", "tab", "escape", "shift-tab", "ctrl-f", "enter", "ctrl-enter",
+  "alt-left", "alt-right", ...Array.from({ length: 9 }, (_, i) => "alt-" + (i + 1))];
 export const flagOf = (key) => `TimelineTerminalChat${key.split("-").map((p) => p[0].toUpperCase() + p.slice(1)).join("")}`;
 
 /** Bind history only on the first/last logical line of an unselected draft. Native

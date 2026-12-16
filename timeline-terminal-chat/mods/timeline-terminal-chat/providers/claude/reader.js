@@ -5,6 +5,7 @@
 // keeps where the loaded part starts and ends, reads only what was added at the end, and reads
 // earlier parts when the person scrolls up.
 import { exec, readTextFile, appHome, home, window } from "herdr";
+import { nodeBin } from "../../nodebin.js";
 import { readdir } from "fs/promises";
 import { projectSlug, parseLines } from "./parse.js";
 import { remoteRange, remoteSession } from "./remote.js";
@@ -28,7 +29,8 @@ async function helper() {
   if (tool) return tool;
   return (async () => {
     const dir = HERE();
-    if ((await exec("node", ["--version"], { timeout: 8000 }).catch(() => null))?.code === 0) return (tool = { name: "node", run: (a) => exec("node", [`${dir}/read.cjs`, ...a], { timeout: 20000 }) });
+    const node = await nodeBin();
+    if (node) return (tool = { name: "node", run: (a) => exec(node, [`${dir}/read.cjs`, ...a], { timeout: 20000 }) });
     for (const py of ["python3", "python"]) {
       if (await works(py, ["-c", "print('ok')"])) return (tool = { name: py, run: (a) => exec(py, [`${dir}/read.py`, ...a], { timeout: 20000 }) });
     }
