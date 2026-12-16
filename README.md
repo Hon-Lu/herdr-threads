@@ -110,7 +110,11 @@ the change to finish so Claude Code can use your original status line again.
 
 Agent Console follows Claude Code on this computer or a connected Herdr machine. A numbered rail pairs
 each **You** prompt with the **Claude** response. Click anywhere along the left rail to
-fold the response and its tools. Click the number or the gutter beside the prompt to reopen it.
+fold the response, its tools, any sub-agent reports and Claude's follow-up together.
+Click the number or the gutter beside the prompt to reopen the turn.
+Sub-agent replies are indented under their sender's name. Click the first line or
+**Show more** to read a long report. Click the sender's row to collapse it.
+Exit notifications stay on a separate status line.
 Consecutive successful tools share an expandable line. Running and failed steps stay
 visible. Commands from the terminal have a separate **Terminal** row at the point they
 occurred. Expand repeated `/model` entries to inspect the individual receipts. A skill
@@ -127,10 +131,12 @@ with **×**. The quote is included only when you send the message.
 
 The eye in the footer hides or shows tool details. Open the **gear** beside it to
 choose installed fonts for Latin text, Chinese or mixed text, and code blocks. Adjust
-text size, weight and line spacing with a live preview. **Follow terminal** temporarily
+text size, weight and line spacing with a live preview. Drafts and slash commands use
+the same reading settings as messages. **Follow terminal** temporarily
 uses the terminal font settings. Turn it off to resume your choices. **Restore** clears
 your changes in all Agent Console panes and returns to 14 px text on a 24 px line.
-The terminal keeps its own settings.
+The terminal keeps its own settings. In the Threads dark theme, inline code uses
+lavender text to match the terminal.
 
 When you scroll up, **Scroll to end** appears above the prompt. It counts new entries
 while you read and returns to the newest message when clicked.

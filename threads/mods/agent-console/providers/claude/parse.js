@@ -326,7 +326,7 @@ function contentText(c) {
 /**
  * What a person's (or Claude Code's own) line is:
  * - { kind: "user", text, images }       a prompt (images: how many pictures it carried)
- * - { kind: "hc", from, text }           an agent message or notification
+ * - { kind: "hc", from, text, notice? }  an agent message or Herdr notification
  * - { kind: "command", name, args }      a slash command without a confirmed human turn
  * - { kind: "output", text }             a local command's printed output
  * - { kind: "bash", command }            ! in the prompt   - { kind: "bash-out", text, error }
@@ -359,7 +359,7 @@ export function userEntry(rec, next) {
   if (hc) return { kind: "hc", from: hcSender(hc[1]), text: hc[2].trim(), raw: text };
   // Herdr's own note: its address and name show as the sender, so the text goes on after them.
   const note = HC_NOTE.exec(text);
-  if (note) { const from = noteSender(note[1]); return { kind: "hc", from, text: (from.address ? note[1].trim().replace(/^\S+\s+\S+\s+/, "") : note[1]).trim(), raw: text }; }
+  if (note) { const from = noteSender(note[1]); return { kind: "hc", notice: true, from, text: (from.address ? note[1].trim().replace(/^\S+\s+\S+\s+/, "") : note[1]).trim(), raw: text }; }
   if (HIDDEN.test(text)) return null;
   // A prompt discussing a frame may quote a command in its report. Keep that example literal.
   if (text.includes("<agent-message") && !/^<(?:command-|local-command-|bash-)/.test(text)) return { kind: "user", text, images };
@@ -386,7 +386,7 @@ export function userEntry(rec, next) {
 /**
  * The chat's rows from the log's records (the part loaded so far), oldest first:
  * - { kind: "user", key, text, images: [path|null], at }
- * - { kind: "hc", key, from, text, at }
+ * - { kind: "hc", key, from, text, at, notice? }
  * - { kind: "command", key, name, args, output: { md } | { text } | null, skill, at }
  * - { kind: "bash", key, command, output, error, at }
  * - { kind: "turn", key, sub, label, items, ms, running, interrupted, started }   a fold over a run of
@@ -549,7 +549,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
       }
       lastCommand = null;
       if (e.kind === "bash") { rows.push({ kind: "bash", recordIndex, key: key("b", rec), command: e.command, output: null, error: false, at }); history.push(`!${e.command}`); open(rec); continue; }
-      if (e.kind === "hc") { rows.push({ kind: "hc", key: key("h", rec), from: e.from, text: e.text, raw: e.raw, at }); lastUser = null; open(rec); continue; }
+      if (e.kind === "hc") { rows.push({ ...e, key: key("h", rec), at }); lastUser = null; open(rec); continue; }
       // Keep the same receipt key if the skill body arrives in a later read.
       lastUser = { kind: "user", recordIndex, key: key(e.invocation ? "c" : "u", rec), text: e.text, images: Array.from({ length: e.images }, () => null), at };
       if (e.invocation) lastUser.invocation = e.invocation;

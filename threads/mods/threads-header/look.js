@@ -10,7 +10,8 @@ export const LOOK = {
     card: 0.02,               // a tool card's fill: this much white in the chat's background (opaque)
     line: "#ffffff17",        // a border: 9% white (a card, the box, a code block)
     lineStrong: "#ffffff29",  // a card popped over the chat (a chip's menu): 16% white
-    codeInline: "#8bd5e2",
+    codeInline: "#b1b9f9", highlight: "#8bd5e2",
+    agent: "#83d9ca", agentLine: "#44746c", agentText: "#d6dae1",
     selected: "#ffffff1c",
   },
   // Design spec v1: five corners (xs 4 a small tag, sm 8 a chip / button / row, md 12 a card / menu /

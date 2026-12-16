@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { localImage } from "../threads/mods/agent-console/pics.js";
 import { withFileRows } from "../threads/mods/agent-console/file-links.js";
+import { presentPage } from "../threads/mods/agent-console/appearance.js";
 import { PAGE, failureLine, ledger, outputOf, pageOf, quoted } from "../threads/mods/agent-console/ledger.js";
 import { askAnswers, buildTimeline, parseLines } from "../threads/mods/agent-console/providers/claude/parse.js";
 
@@ -23,6 +24,8 @@ test("recorded session keeps sender, tool result and display order", () => {
   const items = ledger(tl.rows);
   assert.deepEqual(kinds(items), ["hc", "ops", "md", "hc", "ops", "md"]);
   assert.deepEqual(items[0].r.from, { address: "t9", name: "lead" });
+  assert.ok(items.every(x => x.n === 0 && x.turnKey === null && !x.connectUp && !x.connectDown));
+  assert.deepEqual(kinds(items.filter(x => x.first)), ["ops", "ops"]);
   assert.equal(ops(items)[0].name, "Bash");
   assert.deepEqual(outputOf(ops(items)[0]), { lines: ["hi"], total: 1 });
   assert.equal(items[2].md, tl.rows[2].text);
@@ -183,18 +186,19 @@ test("commands separated by arguments, output, errors or a hidden tool remain di
   assert.deepEqual(items.map(x => x.records.map(r => r.key)), [["a", "b"], ["c"], ["d"], ["e"], ["f"], ["g"], ["h"], ["i"], ["j"], ["k"]]);
 });
 
-test("commands, shell and agent messages stop a folded turn and do not borrow its number", () => {
-  for (const event of [model("c"), { kind: "bash", key: "b", command: "pwd" }, { kind: "hc", key: "h", text: "Done" }, { kind: "divider", key: "d" }]) {
+test("an independent event ends a folded turn even if another agent reports afterwards", () => {
+  for (const event of [model("c"), { kind: "bash", key: "b", command: "pwd" }, { kind: "pending", key: "p" }, { kind: "divider", key: "d" }]) {
     const rows = [
       { kind: "user", key: "q" }, { kind: "reply", key: "hidden", text: "Hidden" },
-      event, { kind: "reply", key: "after", text: "Visible" }, { kind: "user", key: "next" },
+      event, { kind: "hc", key: "h", text: "Done" },
+      { kind: "reply", key: "after", text: "Visible" }, { kind: "user", key: "next" },
     ];
     const items = ledger(rows, { folded: new Set(["q"]) });
-    assert.deepEqual(kinds(items), ["user", event.kind, "md", "user"]);
-    assert.deepEqual(items.map(x => x.n), [1, 0, 0, 2]);
-    assert.deepEqual(items.map(x => x.turnKey), ["q", null, null, "next"]);
-    assert.deepEqual(items.map(x => x.role), ["user", "event", "assistant", "user"]);
-    assert.equal(items[2].first, true);
+    assert.deepEqual(kinds(items), ["user", event.kind, "hc", "md", "user"]);
+    assert.deepEqual(items.map(x => x.n), [1, 0, 0, 0, 2]);
+    assert.deepEqual(items.map(x => x.turnKey), ["q", null, null, null, "next"]);
+    assert.deepEqual(items.map(x => x.role), ["user", "event", "event", "assistant", "user"]);
+    assert.equal(items[3].first, true);
     assert.ok(items.every(x => !x.connectUp && !x.connectDown));
   }
 });
@@ -275,7 +279,49 @@ test("folding hides only the selected turn and keeps numbering stable", () => {
   assert.equal(ops(ledger(tl.rows, { folded: new Set() })).length, 3);
 });
 
-test("a queued sub-agent hand-back stays a separate card and ends the preceding fold", () => {
+test("hc reports share the turn but stay out of both assistant replies", () => {
+  const tl = buildTimeline([
+    user("q", "Review"), reply("a", "Checking."),
+    user("report", '<hc from="t9 reviewer">Report\nPassed.</hc>'),
+    user("exit", "<hc>t9 reviewer exited with code 0</hc>"),
+    reply("b", call("verify", "Bash", { command: "pwd" })), result("verify", "demo"),
+    reply("c", "Confirmed."), user("next", "Next"),
+  ]);
+  assert.deepEqual(tl.history, ["Review", "Next"]);
+  for (const quiet of [true, false]) {
+    const items = presentPage(ledger(tl.rows, { quiet }));
+    assert.deepEqual(kinds(items), ["user", "md", "hc", "hc", ...(quiet ? [] : ["ops"]), "md", "user"]);
+    assert.ok(items.slice(0, -1).every(x => x.n === 1 && x.turnKey === "u:q"));
+    assert.ok(items.slice(1, -1).every(x => x.connectUp));
+    assert.ok(items.slice(0, -2).every(x => x.connectDown));
+    assert.equal(items.at(-2).connectDown, false);
+    assert.equal(items.at(-1).n, 2);
+    assert.equal(items.at(-1).turnKey, "u:next");
+    for (const event of items.slice(2, 4)) {
+      assert.equal(event.role, "event");
+      assert.equal(event.r.from.name, "reviewer");
+      assert.equal(event.reply, undefined);
+    }
+    assert.deepEqual(items.filter(x => x.first).map(x => x.reply.parts), [["Checking."], ["Confirmed."]]);
+    assert.deepEqual(kinds(ledger(tl.rows, { quiet, folded: new Set(["u:q"]) })), ["user", "user"]);
+  }
+});
+
+test("a clipped hc row keeps its fold target without a stray line or assistant signature", () => {
+  const items = ledger([
+    { kind: "user", key: "q" }, { kind: "hc", key: "h", text: "Done" },
+    { kind: "reply", key: "a", text: "Thanks." },
+  ]);
+  const page = pageOf(items, "hc|h", 2);
+  assert.deepEqual(page.rows.map(x => [x.turnKey, x.first, x.connectUp, x.connectDown]),
+    [["q", false, false, true], ["q", true, true, false]]);
+  const only = pageOf(items, "hc|h", 1).rows[0];
+  assert.equal(only.role, "event");
+  assert.ok(!only.connectUp && !only.connectDown && !only.first);
+  assert.ok(items[1].connectUp && items[1].connectDown);
+});
+
+test("a queued sub-agent hand-back keeps its own card inside the preceding fold", () => {
   const report = "Found two issues.\n\n| file | line |\n| --- | --- |\n| a.js | 12 |";
   const handoff = { type: "attachment", uuid: "queued", attachment: {
     type: "queued_command", commandMode: "prompt", isMeta: true,
@@ -283,11 +329,12 @@ test("a queued sub-agent hand-back stays a separate card and ends the preceding 
     origin: { kind: "peer", from: "a01234", handback: true, handbackReportText: report },
   } };
   const tl = buildTimeline([user("q", "Review"), reply("a", "Checking."), handoff, reply("b", "Confirmed.")]);
-  const items = ledger(tl.rows, { folded: new Set([tl.rows[0].key]), quiet: true });
-  assert.deepEqual(kinds(items), ["user", "hc", "md"]);
-  assert.equal(items[1].r.text, report);
-  assert.deepEqual(items[1].r.from, { name: "Sub-agent", address: "a01234" });
-  assert.equal(items[2].md, "Confirmed.");
+  const items = ledger(tl.rows, { quiet: true });
+  assert.deepEqual(kinds(items), ["user", "md", "hc", "md"]);
+  assert.equal(items[2].r.text, report);
+  assert.deepEqual(items[2].r.from, { name: "Sub-agent", address: "a01234" });
+  assert.equal(items[3].md, "Confirmed.");
+  assert.deepEqual(kinds(ledger(tl.rows, { folded: new Set([tl.rows[0].key]), quiet: true })), ["user"]);
   assert.deepEqual(tl.history, ["Review"]);
 });
 

@@ -729,7 +729,7 @@ check("mermaid: answers read", [entryOf('{"w":10,"h":5}', "d/a.svg"), entryOf('{
 
 {
   check("herdr note: an error", u("<hc>t42 gl-228 hit an error: You've hit your limit. See: hc read t42</hc>"),
-    { kind: "hc", from: { address: "t42", name: "gl-228" }, text: "hit an error: You've hit your limit. See: hc read t42", raw: "<hc>t42 gl-228 hit an error: You've hit your limit. See: hc read t42</hc>" });
+    { kind: "hc", notice: true, from: { address: "t42", name: "gl-228" }, text: "hit an error: You've hit your limit. See: hc read t42", raw: "<hc>t42 gl-228 hit an error: You've hit your limit. See: hc read t42</hc>" });
   check("herdr note: unknown source keeps its text", u("<hc>Something happened.</hc>").text, "Something happened.");
   check("herdr note: exited, on a machine", u("<hc>mini/t1zs threads-chat-research exited (exit 0). Read: hc read mini/t1zs</hc>").from, { address: "mini/t1zs", name: "threads-chat-research" });
   check("herdr note: unknown source", u("<hc>Something happened.</hc>").from, { address: null, name: "Herdr" });

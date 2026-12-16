@@ -185,6 +185,31 @@ test("1,201 turns, folded matches and new output keep a separate reading positio
   assert.equal(v.fresh, 1);
 });
 
+test("Searching a folded turn reveals the matching hc card or the following answer, then restores both folds", () => {
+  const rows = [
+    { kind: "user", key: "q", text: "Review" },
+    { kind: "hc", key: "h", text: "Report\nFound the needle" },
+    { kind: "reply", key: "a", text: "Confirmed the needle" },
+    { kind: "user", key: "next", text: "Next" },
+  ];
+  const f = fixture(rows), { v, cx } = f;
+  v.folded = new Set(["q", "next"]);
+  v.openSearch(cx);
+  f.search("needle");
+  assert.deepEqual(v.search.hits.map(h => [h.kind, h.turnKey, h.n]), [["hc", "q", 1], ["md", "q", 1]]);
+  assert.deepEqual([...v.folded], ["next"]);
+  assert.equal(v.open.has("hc|h"), false);
+  f.keys("up");
+  assert.deepEqual([...v.folded], ["next"]);
+  assert.deepEqual([...v.open], ["hc|h"]);
+  const card = pageOf(ledger(rows, v), v.pageAnchor, 1).rows[0];
+  assert.equal(card.key, "hc|h");
+  assert.equal(card.turnKey, "q");
+  f.keys("escape");
+  assert.deepEqual([...v.folded], ["q", "next"]);
+  assert.equal(v.open.size, 0);
+});
+
 test("A hidden tool on a later group page opens only for that match", () => {
   const tools = Array.from({ length: 19 }, (_, index) => ({
     name: "Bash", id: "op" + index, status: "ok", input: { command: "echo " + index },

@@ -24,12 +24,12 @@ export function ledger(rows, { folded, quiet, blockedId, knownTurn } = {}) {
       preceding++;
     }
   }
-  // Only visible rows participate in the rail. An independent event ends the
-  // numbered turn; any answer before the next prompt has its own signature.
+  // A report changes who is speaking without ending the numbered turn.
+  // Only visible rows participate in the rail.
   const add = (item, role = "assistant") => {
     const prev = out.at(-1);
     const first = role === "assistant" && prev?.role !== "assistant";
-    const connectUp = role === "assistant" && n > 0 && prev?.n === n;
+    const connectUp = n > 0 && prev?.n === n;
     if (connectUp) prev.connectDown = true;
     // Keep the prompt identity when pagination clips the visible rail.
     const turnKey = role === "user" ? item.r.key : connectUp ? prev.turnKey : null;
@@ -44,9 +44,13 @@ export function ledger(rows, { folded, quiet, blockedId, knownTurn } = {}) {
       add({ key: "user|" + r.key, kind: "user", r, hidden }, "user");
       continue;
     }
-    if (["divider", "hc", "command", "bash", "pending"].includes(r.kind)) {
+    const independent = ["divider", "command", "bash", "pending"].includes(r.kind);
+    if (independent) {
       hidden = false;
       n = 0;
+    }
+    if (hidden) continue;
+    if (independent || r.kind === "hc") {
       if (r.kind === "command" && sameModel(rows[index - 1], r)) {
         out.at(-1).records.push(r);
       } else {
@@ -56,7 +60,6 @@ export function ledger(rows, { folded, quiet, blockedId, knownTurn } = {}) {
       }
       continue;
     }
-    if (hidden) continue;
     if (r.kind === "turn") {
       let visible = false;
       for (const step of r.items) {
@@ -104,7 +107,9 @@ export function pageOf(items, anchor, limit = PAGE) {
   // A clipped page must still say who is speaking. Never mutate the full ledger:
   // the same row can be in the middle of a turn when the user returns.
   const rows = items.slice(start, end);
-  if (rows[0]?.role === "assistant") rows[0] = { ...rows[0], first: true, connectUp: false };
+  const head = rows[0];
+  if (head?.role === "assistant" || head?.connectUp)
+    rows[0] = { ...head, first: head.role === "assistant", connectUp: false };
   if (rows.at(-1)?.connectDown) rows[rows.length - 1] = { ...rows.at(-1), connectDown: false };
   return {
     rows,

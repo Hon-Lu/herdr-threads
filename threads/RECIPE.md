@@ -513,19 +513,28 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   signature. Hovering the gutter highlights the whole rail. Click anywhere along it to
   fold the response and its tools. Keep the prompt visible and use its gutter to reopen.
   Keep the top and bottom insets inside the scroll range so the final line clears the
-  composer even when the draft grows. Inline code in regular Markdown uses cyan
-  (`#8bd5e2`) in Threads dark. Complex or unfinished markup keeps native rendering.
+  composer even when the draft grows. Inline code in regular Markdown uses lavender
+  (`#b1b9f9`) in Threads dark. Keep search and skill accents cyan (`#8bd5e2`).
+  Complex or unfinished markup keeps native rendering.
 - **Reading settings.** The eye toggles tools. The gear to its right opens the same card
   in Threads and standalone panes. Keep the live preview, searchable system fonts, size
   (11–24 px), weight (300–700), line spacing, Follow terminal and Restore together.
   Use JetBrains Mono for Latin text, Noto Sans TC for Chinese or mixed blocks and
   Consolas for code where available. Save overrides in `agent-console.reading`. Following
   the terminal keeps those overrides. Restore clears them and returns to 14 px with automatic spacing.
+  Use the same type size, weight, line spacing and language-based font choice in the
+  draft and slash editors. Allow at least 20 px per line for inline attachment chips.
   Keep buttons and menus at their normal size.
 - **Activity.** Group consecutive successful tools in one summary. Expand it to see each
   step, then expand a step for output or a diff. Show running and failed tools separately.
-  Terminal commands, shell input and sub-agent reports end the connection line. Keep them
-  in transcript order. A human skill invocation starts a numbered You turn. Hide its
+  Keep sub-agent reports and subsequent replies on the current turn's rail. Fold them
+  with that turn. Indent each sub-agent reply with a thin vertical rule and its own
+  sender and time. Show short replies in full. For a long report, click its first line
+  or sender to expand it. Keep the expanded text selectable and use the sender to
+  collapse it. Show Herdr notifications as status rows. Start a fresh Claude signature
+  after each report so quotes and copies stay with the speaker.
+  Terminal commands and shell input end the connection line.
+  Keep transcript order. A human skill invocation starts a numbered You turn. Hide its
   generated instructions. Use the slash menu's skill list while waiting for the receipt.
   Color the slash token on a confirmed invocation, including a matching successful Skill
   call for a mid-sentence mention. Fall back to a sparkles icon for complex text.

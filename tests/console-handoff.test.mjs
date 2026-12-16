@@ -12,15 +12,34 @@ const queued = (prompt, meta = {}) => ({ type: "attachment", uuid: "qa", attachm
 const user = (content, meta = {}) => ({ type: "user", uuid: "u", message: { role: "user", content }, ...meta });
 const reply = { type: "assistant", uuid: "r", message: { content: [{ type: "text", text: "收到。" }] } };
 
-test("a queued peer report is a collapsed notification between the prompt and answer", () => {
+test("a queued peer report stays a message between the prompt and answer", () => {
   const tl = buildTimeline([user("檢查一下"), queued(frame, { isMeta: true, origin }), reply]);
   assert.deepEqual(tl.rows.map((r) => r.kind), ["user", "hc", "reply"]);
   assert.deepEqual(tl.history, ["檢查一下"]);
   const card = tl.rows[1];
   assert.equal(card.key, "h:qa");
+  assert.equal(card.notice, undefined);
   assert.deepEqual(card.from, { address: from, name: "Sub-agent" });
   assert.equal(card.text, report);
   assert.equal(card.raw, frame);
+});
+
+test("only senderless Herdr envelopes are notices, even when a reply has identical text", () => {
+  const body = "exited (exit 0). Read: hc read home/t9";
+  const status = "<hc>home/t9 reviewer " + body + "</hc>";
+  const report = '<hc from="home/t9 reviewer">' + body + "</hc>";
+  const tl = buildTimeline([user(status), queued(report), user("<hc>Something happened.</hc>", { uuid: "note" })]);
+  assert.deepEqual(tl.rows.map(r => r.kind), ["hc", "hc", "hc"]);
+  const [exit, message, general] = tl.rows;
+  assert.deepEqual(exit.from, message.from);
+  assert.equal(exit.text, body);
+  assert.equal(message.text, body);
+  assert.equal(exit.raw, status);
+  assert.equal(message.raw, report);
+  assert.equal(exit.notice, true);
+  assert.equal(message.notice, undefined);
+  assert.equal(general.notice, true);
+  assert.deepEqual(tl.history, []);
 });
 
 test("a system-wrapped peer record preserves only the structured report, not the harness text", () => {
@@ -58,6 +77,7 @@ test("legacy task reports keep the summary and result together but incomplete no
   const tl = buildTimeline([queued(task, { commandMode: "task-notification" })]);
   assert.deepEqual(tl.rows.map((r) => r.kind), ["hc"]);
   assert.equal(tl.rows[0].text, "Review finished\n\nTwo notes");
+  assert.equal(tl.rows[0].notice, undefined);
   assert.deepEqual(tl.history, []);
   assert.equal(userEntry(user(task.replace("<result>Two notes</result>", ""))), null);
 });

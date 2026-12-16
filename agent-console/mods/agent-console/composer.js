@@ -12,6 +12,7 @@ import { mix } from "./mermaid.js";
 import { openReading, readingCard } from "./reading.js";
 import { stepX } from "./menus.js";
 import { LOOK } from "./look.js";
+import { messageFont } from "./appearance.js";
 const { color: K, radius: R, size: S, space: SP, motion: M, width: PW } = LOOK;
 import { MONO, C, fs, lh, markdown, TS } from "./timeline.js";
 import { level, tokens, clock, countdown, usageOf } from "./meter.js";
@@ -492,7 +493,8 @@ export function composer(view, t, w) {
   const working = view.status === "working";
   const editing = view.editing != null;
   const answering = !editing && view.status === "blocked" && view.askPending;
-  const enabled = ready && (answering || !!view.excerpt || Boolean(view.text().trim()) || view.images.length > 0);
+  const draft = view.text();
+  const enabled = ready && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
   const choices = working && !editing && ready && !view.held();
   const inline = w >= fs(680);
   const sendIcon = editing ? "check" : "arrow-up";
@@ -516,8 +518,13 @@ export function composer(view, t, w) {
   const focused = view.inputFocused || view.slash;
   // Programmatic edits (quote, recall, queue edit) can leave native auto-grow
   // at its one-line minimum until the next key. Show explicit lines right away.
-  const rows = view.slash ? 1 : Math.min(8, view.input.content().text.split("\n").length);
-  const editorMin = Math.min(fs(25) * rows, Math.max(29, view.H * 0.36));
+  const { family, weight } = messageFont(draft, view.reading);
+  const content = view.slash ? null : view.input.content();
+  const rows = content ? content.text.split("\n", 8).length : 1;
+  // Keep the 16 px inline tokens clear of adjacent lines at tight spacing.
+  const line = content?.tokens?.length ? Math.max(20, view.reading.line) : view.reading.line;
+  const firstLine = Math.max(29, line);
+  const editorMin = Math.min(line * rows, Math.max(firstLine, view.H * 0.36));
   return v_flex().w_full().flex_none()
     .when(!!view.excerpt, v => v.child(panel(view, "quote", quoteBar(view, t))))
     .when(view.images.length > 0, (v) => v.child(attachRow(view, t).pb(6)))
@@ -527,11 +534,12 @@ export function composer(view, t, w) {
     .child(h_flex().w_full().min_h(Math.max(45, editorMin + 16)).items_start().pl(11).pr(6).py(7).gap(10)
       .border_t_1().border_b_1().border_color(focused ? "#6ea0f5a6" : K.lineStrong)
       .when(focused, (h) => h.bg("#ffffff03"))
-      .child(div().id("prompt-symbol").h(29).flex_none().flex().items_center().font_family(MONO()).font_weight(600)
+      .child(div().id("prompt-symbol").h(firstLine).flex_none().flex().items_center().font_family(MONO()).font_weight(600)
         .text_size(fs(17)).text_color("#8fb6ff").cursor_text().on_click(() => view.focusInput()).child("❯"))
       .child(v_flex().flex_1().min_w(0).min_h(Math.max(29, editorMin)).justify_center()
-        .child(editor.w_full().min_h(editorMin).font_family(MONO()).text_size(fs(15)).line_height(lh(25)).text_color(t.foreground)))
-      .child(h_flex().flex_none().gap(6)
+        .child(editor.w_full().min_h(editorMin).font_family(family).font_weight(weight)
+          .text_size(view.reading.size).line_height(`${line}px`).text_color(t.foreground)))
+      .child(h_flex().flex_none().h(firstLine).items_center().gap(6)
         .when(working && ready && !editing, h => h.child(stop))
         .when(choices && inline, h => h.child(workingActions(view, t, w, enabled)))
         .when(!choices, h => h.child(send))))

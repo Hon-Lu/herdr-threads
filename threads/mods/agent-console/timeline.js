@@ -91,7 +91,7 @@ export function prepareMotion(view, rows, onScreen, cx) {
   if (motion.keys && motion.quiet === view.quiet) {
     let arriving;
     if (motion.folded !== view.folded) {
-      arriving = items.filter(it => it.role === "assistant" && motion.folded?.has(it.turnKey) && !view.folded.has(it.turnKey));
+      arriving = items.filter(it => it.role !== "user" && motion.folded?.has(it.turnKey) && !view.folded.has(it.turnKey));
     } else if (motion.pinned && view.pinned) {
       // Reuse a shared predecessor. Initial history and page jumps have none.
       const last = items.findLastIndex(it => motion.keys.has(it.key));
@@ -244,10 +244,10 @@ function author(view, it, t, w, id, source) {
 function prose(view, it, t, id, source) {
   const text = it.md ?? "", md = prepOnce(text);
   const { family, weight } = messageFont(text, reading);
-  const colored = t.inlineInk && preparedInk(md);
+  const colored = t.codeInk && preparedInk(md);
   const body = TextView.markdown(id, colored || md).raw_html(!!colored)
     .font_family(family).font_weight(weight).w_full().text_size(bodySize()).line_height(leading())
-    .text_color(colored ? t.inlineInk : t.messageText);
+    .text_color(colored ? t.codeInk : t.messageText);
   if (view.search?.query) highlightMatches(body, colored || md, colored ? "inline" : "markdown", view.search, it.key, "body");
   return select(view, body, id, source);
 }
@@ -361,6 +361,59 @@ function operations(view, it, t, w, source) {
       .when(start + page < all.length, h => h.child(action(key + "-next", "More steps", t, cx => move(start + page, cx)).child("Next"))))))));
 }
 
+// A sub-agent is another speaker in the current turn. Keep short answers
+// selectable in place. For a long report only the header and preview toggle
+// it, so selecting text in the expanded document never closes the report.
+function agentReply(view, it, t, w, id, g) {
+  const { r, key } = it;
+  const who = r.from?.name || r.from?.address || "Sub-agent";
+  const text = r.text || "";
+  const indent = g.left + g.pad + (g.compact ? 8 : 17);
+  const inset = g.compact ? 9 : 13;
+  const width = w - indent - g.right - inset - 2;
+  // Estimate a line using the reading font size. Keep very long paragraphs
+  // out of the preview and let the native label ellipsize at the actual edge.
+  const trimmed = text.trim();
+  const em = Math.max(1, width / bodySize());
+  let units = 0, end = 0;
+  for (const ch of trimmed) {
+    if (ch === "\n" || ch === "\r" || units >= em * 2) break;
+    units += ch >= " " && ch <= "~" ? 0.6 : 1;
+    end += ch.length;
+  }
+  const first = trimmed.slice(0, end);
+  const more = end < trimmed.length || units > em;
+  const open = more && view.open.has(key);
+  const bodyId = id + "-body";
+  const toggleReport = (_e, cx) => {
+    if (view.selection?.id === bodyId) view.selection = null;
+    disclose(view, key, id, cx);
+  };
+  const title = open ? "Show less" : "Show more";
+  const color = t.agent ?? t.accent;
+  const header = h_flex().id(id).w_full().h(20).items_center().gap(8).text_size(13)
+    .when(more, h => h.cursor_pointer().hover(s => s.bg(t.hover)).tooltip(title + " · " + who).on_click(toggleReport))
+    .child(icon("git-branch", 15, color).flex_none())
+    .child(div().id("sender-" + id).min_w(0).truncate().font_weight(600).text_color(color).child(who))
+    .when(!!r.at && width >= 260, h => h.child(timestamp(t, r.at).flex_none()))
+    .child(div().flex_1())
+    .when(more, h => h.child(h_flex().items_center().flex_none().gap(3).text_color(t.muted).text_size(12)
+      .when(width >= 205, d => d.child(title)).child(icon(open ? "chevron-up" : "chevron-down", 12))));
+  const inner = v_flex().id("agent-" + id).w_full().min_w(0).pl(inset).border_l_2()
+    .border_color(t.agentLine ?? t.rule).gap(6).child(header);
+  const ink = t.agentText ?? t.messageText;
+  if (more && !open) {
+    const { family, weight } = messageFont(first, reading);
+    inner.child(div().id("preview-" + id).w_full().min_w(0).truncate().font_family(family).font_weight(weight)
+      .text_size(bodySize()).line_height(leading()).text_color(ink).cursor_pointer().on_click(toggleReport)
+      .child(label(view, it, bodyId + "-preview", first, "out0")));
+  } else {
+    const body = plain(view, bodyId, text, who, ink, { key, field: "out0" });
+    inner.child(open ? fade(view, "detail-" + id, div().w_full().child(body)) : body);
+  }
+  return v_flex().w_full().pl(indent).pr(g.right).pt(2).pb(1).child(inner);
+}
+
 // Terminal commands are separate timeline events. Their transcripts do not
 // reliably identify which view initiated them. Keep their position and time.
 function eventRow(view, it, t, w, id, geometry) {
@@ -385,7 +438,7 @@ function eventRow(view, it, t, w, id, geometry) {
       .when(w > 385, d => d.child(missing ? "Not confirmed" : r.submitted ? "Sent to terminal" : "Sending…")))
     .when(!pending && w > 385 && !!r.at, h => h.child(timestamp(t, r.at)))
     .when(expandable, h => h.child(chevron(id, open, t)));
-  return v_flex().w_full().pt(it.pageStart ? 0 : 13).pl(geometry.left).gap(4)
+  return v_flex().w_full().pl(geometry.left).gap(4)
     .child(div().w_full().h(1).bg(t.rule))
     .child(header)
     .when(pending && missing, v => v.child(h_flex().gap(5)
@@ -406,17 +459,20 @@ export function draw(view, it, t, w) {
   const g = turnLayout(w, it.digits);
   const { left, pad, right, rail, compact } = g;
   const source = [view.addr, it.n ? "Turn " + number(it.n) : "", kind === "user" ? "You" : view.p.name].filter(Boolean).join(" · ");
-  if (it.role === "event" && kind !== "divider") return fade(view, id, eventRow(view, it, t, w, id, g));
-  const question = kind === "user" || kind === "pending";
-  const before = it.pageStart ? 0 : question ? 25 : it.first ? 17 : kind === "file" || kind === "file-page" ? 0 : 11;
+  const event = it.role === "event" && kind !== "divider";
+  const question = !event && (kind === "user" || kind === "pending");
+  const before = it.pageStart ? 0 : event ? 13 : question ? 25 : it.first ? 17 : kind === "file" || kind === "file-page" ? 0 : 11;
   const box = v_flex().w_full().relative().min_w(0).pt(before);
   const active = it.turnKey != null && view.hoverRail === it.turnKey;
   if (it.connectUp || it.connectDown) {
-    box.child(div().absolute().w(1).left(rail).top(it.connectUp ? 0 : before + (compact ? 31 : 37))
+    // A report at the top of a clipped page starts its rail at the header.
+    box.child(div().absolute().w(1).left(rail).top(it.connectUp ? 0 : before + (event ? 21 : compact ? 31 : 37))
       .bottom(it.connectDown ? 0 : 7).bg(t.rule)
       .child(div().id("rail-" + id).size_full().bg(t.prompt).opacity(active ? 1 : 0).transition("opacity", 140)));
   }
-  if (question) box.child(prompt(view, it, t, w, g, id, source));
+  if (kind === "hc" && !r.notice && r.text?.trim()) box.child(agentReply(view, it, t, w, id, g));
+  else if (event) box.child(eventRow(view, it, t, w, id, g));
+  else if (question) box.child(prompt(view, it, t, w, g, id, source));
   else {
     if (it.first && it.n) box.child(div().absolute().left(rail - 3).top(before + 7).size(7)
       .rounded_full().border_1().border_color(active ? t.prompt : t.muted).bg(t.canvas));

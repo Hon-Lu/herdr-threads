@@ -1839,6 +1839,7 @@ test("The scroll range contains both insets and the full rail only covers the tu
     withFileRows: items => items, presentPage }, "AgentConsole.prototype.renderLedger");
   v.list = { scroll_to_item: i => scroll.push(i) };
   v.rows = [{kind:"user",key:"u",text:"question"}, {kind:"reply",key:"a",text:"answer"},
+    {kind:"hc",key:"h",from:{name:"reviewer"},text:"Report"}, {kind:"reply",key:"b",text:"Confirmed"},
     {kind:"command",key:"m",name:"/model"}];
   for (const [width, gap, gutter] of [[871,17,46], [410,13,33]]) {
     v.W = width;
@@ -1848,15 +1849,18 @@ test("The scroll range contains both insets and the full rail only covers the tu
     assert.equal(elements.get(children[0]).h, gap);
     assert.equal(elements.get(children.at(-1)).h + 5, gap);
     assert.equal(scroll.at(-1), children.length - 1);
-    const rail = elements.get("fold-log-md_a_0");
-    assert.deepEqual([rail.left, rail.top, rail.bottom, rail.w], [0, 0, 0, gutter]);
     assert.equal(elements.has("fold-log-command_m"), false);
-    rail.on_hover(true, cx);
-    assert.equal(v.hoverRail, "u");
-    rail.on_click({}, cx);
-    assert.ok(v.folded.has("u"));
-    elements.get("fold-log-user_u").on_click({}, cx);
-    assert.equal(v.folded.size, 0);
+    for (const key of ["md_a_0", "hc_h", "md_b_0"]) {
+      const rail = elements.get("fold-log-" + key);
+      assert.ok(elements.has("rail-log-" + key));
+      assert.deepEqual([rail.left, rail.top, rail.bottom, rail.w], [0, 0, 0, gutter]);
+      rail.on_hover(true, cx);
+      assert.equal(v.hoverRail, "u");
+      rail.on_click({}, cx);
+      assert.ok(v.folded.has("u"));
+      elements.get("fold-log-user_u").on_click({}, cx);
+      assert.equal(v.folded.size, 0);
+    }
     v.pinned = false;
     scroll.length = 0;
     elements.get(children[2]).on_size_change({}, cx);
@@ -1960,6 +1964,57 @@ test("The return button animates once, then clears the unread count and reattach
   v.excerpt = {source:"earlier", open:true};
   preparePanels(v, cx, false, 1);
   assert.equal(timers.length, 0, "restoring another session must not animate cached panels");
+});
+
+test("Drafts and slash commands follow Reading without resizing controls or replacing either editor", () => {
+  const nodes = new Map(), el = recordElements(nodes);
+  const input = editor(), single = editor();
+  let native;
+  const editorNode = state => { assert.equal(state, view.slash ? single : input); return native = el(); };
+  const compose = load("composer.js", {
+    LOOK, messageFont, shortPath: s => s, div: el, h_flex: el, v_flex: el, icon: el, svg: el, Popup: { new: el },
+    Textarea: { new: editorNode }, Input: { new: editorNode }, usageOf: () => ({}),
+    MONO: () => "Tools", fs: n => n, lh: n => n + "px", TS: { meta: () => 13, tiny: () => 11 },
+  }, "composer");
+  const view = {
+    input, single, H: 500, addr: "t1", images: [], p: { name: "Claude" },
+    sourceReady: () => true, modeNow: () => "default", modelState: () => ({}),
+    text: () => (view.slash ? single : input).value(),
+  };
+  const families = new Set(["Latin", "Han", "Mono", "JetBrains Mono", "Noto Sans TC"]);
+  const render = (width, prefs) => {
+    view.reading = resolveAppearance({font_family: "Terminal", font_size: 17.5, font_weight: 550}, null, families, width, prefs);
+    const state = view.slash ? single : input, before = state.content(), selection = state.selected_range();
+    compose(view, {}, width);
+    assert.deepEqual(state.content(), before);
+    assert.deepEqual(state.selected_range(), selection);
+    assert.equal(nodes.get("send").size, 29);
+    assert.equal(nodes.get("prompt-symbol").h, Math.max(29, view.reading.line));
+    const q = nodes.get(native);
+    return [q.font_family, q.font_weight, q.text_size, q.line_height, q.min_h];
+  };
+  const custom = { latin: "Latin", cjk: "Han", code: "Mono", size: 19, weight: 600, leading: 1.5 };
+  for (const width of [410, 950]) {
+    input.set_value("");
+    assert.deepEqual(render(width, {}), ["JetBrains Mono", 400, 14, "24px", 24]);
+    input.set_value("SSH 比對\n第二行");
+    input.set_selected_range({start: 1, end: 3});
+    assert.deepEqual(render(width, {}), ["Noto Sans TC", 400, 14, "24px", 48]);
+    assert.deepEqual(render(width, custom), ["Han", 600, 19, "28.5px", 57]);
+    assert.deepEqual(render(width, { ...custom, follow: true }), ["Terminal", 550, 17.5, "28px", 56]);
+    input.set_value("agent-console");
+    assert.deepEqual(render(width, custom), ["Latin", 600, 19, "28.5px", 28.5]);
+    view.slash = true;
+    single.set_value("/review 中文");
+    assert.deepEqual(render(width, custom), ["Han", 600, 19, "28.5px", 28.5]);
+    single.set_value("/review");
+    assert.deepEqual(render(width, {size: 15}), ["JetBrains Mono", 400, 15, "26px", 26]);
+    view.slash = false;
+  }
+  input.set_value(content.messageToContent("[Image 1]", ["test.png"]));
+  assert.deepEqual(render(460, {size: 11, leading: 1.3}).slice(3), ["20px", 20]);
+  input.set_value("a\n".repeat(12));
+  assert.equal(render(460, {size: 24}).at(-1), 180);
 });
 
 async function readingPanel() {

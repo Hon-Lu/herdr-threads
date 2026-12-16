@@ -26,7 +26,9 @@ test("The approved rail leaves equal prose widths in wide and narrow panes", () 
     assert.equal(style.weight, 400);
   }
   assert.equal(consoleTheme({canvas:"#111113"}).inlineInk, "#8bd5e2");
+  assert.equal(consoleTheme({canvas:"#111113"}).codeInk, "#b1b9f9");
   assert.equal(consoleTheme({canvas:"#ffffff"}).inlineInk, undefined);
+  assert.equal(consoleTheme({canvas:"#ffffff"}).codeInk, undefined);
 });
 
 test("Reading overrides allow installed families and valid steps only", () => {
@@ -164,22 +166,85 @@ function timeline() {
       return api;
     } });
   };
-  const host = { LOOK, messageFont, turnLayout, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf, toolFields, codePreview, activeMark, otherMark, matchRanges, highlightMatches,
-    isMermaid: () => false, div: el, h_flex: el, v_flex: el, icon: el, svg: el, TextView: {markdown: el} };
+  const markdown = (id, md) => el().id(id).markdown(md);
+  const host = { LOOK, messageFont, turnLayout, inlineInk, baseName, fontFrom, scaled, mathCode, plainMd, toolState, toolTime, outputOf, toolFields, codePreview, activeMark, otherMark, matchRanges, highlightMatches,
+    isMermaid: () => false, div: el, h_flex: el, v_flex: el, icon: el, svg: el, TextView: {markdown} };
   const source = readFileSync(new URL("../threads/mods/agent-console/timeline.js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const { draw, prepareMotion } = new Function(...Object.keys(host), source + "\nreturn {draw, prepareMotion}")(...Object.values(host));
   const view = { pinned:true, folded:new Set(), open:new Set(), fileGroups:new Map(), scope:{}, p:{name:"Claude"} };
   const cx = { notify() { cx.calls++; }, calls:0, timer:{ after(_ms, fn) { timers.push(() => fn(cx)); } } };
-  const render = (records, visible = true) => {
+  const render = (records, visible = true, w = 760) => {
     const rows = presentPage(ledger(records, view));
     prepareMotion(view, rows, visible, cx);
     nodes.clear();
     active.length = 0;
-    for (const row of rows) draw(view, row, {}, 760);
+    for (const row of rows) draw(view, row, consoleTheme({canvas:"#111113"}), w);
   };
   return { render, view, cx, nodes, timers, active };
 }
+
+test("Inline code uses the terminal shade while normal prose and controls keep their colours", () => {
+  const { render, nodes } = timeline();
+  render([{ kind:"reply", key:"r", parts:[{md:"請執行 `git status`"}, {md:"結束"}] }]);
+  assert.equal(nodes.get("log-md_r_0").text_color, "#b1b9f9");
+  assert.equal(nodes.get("log-md_r_1").text_color, LOOK.reading.text);
+  assert.equal(consoleTheme({canvas:"#111113"}).inlineInk, "#8bd5e2");
+});
+
+test("A sub-agent speaks inside the turn, with a separate disclosure and selectable report", () => {
+  const { render, nodes, view, cx } = timeline();
+  const report = { kind:"hc", key:"h", from:{name:"reviewer",address:"t9"}, at:123, text:"已比對兩份檔案。\n\n完整記錄 <file> & ✓" };
+  const rows = [{kind:"user",key:"q",text:"Check"}, report, {kind:"reply",key:"r",text:"Done"}];
+  const id = "log-hc_h";
+  render(rows);
+  assert.equal(nodes.get("agent-" + id).border_color, "#44746c");
+  assert.equal(nodes.get("agent-" + id).pl, 13);
+  assert.equal(nodes.get("sender-" + id).child, "reviewer");
+  assert.equal(nodes.get("sender-" + id).text_color, "#83d9ca");
+  assert.equal(nodes.get("preview-" + id).child, "已比對兩份檔案。");
+  assert.ok(nodes.has("fold-" + id));
+  assert.equal(nodes.has(id + "-body"), false);
+  nodes.get(id).on_click({}, cx);
+  assert.deepEqual([...view.open], ["hc|h"]);
+  assert.equal(view.folded.size, 0);
+  render(rows);
+  const full = nodes.get(id + "-body");
+  assert.equal(nodes.has("preview-" + id), false);
+  assert.equal(full.markdown, plainMd(report.text));
+  assert.equal(full.raw_html, false);
+  full.on_selection_change({text:"完整記錄"}, cx);
+  assert.equal(view.selection.source, "reviewer");
+  assert.equal(view.selection.text, "完整記錄");
+  nodes.get(id).on_click({}, cx);
+  assert.equal(view.selection, null);
+  render(rows);
+  assert.equal(nodes.has("preview-" + id), true);
+  render([{...report,notice:true}]);
+  assert.equal(nodes.has("agent-" + id), false);
+  assert.ok(nodes.has("right-" + id));
+});
+
+test("A short report needs no toggle, long single lines fit narrow panes, and search opens the full text", () => {
+  const { render, nodes, view, cx } = timeline();
+  const short = { kind:"hc", key:"h", from:{address:"home/t1"}, text:"Done." };
+  const id = "log-hc_h";
+  render([short]);
+  assert.equal(nodes.get("sender-" + id).child, "home/t1");
+  assert.equal(nodes.get(id).on_click, undefined);
+  assert.equal(nodes.get(id + "-body").markdown, plainMd(short.text));
+  const long = { ...short, text:"測試結果".repeat(12) + " needle" };
+  render([long], true, 280);
+  nodes.get("preview-" + id).on_click({}, cx);
+  assert.ok(view.open.has("hc|h"));
+  const hits = findEntries(ledger([long]), "needle");
+  view.search = {query:"needle",hits,at:0};
+  render([long], true, 280);
+  assert.ok(nodes.get(id + "-body").highlight_range > 0);
+  assert.equal(nodes.has("preview-" + id), false);
+  render([short], true, 280);
+  assert.equal(nodes.get(id).on_click, undefined);
+});
 
 test("Only new rows fade, with a single wake-up per batch and none when reading history", () => {
   const {render, view, cx, nodes, timers} = timeline();
