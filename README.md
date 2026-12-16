@@ -54,8 +54,8 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   In **Settings > Look > Chat appearance**, **Default** gives messages their own 14 px type.
   **Follow terminal** matches the terminal font, size and weight. Both keep the reading column centred.
   Mermaid diagrams in a reply are drawn as pictures (a click shows one large, Show source its
-  text; drawing them needs Node.js), and math shows as its TeX source. Your own messages show as you typed them. A pasted or dropped picture sits where the cursor was, and
-  a click on one shows it large (Ctrl+wheel or − + zoom, drag to move); each agent keeps its own
+  text; drawing them needs Node.js), and math shows as its TeX source. Your own messages show as you typed them. Paste a screenshot on Windows or macOS, or drag in a picture.
+  It appears at the cursor. Click to enlarge it (Ctrl+wheel or − + zoom, drag to move); each agent keeps its own
   unsent text when you switch between them; Esc right after sending takes the message back into the box, as in
   the terminal. Messages sent while Claude works wait in a queue you can
   edit, steer in now or remove. Permission questions, Claude's multiple-choice questions and plans
