@@ -9,6 +9,7 @@
 import { exec, appHome, home, readTextFile, writeTextFile, window, layoutOptions } from "herdr";
 import { mkdir, unlink, writeFile } from "fs/promises";
 import { wrapSettings, unwrapSettings } from "./usage.js";
+import { nodeBin } from "../../nodebin.js";
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 const HERE = () => `${slash(appHome())}/mods/terminal-chat/providers/claude`;
@@ -76,8 +77,9 @@ async function works(cmd, args, want) {
 async function findRunner() {
   if (runner) return runner;
   const dir = HERE();
-  if (await works("node", ["--version"])) {
-    return (runner = { command: (d) => `node "${dir}/usage-relay.cjs" "${d}"`, ask: (a) => exec("node", [`${dir}/usage-relay.cjs`, ...a], { timeout: 8000 }) });
+  const node = await nodeBin();
+  if (await works(node, ["--version"])) {
+    return (runner = { command: (d) => `${node === "node" ? "node" : `"${node}"`} "${dir}/usage-relay.cjs" "${d}"`, ask: (a) => exec(node, [`${dir}/usage-relay.cjs`, ...a], { timeout: 8000 }) });
   }
   for (const py of ["python3", "python"]) {
     if (await works(py, ["-c", "print('ok')"], "ok")) {

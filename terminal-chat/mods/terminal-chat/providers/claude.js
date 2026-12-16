@@ -4,6 +4,7 @@
 // (claude/catalog.js and probe.cjs: Claude Code's own `initialize`), and the usage limits its
 // status line relay saves (claude/relay.js, claude/usage.js).
 import { exec, readTextFile, writeTextFile, home } from "herdr";
+import { nodeBin } from "../nodebin.js";
 import { readdir, mkdir, unlink } from "fs/promises";
 import { isClaude, buildTimeline, askQuestions, askAnswers, modelLabel } from "./claude/parse.js";
 import { parseDialog, dialogOn, background, spinner, statusLine, dialogKind, promptBody, optionLabel } from "./claude/live.js";
@@ -22,7 +23,7 @@ async function askCommands(cwd, { dataDir, modDir, late = false }) {
   await mkdir(dataDir, { recursive: true }).catch(() => null);
   // A file run by its path (probe.cjs), not a program passed inline: virus scanners flag those.
   // `late`: asked again 8 s in, when the MCP servers have connected (their prompts are commands).
-  const r = await exec("node", [`${modDir}/providers/claude/probe.cjs`, cwd, out, ...(late ? ["8000"] : [])], { timeout: late ? 50000 : 40000 }).catch(() => null);
+  const r = await exec(await nodeBin(), [`${modDir}/providers/claude/probe.cjs`, cwd, out, ...(late ? ["8000"] : [])], { timeout: late ? 50000 : 40000 }).catch(() => null);
   const text = r?.code === 0 ? await readTextFile(out).catch(() => null) : null;
   unlink(out).catch(() => null);
   let answer = null;

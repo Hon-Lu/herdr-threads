@@ -18,6 +18,7 @@ import { menuItems, menuOf, fileItems, effortsOf, effortAt, stepAt, modelName, M
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
 import { chatTheme, readingColumn, resolveAppearance } from "./appearance.js";
+import { nodeBin } from "./nodebin.js";
 import { items as listItems, draw, gapOf, padOf, idOf, setFont, font, fs, TS, diagramColors, skeleton } from "./timeline.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
@@ -42,7 +43,7 @@ const modDir = () => `${appHome().replace(/\\/g, "/")}/mods/terminal-chat`;
 // Mermaid diagrams, made once each for every chat (mermaid.js).
 let diagrams = null;
 const diagramsOf = () => diagrams ??= new Diagrams({
-  dir: `${dataDir()}/mermaid`, script: `${modDir()}/mermaid/render.cjs`, exec,
+  dir: `${dataDir()}/mermaid`, script: `${modDir()}/mermaid/render.cjs`, exec: async (cmd, args, opts) => exec(cmd === "node" ? await nodeBin() : cmd, args, opts),
   readText: (p) => readFile(p, "utf8"), writeText: (p, s) => writeFile(p, s),
   mkdir: (p) => mkdir(p, { recursive: true }), unlink: (p) => unlink(p),
 });
