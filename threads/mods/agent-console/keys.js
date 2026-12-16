@@ -1,11 +1,11 @@
-// Agent Console: which of ↑ ↓ Tab Esc the composer takes for itself right now. The textarea binds
+// Agent Console: which keys the composer takes for itself right now. The textarea binds
 // them as its own actions before any key handler hears them, so ours are bound under key-context
 // flags (`AgentConsoleUp > Input`…) that render sets only while we want the key. A key we don't
 // want is then never ours: the textarea moves its cursor as usual. Handing a bound action back
 // (cx.propagate) doesn't reach the textarea in Herdr: it ends at Herdr's command fallback,
 // "agent-console-up failed: unknown command".
 
-export const KEYS = ["up", "down", "left", "right", "tab", "escape", "shift-tab", "ctrl-f"];
+export const KEYS = ["up", "down", "left", "right", "tab", "escape", "shift-tab", "ctrl-f", "enter", "ctrl-enter"];
 export const flagOf = (key) => `AgentConsole${key.split("-").map((p) => p[0].toUpperCase() + p.slice(1)).join("")}`;
 
 /** Bind history only on the first/last logical line of an unselected draft. Native

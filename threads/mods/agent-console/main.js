@@ -1152,6 +1152,12 @@ export default class AgentConsole extends View {
 
   composerKeys(box) {
     const keys = this.wantedKeys();
+    // A native textarea inserts a newline over the selection before "submit".
+    // Take Enter first, leaving Shift+Enter and single-line fields to GPUI.
+    if (!this.slash && !this.search && !this.menu?.fontKey) {
+      keys.add("enter");
+      keys.add("ctrl-enter");
+    }
     if (!this.menu && !this.slash && !this.search) {
       if (this.promptCaret?.input !== this.input || this.promptCaret.text !== this.input.value()) this.rememberCaret();
       // Keep fast repeat on an empty prompt and a freshly recalled entry.
@@ -1173,7 +1179,12 @@ export default class AgentConsole extends View {
       }
       this.keyDown(e, cx);
     };
-    for (const key of KEYS) box.on_action(`agent-console-${key}`, (_e, cx) => dispatch({ keystroke: key }, cx));
+    for (const key of KEYS) box.on_action(`agent-console-${key}`, (_e, cx) => {
+      if (key === "enter" || key === "ctrl-enter") {
+        cx.stop_propagation();
+        this.submit(cx, { steer: key === "ctrl-enter" });
+      } else dispatch({ keystroke: key }, cx);
+    });
     return box.key_context(keyContext(keys)).on_key_down(dispatch)
       .on_key_up((e, cx) => this.promptMoved(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.promptMoved(null, cx));

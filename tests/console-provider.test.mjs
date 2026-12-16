@@ -775,7 +775,7 @@ check("mermaid: answers read", [entryOf('{"w":10,"h":5}', "d/a.svg"), entryOf('{
   check("keys: escape cancels a question on screen", w({ text: "x", asking: true }), "escape");
   check("keys: nothing to take", w({ text: "x" }), "");
   check("keys: context flags", keyContext(new Set(["up", "escape"])), "AgentConsole AgentConsoleUp AgentConsoleEscape");
-  check("keys: bindings only under the flags", keyBindings().map((b) => b.context), ["AgentConsoleUp > Input", "AgentConsoleDown > Input", "AgentConsoleLeft > Input", "AgentConsoleRight > Input", "AgentConsoleTab > Input", "AgentConsoleEscape > Input", "AgentConsoleShiftTab > Input", "AgentConsoleCtrlF > Input", "AgentConsoleView"]);
+  check("keys: bindings only under the flags", keyBindings().map((b) => b.context), ["AgentConsoleUp > Input", "AgentConsoleDown > Input", "AgentConsoleLeft > Input", "AgentConsoleRight > Input", "AgentConsoleTab > Input", "AgentConsoleEscape > Input", "AgentConsoleShiftTab > Input", "AgentConsoleCtrlF > Input", "AgentConsoleEnter > Input", "AgentConsoleCtrlEnter > Input", "AgentConsoleView"]);
 }
 
 {

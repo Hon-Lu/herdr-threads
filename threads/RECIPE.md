@@ -592,6 +592,8 @@ and their running terminal. Peek and the panel keep showing the terminal itself.
   prompt. On the last line of a recalled prompt, ↓ moves forward. Keep consecutive
   recalls working until the user moves the caret or edits the text. Restore the
   original selection, chips and quote when returning to the draft.
+- **Prompt editing.** Enter and Ctrl+Enter submit the draft before the textarea can
+  insert a newline or replace selected text. Shift+Enter inserts a line break.
 - **While working.** Enter queues an ordinary follow-up locally. Ctrl+Enter or **Steer now**
   sends it to the running terminal, which can read it at the next step. Show both actions
   beside the input or just below it in narrow panes. A queued message can be edited, removed

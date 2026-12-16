@@ -16,7 +16,7 @@ import { backgroundTasks } from "../threads/mods/agent-console/providers/claude/
 import * as screen from "../threads/mods/agent-console/providers/claude/live.js";
 import { projectSlug, isClaude, buildTimeline, modelLabel } from "../threads/mods/agent-console/providers/claude/parse.js";
 import { fallbackCatalog, opensInTerminal, withFound } from "../threads/mods/agent-console/providers/claude/catalog.js";
-import { wantedKeys, KEYS, keyContext, flagOf } from "../threads/mods/agent-console/keys.js";
+import { wantedKeys, KEYS, keyContext, bindings } from "../threads/mods/agent-console/keys.js";
 
 const source = (file) => readFileSync(new URL("../threads/mods/agent-console/" + file, import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class").replace(/^export /gm, "");
@@ -897,20 +897,87 @@ function promptKeys({ view: v, cx }) {
   cx.notify = () => { dirty = true; };
   function render() { dirty = false; v.composerKeys(box); }
   function caret(start, end = start) { v.input.set_selected_range({ start, end }); }
+  function bindingFor(key) {
+    if (dirty) render();
+    return bindings().find(b => b.keystroke === key && flags.some(flag => b.context === flag + " > Input"));
+  }
   render();
   return {
+    bindingFor,
     release(k) { release({ keystroke: k }, cx); },
     click(pos) { caret(pos); mouseUp?.({}, cx); },
     press(k, target, extra = {}) {
-      if (dirty) render();
-      if (flags.includes(flagOf(k))) actions.get("agent-console-" + k)({}, cx);
-      else if (target != null) caret(target);
+      const binding = bindingFor(k);
+      if (binding) actions.get(binding.action)({}, cx);
+      else if (["enter", "ctrl-enter", "shift-enter"].includes(k)) {
+        // GPUI edits a multiline input before delivering its native submit event.
+        const { start, end } = v.input.selected_range(), text = v.input.value();
+        v.input.set_value(text.slice(0, start) + "\n" + text.slice(end));
+        caret(start + 1);
+        v.input.fire("change", {}, cx);
+        v.input.fire("submit", { shift: k === "shift-enter", secondary: k === "ctrl-enter" }, cx);
+      } else if (target != null) caret(target);
       if (extra.redraw || (dirty && !extra.held)) render();
       if (!extra.held) release?.({ keystroke: k, ...extra }, cx);
       return [v.histAt, v.input.selected_range().start];
     },
   };
 }
+
+test("Submit from mid-line preserves the entire draft locally and over SSH", async () => {
+  for (const create of [fixture, remoteFixture]) {
+    for (const [text, start, end] of [["ab", 1, 1], ["回頭補字再送出", 2, 4], ["一行\n\n再來 💡 ok", 9, 9]]) {
+      const f = await create(), v = f.view;
+      v.makeInputs("Claude");
+      v.setText(text, f.cx);
+      v.input.set_selected_range({ start, end });
+      promptKeys(f).press("enter");
+      await f.finish();
+      assert.deepEqual(f.writes, [["send", v.addr, text]]);
+    }
+  }
+});
+
+test("Shift+Enter edits the text once, then Enter queues it and Ctrl+Enter steers it intact", async () => {
+  const f = await fixture(), v = f.view;
+  v.makeInputs("Claude");
+  f.status = "working"; await f.step();
+  v.setText("上下", f.cx);
+  v.input.set_selected_range({ start: 1, end: 1 });
+  const keys = promptKeys(f);
+  keys.press("shift-enter");
+  assert.equal(v.input.value(), "上\n下");
+  assert.deepEqual(v.queue(), []);
+  keys.press("enter");
+  assert.deepEqual(v.queue(), [{ text: "上\n下", images: [] }]);
+  v.setText("send now", f.cx);
+  v.input.set_selected_range({ start: 2, end: 6 });
+  keys.press("ctrl-enter");
+  await f.finish();
+  assert.deepEqual(f.writes, [["send", "t1", "send now"]]);
+});
+
+test("Enter leaves selected text and image chips intact if sending is unavailable", async () => {
+  const f = await fixture(), v = f.view;
+  v.makeInputs("Claude");
+  v.setText("a[Image 1]b", f.cx, ["C:/demo.png"]);
+  v.input.set_selected_range({ start: 0, end: v.input.value().length });
+  const before = v.snapshot();
+  v.uploading = true;
+  promptKeys(f).press("enter");
+  assert.deepEqual(v.snapshot(), before);
+  assert.deepEqual(f.writes, []);
+});
+
+test("Prompt submit bindings leave single-line fields and Shift+Enter to the editor", async () => {
+  const f = await fixture(), v = f.view;
+  assert.equal(promptKeys(f).bindingFor("shift-enter"), undefined);
+  for (const state of [{ slash: true }, { search: {} }, { menu: { kind: "reading", fontKey: "latin" } }]) {
+    Object.assign(v, { slash: false, search: null, menu: null }, state);
+    const keys = promptKeys(f);
+    for (const key of ["enter", "ctrl-enter"]) assert.equal(keys.bindingFor(key), undefined);
+  }
+});
 
 test("Prompt arrows reverse direction and reach history after native moves without a text change", async () => {
   const f = await fixture(), v = f.view;

@@ -179,6 +179,9 @@ across a link to select text or use the file list below the reply. Agent Console
 rechecks the file on the agent's machine before opening it. Unverified names stay
 as text. It never guesses from a bot's working folder.
 
+Press Enter to submit the entire draft, even if the cursor is in the middle of a
+line or you have text selected. Shift+Enter inserts a line break at the cursor.
+
 While Claude works, choose how to follow up.
 
 - **Queue** (Enter) holds a message locally until Claude finishes. Edit or remove queued
