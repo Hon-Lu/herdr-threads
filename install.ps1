@@ -2,46 +2,78 @@
 #   .\install.ps1          sync the shared model into each mod, then copy everything
 #   .\install.ps1 -Sync    only sync (for committing): threads/shared/*.js into the mods, the icons
 #                          into the mods also shared on their own, and those mods into their
-#                          folders at the repo's top (terminal-chat/, herdr-claude-bot/, threads-files/, threads-new/)
+#                          folders at the repo's top (timeline-terminal-chat/, terminal-chat/, herdr-claude-bot/, threads-files/, threads-new/)
 param([switch]$Sync)
 $ErrorActionPreference = 'Stop'
 $repo = Join-Path $PSScriptRoot 'threads'
 $home_ = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $HOME '.config\herdr-app' }
 
+# Regenerate only known folders under this checkout. Never follow a link when
+# replacing a package, moving old data or retiring a previous installation.
+function Assert-ThreadsFolder($Root, $Path) {
+  $base = (Resolve-Path -LiteralPath $Root).ProviderPath.TrimEnd('\', '/')
+  $limit = $base + [IO.Path]::DirectorySeparatorChar
+  $full = [IO.Path]::GetFullPath($Path)
+  if (-not $full.StartsWith($limit, [StringComparison]::OrdinalIgnoreCase)) { throw "Unexpected folder: $Path" }
+  for ($part = $full; $part -ne $base; $part = [IO.Path]::GetDirectoryName($part)) {
+    if ((Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw "Linked folder: $part"
+    }
+  }
+  if (Test-Path -LiteralPath $full) {
+    $target = (Resolve-Path -LiteralPath $full).ProviderPath
+    if ($target -ne $full -or (Get-ChildItem -LiteralPath $full -Recurse -Force -Attributes ReparsePoint)) { throw "Unexpected tree: $full" }
+  }
+}
+
 # One model, copied beside each mod that uses it (Herdr mods can't import across folders).
 $users = 'threads-sidebar', 'threads-header', 'threads-details', 'threads-panel', 'threads-agents', 'threads-new', 'threads-menu', 'threads-files', 'threads-mentions', 'threads-goto', 'threads-peek', 'threads-update', 'threads-strays'
 $shared = Get-ChildItem (Join-Path $repo 'shared') -Filter *.js
 foreach ($m in $users) { foreach ($f in $shared) { Copy-Item -Force $f.FullName (Join-Path $repo "mods\$m\$($f.Name)") } }
-# The chat's look (sizes, corners, motion) also draws the header's Chat | Terminal switch.
-Copy-Item -Force (Join-Path $repo 'mods\terminal-chat\look.js') (Join-Path $repo 'mods\threads-header\look.js')
+# The two independent packages can both encounter the same Claude status line.
+foreach ($m in 'terminal-chat', 'timeline-terminal-chat') {
+  Get-ChildItem -LiteralPath (Join-Path $repo 'claude-usage') -Filter *.js | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Force -Destination (Join-Path $repo "mods\$m\providers\claude\$($_.Name)")
+  }
+}
+# The header keeps the same switch geometry regardless of the current view.
+Copy-Item -Force (Join-Path $repo 'mods\timeline-terminal-chat\look.js') (Join-Path $repo 'mods\threads-header\look.js')
 
 # Mods also shared on their own, for any layout: each carries a copy of threads-sidebar's icons
 # (the source), and the repo's top folder of the same name holds a copy of the mod.
-$solo = 'terminal-chat', 'herdr-claude-bot', 'threads-files', 'threads-new'
+$solo = 'timeline-terminal-chat', 'terminal-chat', 'herdr-claude-bot', 'threads-files', 'threads-new'
 foreach ($m in $solo) {
   $icons = Join-Path $repo "mods\$m\icons"
-  if (Test-Path $icons) { Remove-Item -Recurse -Force $icons }
+  Assert-ThreadsFolder $PSScriptRoot $icons
+  if (Test-Path -LiteralPath $icons) { Remove-Item -LiteralPath $icons -Recurse -Force }
   Copy-Item -Recurse (Join-Path $repo 'mods\threads-sidebar\icons') $icons
   $out = Join-Path $PSScriptRoot "$m\mods\$m"
-  if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+  Assert-ThreadsFolder $PSScriptRoot $out
+  if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
   New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
   Copy-Item -Recurse (Join-Path $repo "mods\$m") $out
 }
 if ($Sync) { Write-Host 'Synced' $shared.Count 'shared files into' $users.Count 'mods, and' $solo.Count 'mods into their own folders.'; return }
 
 if (-not (Test-Path $home_)) { throw "Herdr App home not found: $home_ (start Herdr once first)" }
+$home_ = (Resolve-Path -LiteralPath $home_).ProviderPath
 foreach ($d in 'mods', 'layouts', 'themes') { New-Item -ItemType Directory -Force (Join-Path $home_ $d) | Out-Null }
 
 # agent-chat became terminal-chat: its data moves first, before the new mod makes its own folder.
 $oldData = Join-Path $home_ 'data\agent-chat'
 $newData = Join-Path $home_ 'data\terminal-chat'
-if ((Test-Path $oldData) -and -not (Test-Path $newData)) { Move-Item $oldData $newData }
+if ((Test-Path $oldData) -and -not (Test-Path $newData)) {
+  Assert-ThreadsFolder $home_ $oldData
+  Assert-ThreadsFolder $home_ $newData
+  Move-Item -LiteralPath $oldData -Destination $newData
+}
 
 # Herdr reloads a mod at each save of one of its files, and may read a file while it is being
 # written (a mod that loaded half a file stays broken until one of its files changes again). So a
 # file is copied only when it differs, through a temporary name and a rename (never half there),
 # and each mod's main.js last, so its last reload finds the rest new already.
 $staging = Join-Path $home_ 'data\threads-install'
+Assert-ThreadsFolder $home_ $staging
 New-Item -ItemType Directory -Force $staging | Out-Null
 function Install-File($from, $to) {
   if ([IO.File]::Exists($to)) {
@@ -65,28 +97,52 @@ Install-File (Join-Path $repo 'layouts\threads.svg') (Join-Path $home_ 'layouts\
 # The installed layout file also changes at run time (the panel's watch tab): never copy it back here.
 Install-File (Join-Path $repo 'layouts\threads.json') (Join-Path $home_ 'layouts\threads.json')
 
-# Mods this layout no longer has (threads-preview became part of threads-files; threads-herdr-bot
-# became herdr-claude-bot; agent-chat became terminal-chat).
-foreach ($old in 'threads-preview', 'threads-herdr-bot', 'agent-chat') {
+# These retired mods have no status line scripts.
+foreach ($old in 'threads-preview', 'threads-herdr-bot') {
   $dir = Join-Path $home_ "mods\$old"
-  if (Test-Path (Join-Path $dir 'mod.json')) { Remove-Item -Recurse -Force $dir }
+  if (Test-Path -LiteralPath (Join-Path $dir 'mod.json')) {
+    Assert-ThreadsFolder $home_ $dir
+    Remove-Item -LiteralPath $dir -Recurse -Force
+  }
 }
 
-# The chat was once threads-chat. TRANSITION(0.2): "Usage limits in chat" turned
-# on then put mods/threads-chat/usage-relay.* in Claude Code's status line command, so while Claude's
-# settings.json still names that folder it keeps those files only (terminal-chat's, kept up to date);
-# turning the switch off and on again moves the command to terminal-chat's folder. Remove in 0.2.
-$oldChat = Join-Path $home_ 'mods\threads-chat'
-if (Test-Path $oldChat) {
-  $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
-  $claudeSettings = Join-Path $claudeDir 'settings.json'
-  $named = (Test-Path $claudeSettings) -and ([IO.File]::ReadAllText($claudeSettings) -match 'threads-chat[\\/]+usage-relay')
-  if ($named) {
-    Get-ChildItem -LiteralPath $oldChat -Force | Where-Object { $_.Name -notlike 'usage-relay.*' } | Remove-Item -Recurse -Force
-    foreach ($f in 'usage-relay.cjs', 'usage-relay.py', 'usage-relay.ps1') {
-      Install-File (Join-Path $repo "mods\terminal-chat\providers\claude\$f") (Join-Path $oldChat $f)
+# Retire old views only after both independent packages are installed. Preserve
+# user data and any relay paths that a running Claude process may still call.
+$modsRoot = Get-Item -LiteralPath (Join-Path $home_ 'mods')
+$archive = Get-Item -LiteralPath $staging
+foreach ($name in 'agent-console', 'agent-chat', 'threads-chat') {
+  $old = Join-Path $modsRoot.FullName $name
+  Assert-ThreadsFolder $home_ $old
+  if (Test-Path -LiteralPath $old) {
+    $folder = Get-Item -LiteralPath $old -Force
+  }
+  if ($archive.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected archive directory $archive" }
+  if (Test-Path -LiteralPath (Join-Path $old 'mod.json') -PathType Leaf) {
+    $backup = Join-Path $archive.FullName ("retired-" + $name + "-" + [IO.Path]::GetRandomFileName())
+    if ([IO.Path]::GetDirectoryName($backup) -ne $archive.FullName -or (Test-Path -LiteralPath $backup)) {
+      throw "Unexpected archive path $backup"
     }
-  } else { Remove-Item -Recurse -Force $oldChat }
+    Assert-ThreadsFolder $home_ $backup
+    Move-Item -LiteralPath $folder.FullName -Destination $backup
+    Write-Host "Retired $name. Backup: $backup"
+  } else {
+    # Resume if installation stopped after the move but before copying the relays.
+    $saved = Get-ChildItem -LiteralPath $archive.FullName -Directory -Filter "retired-$name-*" |
+      Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $saved) { continue }
+    $backup = $saved.FullName
+  }
+  $replacement = if ($name -eq 'agent-console') { 'timeline-terminal-chat' } else { 'terminal-chat' }
+  foreach ($part in '', 'providers\claude') {
+    $base = if ($part) { Join-Path $backup $part } else { $backup }
+    $to = if ($part) { Join-Path $old $part } else { $old }
+    foreach ($file in 'usage-relay.cjs', 'usage-relay.py', 'usage-relay.ps1') {
+      if (Test-Path -LiteralPath (Join-Path $base $file) -PathType Leaf) {
+        Install-File (Join-Path $repo "mods\$replacement\providers\claude\$file") (Join-Path $to $file)
+      }
+    }
+  }
 }
 
 # Keys: add the "layout:threads" section once, as text, leaving the rest of keys.json as it is.

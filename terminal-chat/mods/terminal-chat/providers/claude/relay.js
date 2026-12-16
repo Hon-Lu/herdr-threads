@@ -1,71 +1,31 @@
-// "Usage limits in chat": puts the chat's status line relay in front of Claude Code's own status
-// line command when on, and puts the person's setting back when off (the text rules are in
-// usage.js). The switch is the layout's "usage_limits" option where the layout has one (Threads,
-// in Settings > Look), else the chat's own (data/terminal-chat/options.json, from the usage card); a
-// layout's value is kept as the chat's own too, so another layout doesn't turn it off. Each change
-// reads the file, backs it up and writes only if it still reads the same; the state kept in
-// data/terminal-chat/usage/relay.json says what was there before. Every copy of the mod may try; each
-// module does one change at a time.
-import { exec, appHome, home, readTextFile, writeTextFile, window, layoutOptions } from "herdr";
-import { mkdir, unlink, writeFile } from "fs/promises";
-import { wrapSettings, unwrapSettings } from "./usage.js";
+// Agent Chat owns its display switch. Claude Code has just one status line.
+import { exec, appHome, home, readTextFile, window } from "herdr";
 import { nodeBin } from "../../nodebin.js";
+import { createCollector } from "./collector.js";
+import { readSaved } from "./usage.js";
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 const HERE = () => `${slash(appHome())}/mods/terminal-chat/providers/claude`;
 const DATA = () => `${slash(appHome())}/data/terminal-chat`;
 /** Where the relay keeps one file per session (<session id>.json). */
 export const usageDir = () => `${DATA()}/usage`;
-const STATE = () => `${usageDir()}/relay.json`;
-// TRANSITION(0.2): the chat was threads-chat before 0.2 (never released, but installed): a relay
-// turned on then runs mods/threads-chat/usage-relay.* (install.ps1 keeps those files) and saves into
-// data/threads-chat/usage, its state there too. Read from both; the old command stays as it is until
-// the person turns the switch off and on again. 0.2 起移除
-const OLD_DIR = () => `${slash(appHome())}/data/threads-chat/usage`;
+let controller;
+const relay = () => controller ??= createCollector("terminal-chat", locate);
+export const loadOwnSwitch = again => relay().load(again);
+export const setOwnSwitch = on => relay().set(on);
+export const syncRelay = (...args) => relay().sync(...args);
+export const relayResult = () => relay().result();
+export const layoutSwitch = () => relay().option() != null;
+export const limitsOn = () => relay().option() ?? relay().own();
+export const ownSwitch = () => relay().own();
 
-// The chat's own switch, for layouts without the option: read once, then kept here.
-let own = null;
-const OPTIONS = () => `${DATA()}/options.json`;
-/** Reads the chat's own switch (once; again with `again`). */
-export async function loadOwnSwitch(again = false) {
-  if (own != null && !again) return own;
-  let j = null;
-  try { j = JSON.parse((await readTextFile(OPTIONS())) ?? "null"); } catch { j = null; }
-  own = j?.usage_limits === true;
-  return own;
-}
-/** The chat's own switch: true / false, or null before it is read. */
-export const ownSwitch = () => own;
-/** Sets the chat's own switch (the usage card's Turn on / Turn off). */
-export async function setOwnSwitch(on) {
-  own = Boolean(on);
-  await mkdir(DATA(), { recursive: true }).catch(() => null);
-  const before = await readTextFile(OPTIONS()).catch(() => null);
-  let j = {};
-  try { j = JSON.parse(before ?? "{}") ?? {}; } catch { j = {}; }
-  if (j.usage_limits === own) return;
-  await writeFile(OPTIONS(), JSON.stringify({ ...j, usage_limits: own }, null, 2)).catch(() => null);
-}
-
-/** Whether the layout has the switch (Threads' Settings > Look option). */
-export const layoutSwitch = () => { try { return "usage_limits" in (layoutOptions() ?? {}); } catch { return false; } };
-/** Whether the switch is on: the layout's option where it has one (kept as the chat's own as well),
- *  else the chat's own; null while the chat's own isn't read yet (nothing changes until it is). */
-export function limitsOn() {
-  if (layoutSwitch()) {
-    const on = layoutOptions().usage_limits === true;
-    if (own !== on) setOwnSwitch(on);
-    return on;
-  }
-  return own;
-}
-
-/** What the relay saved for a session: the newer of its file here and in the old folder. */
+// Match the complete session id before comparing latest snapshots in this installation.
 export async function readUsage(session) {
-  if (!session) return null;
-  const texts = await Promise.all([usageDir(), OLD_DIR()].map((d) => readTextFile(`${d}/${session}.json`).catch(() => null)));
-  const at = (t) => { try { return Number(JSON.parse(t)?.at) || 0; } catch { return 0; } };
-  return texts.filter(Boolean).sort((a, b) => at(b) - at(a))[0] ?? null;
+  if (!/^[a-zA-Z0-9_-]+$/.test(session ?? "") || /^relay$/i.test(session)) return null;
+  const names = ["terminal-chat", "timeline-terminal-chat", "agent-console", "threads-chat", "agent-chat"];
+  const texts = await Promise.all(names.map(name => readTextFile(`${slash(appHome())}/data/${name}/usage/${session}.json`).catch(() => null)));
+  const valid = texts.map(text => ({ text, value: readSaved(text) })).filter(x => x.value?.session === session);
+  return valid.sort((a, b) => b.value.at - a.value.at)[0]?.text ?? null;
 }
 
 // The program the relay runs with, found once: node, python3, python, then PowerShell on Windows
@@ -98,66 +58,22 @@ async function findRunner() {
 /** Claude's user settings: CLAUDE_CONFIG_DIR's when set where Herdr runs, else ~/.claude's.
  *  The card can reuse a successful lookup. Installing the relay always checks again. */
 let userFile = null;
-export async function settingsPath(r) {
+export async function settingsPath(r, required = false) {
   if (!r && userFile) return userFile;
   r ??= await findRunner();
   const out = r ? await r.ask(["--config-dir"]).catch(() => null) : null;
+  if (required && out?.code !== 0) throw new Error("Unable to verify Claude’s configuration folder.");
   const dir = out?.code === 0 ? out.stdout.trim() : "";
   const path = `${slash(dir || `${home()}/.claude`)}/settings.json`;
   if (out?.code === 0) userFile = path;
   return path;
 }
 
-async function readFrom(file) {
-  try { const j = JSON.parse(await readTextFile(file) ?? "null"); return j && typeof j === "object" ? { ...j, file } : null; } catch { return null; }
-}
-// TRANSITION(0.2): the state a threads-chat relay left in the old folder; 0.2 起移除
-async function readState() { return (await readFrom(STATE())) ?? (await readFrom(`${OLD_DIR()}/relay.json`)); }
-const stamp = (d = new Date()) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${[d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join("")}`;
-
-async function turnOn() {
+async function locate() {
+  if (/["$`%\r\n]/.test(appHome())) throw new Error("Unsupported characters in the Herdr folder path.");
   const r = await findRunner();
-  if (!r) return { error: "Saving the limits needs node, Python or PowerShell" };
-  const path = await settingsPath(r);
-  const before = await readTextFile(path).catch(() => null);
-  const w = wrapSettings(before, r.command(usageDir()));
-  if (w.error) return w;
-  await mkdir(usageDir(), { recursive: true }).catch(() => null);
-  // In already (another window did it, or the state was lost): off still finds it.
-  if (w.same) { if (!(await readState())) await writeFile(STATE(), JSON.stringify({ settings: path }, null, 2)); return { ok: true, path }; }
-  let backup = null;
-  if (before != null) { backup = `${usageDir()}/settings-${stamp()}.json`; await writeFile(backup, before); }
-  await writeTextFile(path, w.text, before);
-  await writeFile(STATE(), JSON.stringify({ settings: path, original: w.original, before, wrote: w.text, backup }, null, 2));
-  return { ok: true, path, backup };
+  if (!r) throw new Error("Saving the limits needs Node.js, Python or PowerShell.");
+  const path = await settingsPath(r, true);
+  if (!/^(?:[A-Za-z]:)?\//.test(path) || /[\r\n]/.test(path)) throw new Error("Claude’s configuration folder must be an absolute path.");
+  return { path, command: r.command(usageDir()) };
 }
-
-async function turnOff() {
-  const s = await readState();
-  if (!s?.settings) return { ok: true };
-  const now = await readTextFile(s.settings).catch(() => null);
-  let text = null;
-  // Untouched since: the file as it was, byte for byte. Changed since: only statusLine goes back.
-  if (now != null && now === s.wrote && s.before != null) text = s.before;
-  else if (now != null) {
-    const u = unwrapSettings(now, "original" in s ? s.original : undefined);
-    if (u.error) return u;
-    text = u.text ?? null;
-  }
-  if (text != null) await writeTextFile(s.settings, text, now);
-  await unlink(s.file ?? STATE()).catch(() => null);
-  return { ok: true, path: s.settings, restored: text != null };
-}
-
-let applied = null, running = null, last = null;
-/** Brings Claude's settings in line with the switch, once per change; `done(result)` after. */
-export function syncRelay(done) {
-  const want = limitsOn();
-  if (want == null) { loadOwnSwitch().then(() => { if (limitsOn() != null) syncRelay(done); }); return; }
-  if (want === applied || running) return;
-  applied = want;
-  running = (want ? turnOn() : turnOff()).catch((e) => ({ error: `Couldn't change Claude's status line: ${e?.message ?? e}` }))
-    .then((r) => { last = { ...r, on: want }; running = null; done?.(last); if (limitsOn() != null && limitsOn() !== applied) syncRelay(done); });
-}
-/** The last change's result: { ok | error, on, path, backup }. */
-export const relayResult = () => last;

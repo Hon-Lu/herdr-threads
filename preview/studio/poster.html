@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=1600">
+<title>Herdr preview</title>
+<style>
+* { box-sizing: border-box }
+html, body { width: 1600px; height: 1000px; margin: 0; overflow: hidden }
+body { font: 400 24px/1.25 "Segoe UI", sans-serif; position: relative; color: #fafafd }
+canvas { position: absolute; inset: 0 }
+header { position: absolute; z-index: 1; white-space: nowrap }
+h1, p { margin: 0 }
+h1 { letter-spacing: -.041em; line-height: 1.06; font-size: 88px; font-weight: 600; word-spacing: .028em }
+em { color: var(--ink); font-style: normal }
+h1 small { color: inherit; font-size: .78em; font-weight: 400; opacity: .65; vertical-align: 7% }
+figure { position: absolute; margin: 0; overflow: hidden; border-radius: 18px; background: #111113;
+  box-shadow: 0 0 0 1.5px #ffffff23, 0 24px 60px #0009, 0 4px 12px #0006 }
+img { display: block; width: 100%; height: auto }
+.a { background: radial-gradient(ellipse 52% 58% at 50% 41%,var(--glow),transparent),var(--base) }
+.a.threads { --base: #0e0e11 !important; --glow: #363742 !important; --ink: #aaacb9 !important }
+.a header { top: 26px; width: 100%; text-align: center }
+.a [data-label] { display: inline-flex; align-items: center; font-weight: 500; font-size: 16px; white-space: pre;
+  padding: 5px 15px; gap: 9px; background: #ffffff0f; box-shadow: inset 0 0 0 1px #ffffff12; border-radius: 30px; color: #e0dfdf }
+.a [data-label]::before { content: ""; background: var(--ink); width: 8px; height: 8px; border-radius: 50% }
+.a h1 { margin: 6px 0 10px }
+.a p { font-size: 24px; color: #c6c4cd; letter-spacing: -.015em }
+.a:not(.threads) h1 { font-family: Georgia, serif; font-weight: normal; letter-spacing: -.045em; margin-top: 12px }
+.a:not(.threads) em { font-style: italic }
+.a.timeline h1 { font-size: 79px; margin-bottom: 16px }
+.a.agent h1 { color: #fff5e8 }
+.a.agent p { color: #d5c7bb }
+.b { background: radial-gradient(ellipse 60% 68% at 85% 42%, var(--glow), transparent),
+     linear-gradient(130deg,var(--base),#0b0d13 60%) }
+.b header { left: 80px; top: 19px }
+.b h1 { font-size: 86px; letter-spacing: -.046em; font-weight: 620 }
+.b h1 em { font-weight: 480 }
+.b.timeline h1 { font-size: 80px; margin-bottom: 6px }
+.b.timeline em { font-size: .85em }
+.b p { color: #d7d9e3; font-size: 27px; margin: 6px 0 0 4px; letter-spacing: -.014em }
+.b figure { box-shadow: 0 36px 110px #0009,0 0 0 1px #ffffff29,0 0 0 7px #ffffff10, 0 0 0 8px #ffffff26;
+  border-radius: 16px }
+.c { color: var(--edge); background: var(--paper) }
+.c header { left: 46px; right: 46px; height: 150px; display: flex; align-items: center; justify-content: space-between }
+.c h1 { font-family: Georgia, serif; font-size: 94px; font-weight: 400; letter-spacing: -.045em; word-spacing: 4px }
+.c.timeline h1 { font-size: 86px }
+.c h1 em { color: inherit; font-style: italic }
+.c h1 small { font-size: .83em }
+.c p { font: 500 27px/1.32 "Segoe UI", sans-serif; letter-spacing: -.03em; border-left: 2px solid;
+  padding: 0 6px 0 26px }
+.c p b { font-weight: 650 }
+.c figure { box-shadow: 0 18px 48px #11112235, 0 0 0 1.5px #13151c65; border-radius: 22px 22px 0 0 }
+</style>
+<body>
+<canvas width="1600" height="1000"></canvas>
+<header><span data-label hidden></span><h1></h1><p></p></header>
+<figure><img alt=""></figure>
+<script>
+const $ = sel => document.querySelector(sel);
+
+// The same seed keeps the surface and the three strands identical on every export.
+function art(style, product) {
+  const ctx = $("canvas").getContext("2d");
+  let seed = 417;
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const grain = ctx.createImageData(1600,1000);
+  for (let i=0; i<grain.data.length; i+=4) {
+    const v = random() > .51 ? 255 : 0;
+    grain.data[i] = grain.data[i+1] = grain.data[i+2] = v;
+    grain.data[i+3] = Math.floor(random() * (style === "c" ? 10 : 5));
+  }
+  ctx.putImageData(grain,0,0);
+  if (style !== "b") return;
+  const gradient = ctx.createLinearGradient(810,0,1660,320);
+  gradient.addColorStop(0, product.color+"00");
+  gradient.addColorStop(.36,product.color);
+  gradient.addColorStop(.66,product.ink);
+  gradient.addColorStop(1,product.color);
+  ctx.strokeStyle = gradient;
+  function strand(band, t) {
+    ctx.beginPath();
+    if (band===0) {
+      ctx.moveTo(800,252+t*40);
+      ctx.bezierCurveTo(1080, 246-t*160, 1070, -55+t*49, 1380, 105-t*37);
+      ctx.bezierCurveTo(1535,185-t*80, 1560, 486-t*160, 1670, 515-t*82);
+    } else if (band===1) {
+      ctx.moveTo(815,250-t*48);
+      ctx.bezierCurveTo(1100,210-t*32, 1120,60+t*151, 1300,107-t*36);
+      ctx.bezierCurveTo(1435,142-t*176, 1490,2+t*100, 1654,126-t*86);
+    } else {
+      ctx.moveTo(986,-50-t*44);
+      ctx.bezierCurveTo(1255,56-t*90, 1180,158+t*84, 1380,176-t*30);
+      ctx.bezierCurveTo(1520,189-t*110, 1540,-29-t*47, 1650,-35-t*67);
+    }
+    ctx.stroke();
+  }
+  for (const band of [2,0,1]) {
+    for (let i=0; i<=29; i++) {
+      ctx.globalAlpha = band===2 ? .18 : .24+i*.011;
+      ctx.lineWidth = 1.15;
+      strand(band, i/29);
+    }
+    ctx.lineWidth=2;
+    ctx.globalAlpha=.85;
+    strand(band,1);
+  }
+}
+// Scale the frame uniformly. C brings the conversation forward and lets it run past the bottom.
+const layout = {
+  // pixels at 1600 × 1000, [width, y, top crop fraction, side crop fraction]
+  threads:  { a:[1466,222], b:[1510,193], c:[1528,150] },
+  timeline: { a:[1336,222], b:[1432,169], c:[1492,150,72/841] },
+  agent:    { a:[1344,228], b:[1440,173], c:[1492,150,72/841,40/1080] },
+};
+// A hidden app can return a well-formed PNG before the transcript or the panel has painted.
+// Check for green tool checks, blue links, and (on the layout) labels in both side columns.
+function checkFrame(img,id,style,story,draft) {
+  const w=img.naturalWidth, h=img.naturalHeight;
+  const [normal, detail] = {threads:[1810/919,1650/918],timeline:[1440/817,1120/841],agent:[1440/806,1080/841]}[id];
+  const aspect = style==="c" ? detail : normal;
+  if (Math.abs(w/h-aspect)>.006) throw Error(id+" frame does not match the requested window size");
+  const canvas = document.createElement("canvas");
+  canvas.width=w;
+  canvas.height=h;
+  const ctx=canvas.getContext("2d");
+  ctx.drawImage(img,0,0);
+  const data=ctx.getImageData(0,0,w,h).data;
+  let checks=0,links=0,left=0,right=0;
+  let mint=0,peach=0,code=0,header=0,prompt=0,skill=0;
+  for (let y=Math.floor(h*.14);y<h*.87;y++) {
+    for (let x=0;x<w;x++) {
+      const i=4*(y*w+x), r=data[i], g=data[i+1], b=data[i+2];
+      if (id==="threads" && (x<w*.2 || x>w*.75)) {
+        if (r>170 && g>170 && b>170) x<w*.2 ? left++ : right++;
+      } else {
+        if (r<80 && g>150 && b>75 && b<210) checks++;
+        if (y>h*.52 && b>165 && b-r>55) links++;
+        if (!story) continue;
+        // Ensure the first prompt and the scene's distinctive content are actually on screen.
+        if (y<h*.22 && r>175 && g>175 && b>175) prompt++;
+        if (y<h*.25 && Math.abs(r-237)<8 && Math.abs(g-197)<8 && Math.abs(b-137)<8) skill++;
+        if (y<h*.4 && r>85 && r<145 && g>190 && b>175 && b<235) mint++;
+        if (y<h*.4 && r>235 && g>135 && g<190 && b>85 && b<150) peach++;
+        if (y>h*.34 && r<16 && g<16 && b<18) code++;
+        if (y>h*.34 && r===42 && g===42 && b>=45 && b<49) header++;
+      }
+    }
+  }
+  if (story==="fix") {
+    // Check the send button and count the two thumbnails and inline tokens.
+    // A pair of separate runs is required, so one large thumbnail cannot pass.
+    let send=0;
+    const receipts=new Uint16Array(w), tokens=new Uint16Array(w);
+    const start=id==="threads" ? Math.floor(w*.19) : 0;
+    const end=id==="threads" ? Math.floor(w*.76) : w;
+    for (let y=Math.floor(h*.69);y<h*.96;y++) {
+      for (let x=start;x<end;x++) {
+        const i=4*(y*w+x),r=data[i],g=data[i+1],b=data[i+2];
+        if (Math.abs(r-32)<3 && Math.abs(g-36)<3 && Math.abs(b-43)<3) receipts[x]++;
+        if (r===42 && g===42 && b>=45 && b<=49) tokens[x]++;
+        if (x>w*.64 && r>80 && r<170 && g>135 && g<210 && b>=235) send++;
+      }
+    }
+    function runs(columns) {
+      let count=0,start=-1,last=-1;
+      for (let x=0;x<w;x++) {
+        if (columns[x]<h*.006) continue;
+        if (start<0 || x-last>3) {
+          if (start>=0 && last-start>=w*.014) count++;
+          start=x;
+        }
+        last=x;
+      }
+      if (start>=0 && last-start>=w*.014) count++;
+      return count;
+    }
+    if (draft==="image" && (runs(receipts)!==2 || runs(tokens)!==2))
+      throw Error("Expected two checkout images and two inline tokens in "+id);
+    if ((send>400)!==Boolean(draft) || (draft!=="image" && runs(receipts)>0))
+      throw Error("Unexpected composer in "+id+". Expected "+(draft || "empty")+" input.");
+  }
+  if (id==="threads" && (left<140 || right<140)) throw Error("Incomplete side panels");
+  if (!story && (checks<55 || links<65)) throw Error("Check "+id+" tool marks and file links");
+  if (story && prompt<30) throw Error("Missing first prompt in "+id+"/"+story);
+  if (story==="fix" && (checks<20 || code<40000)) throw Error("Missing tool summary or code in "+id);
+  if (story==="compare" && (mint<280 || peach<500)) throw Error("Missing chart thumbnails in "+id);
+  if (story==="review" && (header<10000 || links<65 || (id!=="agent" && skill<10)))
+    throw Error("Check "+id+" performance table, skill and link");
+}
+window.draw = async function({id, style, story, product, src, draft}) {
+  const body = document.body;
+  body.className = style+" "+id;
+  for (const [key, value] of Object.entries(product)) body.style.setProperty("--"+key, value);
+  art(style,product);
+  const head = $("h1");
+  head.replaceChildren(product.heading+" ");
+  if (id==="timeline") {
+    const dash = document.createElement("small");
+    dash.textContent = "- ";
+    head.append(dash);
+  }
+  const accent = document.createElement("em");
+  accent.textContent = product.accent;
+  head.append(accent);
+  $("[data-label]").textContent = product.label;
+  const desc = $("p");
+  desc.textContent = product.subtitle;
+  if (style==="c") {
+    const bold = document.createElement("b");
+    bold.textContent = product.spec;
+    desc.replaceChildren(bold, document.createElement("br"), product.blurb);
+  }
+  const [w, y, cut=0, trim=0] = layout[id][style];
+  const el = $("figure"), img = $("img");
+  Object.assign(el.style,{width:w+"px",left:(1600-w)/2+"px",top:y+"px"});
+  img.src = src;
+  await Promise.all([img.decode(), document.fonts.ready]);
+  checkFrame(img,id,style,story,draft);
+  const zoom = w/(1-2*trim);
+  img.style.width = zoom+"px";
+  img.style.marginLeft = -zoom*trim+"px";
+  img.style.marginTop = -Math.round(cut*img.naturalHeight*zoom/img.naturalWidth)+"px";
+  const bounds = el.getBoundingClientRect(), title = $("header").getBoundingClientRect();
+  const titleEnd = head.getBoundingClientRect().right;
+  if (title.bottom>y || title.right>1600 || (style==="c" && titleEnd > desc.getBoundingClientRect().left-20))
+    throw Error("The headline overlaps another element");
+  if (style!=="c" && bounds.bottom>994) throw Error("Clipped window footer");
+  const visible = Math.min(1000,bounds.bottom)-bounds.top;
+  return {name:head.textContent, width:w, top:y, coverage:Math.round(100*w*visible/1600000)};
+};
+</script>
+</body></html>

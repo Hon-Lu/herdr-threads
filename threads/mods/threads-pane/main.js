@@ -10,6 +10,13 @@ import { h_flex } from "gpui-base";
 import { panes, spaces, props, run, theme, home, layout, notify } from "herdr";
 
 
+// Multiple conversation panes can share one tab and terminal.
+function conversationTitle(p) {
+  if (p.mod === "timeline-terminal-chat") return p.name || "Timeline";
+  if (p.mod === "terminal-chat") return p.name || "Agent Chat";
+  return null;
+}
+
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
   if (!node || node.hidden) return null;
@@ -93,7 +100,7 @@ export default class Pane extends View {
     if (!p) return div();
     // A mod pane's title is the mod's folder name; its tab's name says more (a file tab is named after its file).
     const tabName = p.mod ? spaces().flatMap(s => s.tabs).find(c => c.id === p.tab)?.name : null;
-    const name = tabName || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
+    const name = conversationTitle(p) || tabName || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     // In a split tab the focused pane's header reads clearly and the others step back.
     const quiet = !p.focused && panes().filter(q => q.tab === p.tab).length > 1;
     const pic = icon(p.program, 14, quiet ? t.dim : t.muted);

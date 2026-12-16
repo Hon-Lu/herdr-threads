@@ -1,0 +1,44 @@
+// Console typography, colours and native menus. The header uses the same switch styling.
+// Motion is native (.transition / .spring run in Herdr, none of it in JS). The times follow
+// herdr-claude-chat's motion.js (MIT License, Copyright (c) 2026 Adam Entwistle): Herdr's ease-out
+// is a cubic that arrives sooner than a browser's, so a mock-up's time is taken 1.5 times; a spring
+// starts from the value it last had, so an element is drawn once at its start before its target moves.
+const CUBIC = 1.5;
+
+export const LOOK = {
+  color: {
+    card: 0.02,               // a tool card's fill: this much white in the chat's background (opaque)
+    line: "#ffffff17",        // a border: 9% white (a card, the box, a code block)
+    lineStrong: "#ffffff29",  // a card popped over the chat (a chip's menu): 16% white
+    codeInline: "#b9c0fa", skill: "#edc589", highlight: "#8bd5e2",
+    activity: { live: "#a4c1fa", unknown: "#d1b88b", failed: "#f0a19b", selected: "#2a3342",
+      card: "#222328", border: "#41444f", rule: "#34363e", action: "#aecafa" },
+    agent: "#83d9ca", agentLine: "#44746c", agentText: "#d6dae1",
+    selected: "#ffffff1c",
+  },
+  // Design spec v1: five corners (xs 4 a small tag, sm 8 a chip / button / row, md 12 a card / menu /
+  // code block, lg 16 the box / a message bubble, full a round button / pill), four text sizes as
+  // shares of the chat control size, space in 4 px steps, two border whites.
+  radius: { xs: 4, sm: 8, md: 12, lg: 16, full: 9999, card: 12, row: 8, menuRow: 8, seg: 8, segCell: 8, pill: 9999, cell: 9999 },
+  type: { body: 1, ui: 0.93, meta: 0.86, tiny: 0.8 },
+  reading: {
+    latin: "JetBrains Mono", cjk: "Noto Sans TC", code: "Consolas", codeSize: 12, tool: "JetBrains Mono",
+    size: 14, uiSize: 15, weight: 400, cjkWeight: 400, leading: 1.6, gap: 10, inset: 17,
+    // Match the middle of the stroke brightness distribution with Windows subpixel text.
+    text: "#e7e7ea", canvas: "#18181b", bubble: "#202023",
+  },
+  width: { pop: 300, popWide: 320, effort: 270 },   // a chip's card: as wide as its content needs
+  size: {
+    row: 32,                  // a card's row, a menu's row (at 14 px text)
+    mark: 16,                 // a row's leading icon
+    segCell: 26,              // a segmented row's cell
+    cellW: 32, cellH: 24,     // the switch's cells
+  },
+  space: { row: 8, rowX: 8, menuX: 12, cardPad: 4, cellGap: 2 },
+  motion: {
+    fade: { duration: Math.round(150 * CUBIC), easing: "ease-out" },   // a menu, a card: in
+    rise: 6,                                                           // px a new row or panel rises
+    pop: { response: 280, damping: 0.9 },                              // that rise, sprung
+    thumb: { response: 240, damping: 0.86 },                           // the switch's block
+  },
+};

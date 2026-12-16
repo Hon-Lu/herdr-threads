@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Timeline - Terminal Chat",
+  "overlay": { "width": 280, "height": 220 },
+  "palette": [{ "title": "Open Timeline - Terminal Chat", "command": "mod.open", "args": { "name": "timeline-terminal-chat" }, "words": "timeline terminal chat claude agent" }]
+}

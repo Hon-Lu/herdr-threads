@@ -1,0 +1,50 @@
+{
+  "threads": {
+    "name": "Herdr Threads",
+    "path": "threads",
+    "heading": "Herdr",
+    "accent": "Threads",
+    "label": "A layout for Herdr App",
+    "subtitle": "Every tab a thread. Every agent a real terminal.",
+    "blurb": "Your agents, side by side.",
+    "spec": "Herdr App layout",
+    "ink": "#a9b3ff",
+    "color": "#8883ff",
+    "paper": "#d8ddff",
+    "edge": "#252451",
+    "base": "#15161f",
+    "glow": "#454462"
+  },
+  "timeline": {
+    "name": "Timeline - Terminal Chat",
+    "path": "timeline-terminal-chat",
+    "heading": "Timeline",
+    "accent": "Terminal Chat",
+    "label": "A mod for Herdr App",
+    "subtitle": "Follow your agent turn by turn, locally or over SSH.",
+    "blurb": "Follow your agent turn by turn.",
+    "spec": "Local + SSH",
+    "ink": "#79e6d8",
+    "color": "#3acacc",
+    "paper": "#c1efde",
+    "edge": "#0a403d",
+    "base": "#0f1a1f",
+    "glow": "#265b59"
+  },
+  "agent": {
+    "name": "Agent Chat",
+    "path": "terminal-chat",
+    "heading": "Agent",
+    "accent": "Chat",
+    "label": "A mod for Herdr App",
+    "subtitle": "Switch between chat and terminal in the same session.",
+    "blurb": "One session, two views.",
+    "spec": "Local terminal",
+    "ink": "#ffac86",
+    "color": "#ff8052",
+    "paper": "#ffd6b7",
+    "edge": "#512919",
+    "base": "#201d1c",
+    "glow": "#70402c"
+  }
+}

@@ -10,7 +10,8 @@ Herdr's words: spaces, tabs, agents and sub-agents.
 | | What it is |
 | --- | --- |
 | [**threads**](threads) | The layout: a thread list on the left, a header with the tab's state and sub-agents, a side panel for sub-agents, Files and Mentions, and a New tab dialog. Includes all its mods. |
-| [**terminal-chat**](terminal-chat) | Your terminal agent, as a chat — switch back any time. The layout's chat mode, as a mod for any layout: a Claude Code agent as a conversation in a pane beside its terminal (other agents to come). |
+| [**Timeline - Terminal Chat**](timeline-terminal-chat) | A terminal-style conversation with folding turns, search and inline file links. Works with local and SSH Claude Code tabs. |
+| [**Agent Chat**](terminal-chat) | A centred chat with expandable work cards, attachment previews and a compact composer for local Claude Code tabs. Keeps the existing `terminal-chat` ID. |
 | [**herdr-claude-bot**](herdr-claude-bot) | The layout's bots, as a mod for any layout: long-running Claude Code agents that hand work to sub-agents in your projects, check it and remember, with their Tasks and Memory. |
 | [**threads-files**](threads-files) | The layout's Files, as a mod for any layout: the tab's folder as a tree and the file you pick beside it. Ctrl+click a path an agent printed and it opens at its line. |
 | [**threads-new**](threads-new) | The layout's New tab and New space dialogs, as a mod for any layout: a Terminal or any agent (several at once), Code Mode or a worktree. |
@@ -38,9 +39,19 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   Recycle Bin).
 - **Header.** The space and its tabs as Herdr's tab bar (switch, rename, drag to reorder, close,
   +), the shown tab's state and the panel toggles.
-- **Chat mode** (`Ctrl+Shift+K`). A Claude Code tab can show as a conversation instead of its
-  terminal, laid out like T3 Code's chat: your messages and Claude's replies (all its text), the tool
-  calls between them in cards you can open. Each card shows ✓ or ✗, elapsed time, and any diffs,
+- **Conversation view** (`Ctrl+Shift+K`). Choose **Timeline** (default) or **Agent Chat** in
+  **Settings > Look**. The header button and shortcut alternate between that view and the
+  running terminal. Switching views keeps the same agent. A tab left in Terminal stays there.
+  Unsupported agents stay in Terminal with the switch hidden. Both views can run as standalone mods.
+- **Timeline** groups your prompt, the work and Claude's replies into a single foldable turn.
+  Click the left rail to fold, press `Ctrl+F` in the view to find text and use the gear to
+  adjust reading preferences. Use it for local Claude Code and remote Herdr spaces over SSH.
+  Expand a tool to preview 80 lines. Show more reveals the retained output. Select a passage
+  to copy or quote just that part. Hover over a draft thumbnail to check it before sending.
+  In an SSH space, pasting a local picture path leaves it as text until you choose **Attach**.
+  Click the context percentage for an estimate of the tokens left before auto-compact.
+- **Agent Chat** keeps its centred layout for local Claude Code. You can expand the
+  tool calls between messages. Each card shows ✓ or ✗, elapsed time, and any diffs,
   highlighted shell commands or output. Click an output to expand past 12 lines or click again to
   collapse it. The card distinguishes hidden lines from lines it could not keep. Code blocks have
   a Copy button. Local commands have their own cards, and messages from other agents start folded. Type in the box
@@ -49,12 +60,8 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   The chips show and pick the model and effort (one menu) and the permission mode (a menu),
   and how full the context is. Click for an estimate of the tokens left before auto-compact.
   The estimate uses available session and settings data. Launch flags and managed settings may differ.
-  Turn on **Usage limits in chat** in Settings > Look to see the 5-hour and 7-day limits there
-  too: it puts a small relay in front of the status line command in Claude Code's settings.json
-  (your status line looks the same), and turning it off puts your setting back. Turn it off before
-  removing Threads or its chat mod (`terminal-chat`): otherwise Claude Code's status line runs a file
-  that is gone and stops showing.
-  In **Settings > Look > Chat appearance**, **Default** gives messages their own 14 px type.
+  Turn on **Usage limits in Agent Chat** in Settings > Look to see the 5-hour and 7-day limits.
+  In **Settings > Look > Agent Chat appearance**, **Default** gives messages their own 14 px type.
   **Follow terminal** matches the terminal font, size and weight. Both keep the reading column centred.
   Mermaid diagrams in a reply are drawn as pictures (a click shows one large, Show source its
   text). Drawing them needs Node.js. When launched from the Mac Dock, Chat can also find Node
@@ -124,21 +131,56 @@ Copying by hand works too: `threads/mods/*` into `mods/`, `threads/layouts/*` in
 the update dialog gives you, or `git pull` and install again. Each release is tagged (`v0.1.0`)
 and listed under [Releases](https://github.com/Hon-Lu/herdr-threads/releases).
 
-Before removing Threads (or just `mods/terminal-chat`), turn off **Usage limits in chat** in
-Settings > Look while Threads still shows. It puts Claude Code's status line setting back; left
-on, the status line points at the removed relay and breaks.
+### Usage limits and upgrades
 
-## Terminal Chat
+Each view has a separate usage switch in **Settings > Look**. Both start off on a fresh install.
+Enabling either uses a single local relay in Claude Code’s `statusLine` setting. It saves session
+usage and passes the input on to your existing command. The other view can stay off.
+**Turn both switches off before removing either mod** so Claude Code can run your original
+command without the relay. Remote Timeline reads existing reports on the agent host over SSH.
+It never installs a relay on that host.
 
-![Terminal Chat](terminal-chat/preview.png)
+Existing Agent Chat installs keep the `terminal-chat` folder, appearance and usage switch.
+The installer archives an older `agent-console` preview under `data/threads-install`.
+It leaves previous pictures and data in place. Pending preview messages are never replayed.
 
-Your terminal agent, as a chat — switch back any time. The layout's chat mode, for whatever layout you use (`terminal-chat`): a Claude Code agent as a
-conversation, the same as Chat in Threads (see [threads](#threads)), in a pane beside its
-terminal. The agent keeps running in its terminal; the chat reads its session and types into it.
+## Timeline - Terminal Chat
 
-- **Open it** from the command palette: **Chat with agent**. With one Claude Code agent in the
+![Timeline - Terminal Chat](timeline-terminal-chat/preview.png)
+
+Follow a running Claude Code session one turn at a time, locally or in a Herdr SSH space.
+Threads uses Timeline by default. Press `Ctrl+Shift+K` to switch between Timeline and the
+terminal without starting another session.
+
+- **Find a turn.** Click the numbered rail to fold a prompt and its replies. Press `Ctrl+F` to
+  search the conversation, including folded turns. Press `Esc` to return to where you were.
+- **Inspect the work.** Open a file from a reply or expand a tool to read its output.
+  In a code block, **Select** lets you copy a few lines. **Done** restores syntax colours.
+- **Follow up.** While the agent works, press `Enter` to queue a message or `Ctrl+Enter`
+  to steer the current turn. Hover over a numbered attachment to check the image before sending.
+- **Work over SSH.** The agent host needs Node.js or Python 3. A pasted local image path
+  stays in the draft as text until you choose **Attach**. Picking or dropping a file uploads it.
+- **Adjust the view.** Use the gear beside the composer for fonts and spacing. The eye hides
+  tool activity. Turn on **Usage limits in Timeline** in **Settings > Look** to see the five-hour
+  limit when the session reports it.
+
+For another layout, copy `timeline-terminal-chat/mods/timeline-terminal-chat` into
+`~/.config/herdr-app/mods/`. Choose **Open Timeline - Terminal Chat** from the command
+palette, then pick the agent if the tab has more than one. See the
+[Timeline guide](timeline-terminal-chat/RECIPE.md) for remote access and reading controls.
+
+## Agent Chat
+
+![Agent Chat](terminal-chat/preview.png)
+
+Agent Chat is the centred conversation view previously called Terminal Chat. It keeps the
+`terminal-chat` ID and your existing settings. For local Claude Code tabs in Threads,
+choose **Agent Chat** under **Settings > Look > Conversation view**. The agent stays in
+its terminal when you switch views.
+
+- **Open it** from the command palette: **Open Agent Chat**. With one Claude Code agent in the
   tab, its chat opens right of its terminal; with several, you pick one. Close it like any pane.
-- **Appearance**. Layouts that offer **Chat appearance** in Settings > Look can switch between
+- **Appearance**. Layouts that offer **Agent Chat appearance** in Settings > Look can switch between
   **Default** and **Follow terminal**. Other layouts use Default.
 - **Reading**. Messages use a centred column, code wraps without changing what Copy takes, and
   sub-agent reports open from compact cards. Chat shows a file row when it can identify one
@@ -158,8 +200,7 @@ terminal. The agent keeps running in its terminal; the chat reads its session an
 
 Install: copy `terminal-chat/mods/terminal-chat` into `~/.config/herdr-app/mods/`, or ask your agent to
 "add this mod: https://github.com/Hon-Lu/herdr-threads/tree/main/terminal-chat". Inside the Threads
-layout it is already included (the header's Chat | Terminal switch shows it in place of the
-terminals).
+layout it is already included.
 
 ## herdr-claude-bot
 
@@ -257,7 +298,7 @@ layout these two mods are already included.
 | `Ctrl+Shift+Up` / `Down` | Previous / next tab in the list |
 | `Ctrl+Shift+D` | Tab details card |
 | `Ctrl+Shift+J` | Side panel |
-| `Ctrl+Shift+K` | Chat or terminal for a Claude Code tab |
+| `Ctrl+Shift+K` | Switch between Terminal and the selected conversation view |
 | `Ctrl+Shift+[` / `]` | Side panel tabs |
 | `Ctrl+Enter` in the dialog | Start (`Shift` too: stay where you are) |
 
@@ -276,7 +317,7 @@ layout these two mods are already included.
 - Git is optional. Without it, Files still browses and searches, just without Git marks.
 - `threads/shared/` holds the model the mods share. Herdr mods can't import across folders, so
   `install.ps1 -Sync` copies it into each mod; edit it there, not in the mods. It also copies
-  `terminal-chat`, `herdr-claude-bot`, `threads-files` and `threads-new` into their own folders at the top of the repository.
+  `timeline-terminal-chat`, `terminal-chat`, `herdr-claude-bot`, `threads-files` and `threads-new` into their own folders at the top of the repository.
 - The update check asks GitHub's API for the latest release, with `curl`, at most every 6 hours:
   one anonymous request, nothing about you or your machine is sent.
 - `threads/RECIPE.md` describes exactly how the layout looks and behaves: an agent can rebuild it from it.

@@ -1,10 +1,16 @@
 # Previews
 
-How the five preview images are made: `threads/preview.png` (the layout),
-`threads-files/preview.png`, `threads-new/preview.png`, `herdr-claude-bot/preview.png` and
-`terminal-chat/preview.png` (the mods shared on their own). Each is a real Herdr screenshot of demo
-data, laid into a 1600 x 1000 poster (`poster/index.html`; the bot's is `poster/claude.html`, warm
-and Claude-like, with no logos; the chat's is `poster/chat.html`, partly drawn).
+For **Herdr Threads**, **Timeline - Terminal Chat** and **Agent Chat**, use the
+[preview studio](studio/README.md). It captures isolated Herdr windows with fixed demo data,
+generates one 1600 × 1000 poster per product and leaves published images untouched.
+Run `node preview/studio/build.cjs --draft image` to capture the shipping fix and its two checkout
+attachments. Append `--reuse` to recompose existing shots after a design change.
+
+## Older workflow
+
+The scripts below still cover Files, New and the bot. The old layout and Terminal Chat
+recipes are here for reference. The old layout script starts live agents in your current
+Herdr environment.
 
 Reshoot one when what it shows has changed on screen, and only when the repository's owner asks.
 
