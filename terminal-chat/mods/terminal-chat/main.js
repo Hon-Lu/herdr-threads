@@ -15,6 +15,7 @@ import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, PROVIDERS, FIRST } from "./providers/index.js";
 import { menuItems, menuOf, fileItems, effortsOf, effortAt, stepAt, modelName, MODE_LIST, placeholders } from "./menus.js";
+import { DraftPictures } from "./draft-pictures.js";
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
 import { chatTheme, readingColumn, resolveAppearance } from "./appearance.js";
@@ -84,6 +85,7 @@ export default class Chat extends View {
     // An overlay with no agent named (the palette's): it opens the chat as a pane, then closes.
     this.launcher = !this.where.terminal && !this.where.follow;
     if (this.launcher) { if (!checking()) cx.timer.after(0, (cx) => this.launch(cx)); return; }
+    this.draftPics = new DraftPictures(dataDir(), { readFile, writeFile, mkdir, unlink }, () => { this.redraw = true; });
     this.p = FIRST;
     this.addr = null;
     this.reset(null);
@@ -113,6 +115,7 @@ export default class Chat extends View {
 
   /** Forget the shown session (another agent, or none). */
   reset(addr) {
+    this.draftPics?.keep([]);
     this.addr = addr;
     this.sess = null; this.sessAt = 0; this.log = null; this.loading = false;
     this.rows = []; this.tl = null; this.dirty = true; this.readAt = 0;
@@ -136,11 +139,13 @@ export default class Chat extends View {
 
   start(cx) {
     if (this.loop) return;
+    this.draftPics.hidden = false;
     this.loop = cx.timer.every(500, (cx) => { this.tick(cx); });
     cx.timer.after(0, (cx) => { this.tick(cx); this.focusInput(); });
   }
 
   stop() {
+    if (this.draftPics) { this.draftPics.hidden = true; this.draftPics.keep([]); }
     this.loop?.cancel(); this.loop = null;
     this.watchHandle?.cancel(); this.watchHandle = null; this.watching = null;
     this.handOver();
@@ -512,6 +517,7 @@ export default class Chat extends View {
     const content = messageToContent(slash ? "" : v, slash ? [] : images, () => `img-${++this.tokenN}`);
     this.input.set_value(content);
     this.images = contentToMessage(content).images;
+    this.draftPics?.keep(this.images);
     this.single.set_value(slash ? v : "");
     this.slash = slash;
     const end = slash ? v.length : content.text.length;
@@ -596,6 +602,7 @@ export default class Chat extends View {
   syncImages() {
     const content = this.input.content();
     this.images = contentToMessage(content).images;
+    this.draftPics?.keep(this.images);
     const spans = [...(content.tokens ?? [])].sort((a, b) => a.range.start - b.range.start);
     let k = 0;
     const labels = spans.map((s) => (isFileToken(s.token) ? s.token.label : `Image ${++k}`));
@@ -670,7 +677,8 @@ export default class Chat extends View {
   updateMenu() {
     const m = menuOf(this.text());
     if (this.menu && !["slash", "at"].includes(this.menu.kind) && !m) return;   // a chip's pick stays
-    if (!m) { this.menu = null; this.drawerOn = null; this.drawerWant = null; return; }
+    // Each key lands here: closing a drawer that no menu opened would replay the question's.
+    if (!m) { if (this.menu) { this.menu = null; this.drawerOn = null; this.drawerWant = null; } return; }
     const cwd = this.sess?.cwd;
     if (m.kind === "slash") {
       const cat = this.p.commands.withFound(catalogs.get(cwd)?.catalog, onDisk.get(cwd)?.found);
@@ -1310,6 +1318,7 @@ export default class Chat extends View {
     if (!list.length) return;
     this.preview = { paths: list, at: Math.min(at, list.length - 1), label, scale: null, dx: 0, dy: 0, sizes: new Map(Object.entries(sizes ?? {})), drag: null };
     const pv = this.preview;
+    pv.draft = paths === this.images;
     for (const p of list) if (!pv.sizes.has(p)) cx.spawn(async (cx) => {
       const size = await readFile(p).then(imageSize).catch(() => null);
       pv.sizes.set(p, size);
@@ -1324,7 +1333,7 @@ export default class Chat extends View {
   previewLayer(t) {
     const pv = this.preview;
     const path = pv.paths[pv.at];
-    const rel = this.thumb(path);
+    const rel = pv.draft ? this.draftPics.get(path).rel : this.thumb(path);
     const n = pv.paths.length, many = n > 1;
     const z = this.z || 1, W = Math.max(160, this.W), H = Math.max(160, this.H);
     const size = pv.sizes.get(path) ?? null;
@@ -1674,7 +1683,6 @@ export default class Chat extends View {
       .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })
       .on_drop((e, cx) => this.dropped(e.paths, cx));
     if (!this.addr) return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child(this.where.terminal ? "This agent's terminal has closed" : `This tab has no agent to chat with`));
-    if (this.drawerWant && this.drawerOn !== this.drawerWant) { const id = this.drawerWant; cx.timer.after(16, (cx) => { if (this.drawerWant === id) { this.drawerOn = id; cx.notify(); } }); }
     // Items waiting for their height, drawn where nothing shows at the real width. Each wrapper has
     // an id of its own (letters and digits: "|" or ":" in one and no size comes): without one a size
     // is matched by place, and an item taking the place of one as tall reports nothing, so never shows.
@@ -1711,6 +1719,8 @@ export default class Chat extends View {
     const drawer = this.menu?.kind === "slash" ? slashMenu(this, t) : this.menu?.kind === "at" ? atMenu(this, t)
       : blocked && this.askPending ? askDrawer(this, t) : null;
     if (blocked && this.askPending && !this.menu) this.showDrawer("ask");
+    // After the ask request above, or the question card stays at opacity 0 until a redraw.
+    if (this.drawerWant && this.drawerOn !== this.drawerWant) { const id = this.drawerWant; cx.timer.after(16, (cx) => { if (this.drawerWant === id) { this.drawerOn = id; cx.notify(); } }); }
     this.pickInput(cx);
     const foot = v_flex().w_full().items_center().px(inset).pt(6).pb(16).flex_none()
       .on_size_change((size, cx) => { const h = Math.ceil(size.height / z); if (h !== this.footH) { this.footH = h; cx.notify(); } })

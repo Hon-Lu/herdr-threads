@@ -3,12 +3,12 @@
 // up over a chip (model and effort, permission mode, usage), and what stands at the end of the timeline with buttons on it, so outside the
 // virtual list: the permission waiting on a tool, the plan to approve, the queued messages.
 // Drawing only: every handler calls back into the view (main.js).
-import { div, svg, PathBuilder } from "gpui-kit";
+import { div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Textarea, Input, Popup } from "gpui-base";
 import { icon, ICON } from "./ui.js";
 import { shortPath } from "./text.js";
 import { isFileToken } from "./content.js";
-import { theme, settings } from "herdr";
+import { theme, settings, window } from "herdr";
 import { stepX } from "./menus.js";
 import { mix } from "./mermaid.js";
 import { LOOK } from "./look.js";
@@ -233,23 +233,30 @@ export function askDrawer(view, t) {
       .child(mark)
       .child(v_flex().flex_1().min_w(0).child(div().text_size(TS.body()).font_weight(500).child(o.label))
         .when(Boolean(o.description) && o.description !== o.label, (v) => v.child(div().text_size(TS.tiny()).text_color(t.dim).child(o.description))))
-      .child(kbd(t, `Alt+${i + 1}`));
+      .child(kbd(t, `${window()?.platform === "macos" ? "⌥" : "Alt+"}${i + 1}`));
   });
   const body = v_flex().px(14).pb(2)
     .child(div().pt(2).pb(6).child(markdown(`askq-${tool.id}-${st.q}`, q.question, t.popover).w_full().text_size(TS.body()).line_height(lh(22.4)).text_color("#ececefd9")))
     .children(opts)
-    .when(q.multiSelect, (v) => v.child(div().pt(4).text_size(TS.tiny()).text_color(t.dim).child("Choose any; type below to add your own.")));
+    .child(div().pt(4).text_size(TS.tiny()).text_color(t.dim).child(q.multiSelect
+      ? "Choose any, then press Send (Enter). Type below to add your own."
+      : "Pick one, or type your own answer below and press Send (Enter)."));
   return drawerFrame(view, t, "ask", st.closed ? [head] : [head, body]);
 }
 
 /** The pictures waiting to go, as chips over the text (each also a token where it was pasted):
  *  a click shows it large, ✕ takes it out of the text too. */
-const attachRow = (view, t) => h_flex().px(14).pt(10).gap(6).flex_wrap().children(view.images.map((p, i) => h_flex().id(`img-${i}`).gap(4).h(24).px(8).rounded(R.sm)
-  .border_1().border_color(t.input).text_size(TS.meta()).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.raised))
-  .on_click((_e, cx) => view.openPreview(view.images, i, cx)).child(icon("image", 12))
-  .child(div().flex_none().text_color(t.foreground).child(`Image ${i + 1}`))
-  .child(div().max_w(160).truncate().child(String(p).split(/[\\/]/).pop()))
-  .child(div().id(`img-x-${i}`).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { cx.stop_propagation(); view.removeImage(i, cx); }).child(icon("x", 12)))));
+const attachRow = (view, t) => h_flex().px(14).pt(10).gap(8).flex_wrap().children(view.images.map((p, i) => {
+  const { rel, size } = view.draftPics.get(p);
+  const k = size ? Math.min(72 / size.w, 48 / size.h, 1) : 0;
+  return div().id(`img-${i}`).relative().h(56).min_w(56).px(4).rounded(R.sm).border_1().border_color(t.input)
+    .flex().items_center().justify_center().cursor_pointer().hover((s) => s.bg(t.raised)).tooltip(`Image ${i + 1} · ${String(p).split(/[\\/]/).pop()}`)
+    .on_click((_e, cx) => view.openPreview(view.images, i, cx))
+    .child(rel && size ? image(rel).w(Math.max(1, Math.round(size.w * k))).h(Math.max(1, Math.round(size.h * k))) : icon("image", 16))
+    .child(div().id(`img-x-${i}`).absolute().top(2).right(2).size(16).rounded(R.full).bg(t.raised).flex().items_center().justify_center()
+      .text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); view.removeImage(i, cx); }).child(icon("x", 10)));
+}));
 
 /** A picture's token in the text: a small chip, "Image k". A file's: its icon, its name and ✕
  *  (a click takes it out). */
@@ -339,7 +346,9 @@ function usageCard(view, t, w, u) {
  *  and on the right Stop (while Claude works) and Send, which queues while it works. */
 export function composer(view, t, w) {
   const working = view.status === "working";
-  const empty = !view.text().trim() && !view.images.length;
+  // Ticked options are an answer, so Send is on.
+  const picked = view.status === "blocked" && view.askPending && view.askState().answers.some((a) => a.picks.length);
+  const empty = !view.text().trim() && !view.images.length && !picked;
   const line = view.line ?? {};
   const model = line.model ?? (view.model ? view.p.modelLabel(view.model) : null);
   const mode = view.modeNow();

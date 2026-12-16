@@ -44,7 +44,8 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   their output), code
   blocks with Copy, local command output as cards, other agents' messages folded. Type in the box
   below: `/` lists Claude Code's commands and skills, `@` the folder's files, the paperclip attaches files
-  or pictures; chips show and pick the model and effort (one menu) and the permission mode (a menu),
+  or pictures. Click a thumbnail to check a picture before sending or use × to remove it.
+  The chips show and pick the model and effort (one menu) and the permission mode (a menu),
   and how full the context is (a click shows how far auto-compact
   is). Turn on **Usage limits in chat** in Settings > Look to see the 5-hour and 7-day limits there
   too: it puts a small relay in front of the status line command in Claude Code's settings.json
@@ -59,7 +60,8 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   unsent text when you switch between them; Esc right after sending takes the message back into the box, as in
   the terminal. Messages sent while Claude works wait in a queue you can
   edit, steer in now or remove. Permission questions, Claude's multiple-choice questions and plans
-  to approve show as buttons, and typing a reply declines with your own words. Commands that draw
+  to approve show as buttons. For a multiple-choice question, select options and press Send or Enter.
+  For a permission request, typing a reply declines with your own words. Commands that draw
   in the terminal (`/resume`) switch to it. Claude keeps running in its terminal the whole time, so
   switching back and forth costs nothing, and each tab remembers which it shows. It reads Claude
   Code's session log (with `node`, Python or PowerShell) and screen only while the chat shows.
