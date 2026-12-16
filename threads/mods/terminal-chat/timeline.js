@@ -25,6 +25,13 @@ export const C = {
   code: "#0c0c0e", line: LOOK.color.line,
   syntax: { keyword: "#c792ea", string: "#a5d6a7", comment: "#6f7480", function: "#82aaff", number: "#f78c6c" },
 };
+// Commands have a dark code box. Output sits on the theme's canvas.
+const lightSyntax = { keyword: "#753ca1", string: "#1e6630", comment: "#555e70", function: "#1856a3", number: "#9c3f1d" };
+function outputSyntax(canvas) {
+  const rgb = parseInt(String(canvas).slice(1, 7), 16);
+  const brightness = 0.299 * (rgb >> 16) + 0.587 * ((rgb >> 8) & 255) + 0.114 * (rgb & 255);
+  return brightness >= 128 ? lightSyntax : C.syntax;
+}
 // Setting the reading size should not make the controls outgrow a narrow pane.
 let reading = LOOK.reading, F = fontFrom({});
 export function setFont(style) {
@@ -102,9 +109,10 @@ export function items(view, budget) {
         const open = running ? !view.shut.has(r.key) : view.open.has(r.key);
         // Background work left after the last turn (a monitor): said beside its time, not as work.
         const bg = !running && ri === lastTurn ? view.bg?.label ?? null : null;
-        out.push({ key: `fold|${r.key}|${open ? 1 : 0}|${running ? 1 : 0}|${bg ?? ""}`, kind: "fold", r, open, blocked: running && blocked, bg });
+        const summary = !running && r.sub && !r.interrupted ? r.label : null;
+        out.push({ key: `fold|${r.key}|${open ? 1 : 0}|${running ? 1 : 0}|${bg ?? ""}`, kind: "fold", r, open, summary, blocked: running && blocked, bg });
         if (!open) break;
-        workItems(view, r.items, out, running && ri === lastTurn ? view.pendingTool : null, running);
+        workItems(view, r.items, out, running && ri === lastTurn ? view.pendingTool : null, running, summary);
         break;
       }
       default: break;
@@ -121,7 +129,7 @@ export function items(view, budget) {
 }
 
 /** A fold's items (its tools, groups, texts) and what is opened under them. */
-function workItems(view, list, out, pending, live) {
+function workItems(view, list, out, pending, live, summary) {
   const tool = (t, inGroup) => {
     if (pending && t.id === pending.id && view.status === "blocked") return;   // drawn under the list as the approval
     const open = view.open.has(t.id);
@@ -131,8 +139,8 @@ function workItems(view, list, out, pending, live) {
   for (const it of list) {
     if (it.kind === "text") out.push({ key: `step|${it.key}`, kind: "step", text: it.text });
     else if (it.kind === "thinking") out.push({ key: `think|${it.key}`, kind: "thinking" });
-    // A fold that is one group already says what the group would ("Ran 2 commands").
-    else if (it.kind === "group" && list.length === 1) for (const t of it.tools) tool(t, false);
+    // The first fold shows elapsed time. Only later folds can repeat a group title.
+    else if (it.kind === "group" && list.length === 1 && summary && it.label === summary) for (const t of it.tools) tool(t, false);
     else if (it.kind === "group") {
       const open = view.open.has(it.key);
       out.push({ key: `group|${it.key}|${open ? 1 : 0}`, kind: "group", g: it, open });
@@ -401,7 +409,7 @@ function foldRow(view, it, t) {
   }
   const declined = r.interrupted && r.items.some((i) => i.tool?.declined);
   // A later run of tools in the turn (between its texts) says what they did; the first, how long.
-  const label = r.sub && !r.interrupted ? r.label : declined ? `Declined after ${duration(r.ms)}` : r.interrupted ? `You stopped after ${duration(r.ms)}` : `Worked for ${duration(r.ms)}`;
+  const label = it.summary ?? (declined ? `Declined after ${duration(r.ms)}` : r.interrupted ? `You stopped after ${duration(r.ms)}` : `Worked for ${duration(r.ms)}`);
   return h_flex().w_full().gap(4).items_center().pt(4).pb(8).border_b_1().border_color(C.line).text_size(TEXT()).text_color(t.muted)
     .cursor_pointer().hover((s) => s.text_color(t.foreground))
     .child(chevron(it.open, 14)).child(label)
@@ -470,17 +478,30 @@ function toolRow(view, it, t) {
 function detail(view, it, t) {
   const x = it.t;
   const box = () => v_flex().w_full().rounded(R.sm).border_1().border_color(t.border).overflow_hidden();
-  // Command output and diffs wrap inside the reading column.
-  const mono = (lines, color = t.muted) => v_flex().w_full().min_w(0).font_family(MONO()).text_size(TS.meta()).line_height(lh(20)).text_color(color)
-    .children(lines.map((l) => div().w_full().min_w(0).child(l || " ")));
+  // Share the code preview's run budget across the command and its output. Decide before
+  // creating native children so a dense or oversized block can wrap as plain text in full.
+  let remaining = 4096;
+  const mono = (lines, color = t.muted, tokenize = null, syntax = C.syntax) => {
+    const block = v_flex().w_full().min_w(0).font_family(MONO()).text_size(TS.meta()).line_height(lh(20)).text_color(color);
+    if (tokenize && remaining > 0) {
+      const rows = [];
+      for (const line of lines) {
+        if (line.length > 4096) break;
+        const runs = tokenize(line);
+        remaining -= Math.max(1, runs.length);
+        if (remaining < 0) break;
+        rows.push(runs);
+      }
+      if (rows.length === lines.length) return block.children(rows.map((runs) => h_flex().w_full().min_w(0).items_start().flex_wrap()
+        .children(runs.length ? runs.map((r) => div().min_w(0).text_color(r.kind ? syntax[r.kind] : color).child(r.text)) : [div().child(" ")])));
+    }
+    return block.children(lines.map((l) => div().w_full().min_w(0).child(l || " ")));
+  };
   const outLines = (o, lang = null) => {
     if (!o || !o.total) return null;
     const lines = o.lines.slice(0, OUT_LINES);
-    const colored = lang && x.status !== "error" && !plainCode(lang);
-    return v_flex().gap(0).child(colored
-      ? v_flex().w_full().min_w(0).font_family(MONO()).text_size(TS.meta()).line_height(lh(20)).text_color(t.muted)
-        .children(lines.map((l) => h_flex().w_full().min_w(0).flex_wrap().children(l ? colorLine(l, lang).map((r) => div().min_w(0).text_color(r.kind ? C.syntax[r.kind] : t.muted).child(r.text)) : [div().child(" ")])))
-      : mono(lines, x.status === "error" ? C.del : t.muted))
+    const tokenize = x.status !== "error" && !plainCode(lang) ? (line) => colorLine(line, lang) : null;
+    return v_flex().gap(0).child(mono(lines, x.status === "error" ? C.del : t.muted, tokenize, outputSyntax(t.canvas)))
       .when(o.total > lines.length, (v) => v.child(div().pt(2).text_size(TS.meta()).text_color(t.dim).child(`… ${o.total - lines.length} more lines`)));
   };
   let el;
@@ -494,10 +515,9 @@ function detail(view, it, t) {
         .when(l[0] !== "+" && l[0] !== "-", (d) => d.text_color(l === "@@" ? t.dim : C.diffFg)).child(l === "@@" ? "⋯" : l || " ")))
       .when(x.diff.total > lines.length, (v) => v.child(div().px(10).py(4).text_size(TS.meta()).text_color(t.dim).child(`… ${x.diff.total - lines.length} more lines`)));
   } else if (x.kind === "command") {
-    const cmd = String(x.input.command ?? x.input.code ?? "").split("\n").slice(0, 6);
+    const cmd = String(x.input.command ?? x.input.code ?? "").split("\n", 6);
     el = v_flex().w_full().gap(6)
-      .when(cmd.some((l) => l.trim()), (v) => v.child(box().bg(C.code).px(10).py(8).child(v_flex().w_full().min_w(0).font_family(MONO()).text_size(TS.meta()).line_height(lh(20)).text_color(CODE_FG)
-        .children(cmd.map((l) => h_flex().w_full().min_w(0).flex_wrap().children(l ? shellRuns(l).map((r) => div().min_w(0).text_color(r.kind ? C.syntax[r.kind] : CODE_FG).child(r.text)) : [div().child(" ")]))))))
+      .when(cmd.some((l) => l.trim()), (v) => v.child(box().bg(C.code).px(10).py(8).child(mono(cmd, CODE_FG, shellRuns))))
       .child(outLines(x.output, outputLang(cmd.join("\n"))) ?? div().text_size(TS.meta()).text_color(t.dim).child(x.status === "running" ? "Running…" : "No output"));
   } else if (x.kind === "ask") {
     const qs = view.p.askQuestions(x), ans = view.p.askAnswers(x) ?? {};
@@ -527,14 +547,27 @@ function detail(view, it, t) {
 const extLang = (path) => /\.(m?js|cjs|jsx|tsx?|py|sh|bash|zsh|json|cs|go|rs|rb|java|kt|swift|c|h|cpp|css|scss|html|ya?ml|toml|sql|ps1)$/i.exec(String(path ?? ""))?.[1]?.toLowerCase() ?? null;
 /** The language a shell command's output is in: that of the code file it prints (cat, sed, head, tail, nl, grep, rg), or null. */
 export const outputLang = (cmd) => {
-  // Quoted text first: a grep pattern's "a\|b" is no pipe.
-  for (const seg of String(cmd).replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "''").split(/&&|\|\||[|;\n]/)) {
-    const words = seg.trim().split(/\s+/);
-    if (!/^(cat|sed|head|tail|nl|grep|rg|bat)$/.test(words[0])) continue;
-    const lang = words.slice(1).map((w) => extLang(w.replace(/^["']|["']$/g, ""))).find(Boolean);
-    if (lang) return lang;
+  cmd = String(cmd ?? "").trim();
+  if (cmd.length > 16384) return null;
+  // Keep each quoted argument intact, including spaces and pipes in paths and patterns.
+  const words = cmd.match(/"(?:[^"\\]|\\.)*"|'[^']*'|&&|\|\||[|;\n]|[^\s"'|;&]+/g) ?? [];
+  let lang = null, tool = null, pattern = false;
+  for (const word of words) {
+    if (/^(?:&&|\|\||[|;\n])$/.test(word)) {
+      if (word !== "|") lang = null;
+      tool = null;
+    } else if (tool === null) {
+      tool = /^(cat|sed|head|tail|nl|grep|rg|bat)$/.test(word) ? word : "";
+      if (!tool) lang = null;
+      pattern = /^(sed|grep|rg)$/.test(tool);
+    } else if (tool) {
+      if (word === "--files") return null;
+      if (word.startsWith("-")) continue;
+      if (pattern) { pattern = false; continue; }
+      lang ??= extLang(word.replace(/^["']|["']$/g, ""));
+    }
   }
-  return null;
+  return lang;
 };
 /** A shell line's runs: colorLine's, plus each command name (first word, and after && || | ; or "(") as a function. */
 const CMD = /(^\s*|(?:&&|\|\||[|;(])\s*)([A-Za-z_./~][\w./~+-]*)/g;

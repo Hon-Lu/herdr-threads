@@ -630,7 +630,9 @@ The chat keeps T3 Code's folding work cards and a centred reading column. Its la
     the tool's name in mono 600 `foreground`, its target in mono `dim` truncated, +n −n for an
     edit, how long it took on the right (0.3s), a chevron. A click on a row is the list's
     `on_item_click` with that row's key: nothing is worked out from where the pointer was. Calls of one kind in a row group into one line ("Read 4 files"), its
-    calls under it 24 px in. Thinking pulses; while it works, its todo list (○ ◌ ✓). A click on a call opens it
+    calls under it 24 px in. Omit the group header only if its fold already shows the same summary.
+    Shell commands and recognized code output use syntax colors with a shared budget of 4,096 runs per
+    detail. Dense output falls back to plain text. Thinking pulses; while it works, its todo list (○ ◌ ✓). A click on a call opens it
     in the card, 32 px in: an edit's diff (1 px `border`, radius 8, a `surface` band with the path and +n −n,
     lines on green or red at 10%, 60 at most), a command and its first 12 output lines, a
     question's answers, a plan, a sub-agent's task and result. Long lines there wrap inside the
