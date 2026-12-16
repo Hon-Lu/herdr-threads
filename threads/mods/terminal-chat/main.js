@@ -18,7 +18,7 @@ import { menuItems, menuOf, fileItems, effortsOf, effortAt, stepAt, modelName, M
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState } from "./sent.js";
 import { chatTheme, readingColumn, resolveAppearance } from "./appearance.js";
-import { items as listItems, draw, gapOf, padOf, idOf, setFont, font, fs, TS, diagramColors, skeleton } from "./timeline.js";
+import { items as listItems, draw, gapOf, padOf, idOf, setFont, font, fs, TS, diagramColors, skeleton, OUT_LINES } from "./timeline.js";
 import { Diagrams } from "./mermaid.js";
 import { wantedKeys, keyContext, bindings as keyBindings, KEYS } from "./keys.js";
 import { LOOK } from "./look.js";
@@ -120,7 +120,7 @@ export default class Chat extends View {
     this.screenAt = 0; this.dialog = null; this.dialogAt = 0; this.dialogKind = null; this.line = {}; this.spin = null; this.bg = null;
     this.sendJob = null; this.interrupting = false; this.lane = null;
     this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
-    this.open = new Set(); this.shut = new Set(); this.heights = new Map(); this.mw = 0; this.diagrams = diagramsOf();
+    this.open = new Set(); this.full = new Set(); this.shut = new Set(); this.heights = new Map(); this.mw = 0; this.diagrams = diagramsOf();
     this.pinned = true; this.older = false; this.copied = null; this.images = []; this.born = new Map(); this.seen = null;
     this.preview = null; this.withdrawn = new Set(); this.takingBack = false; this.claimed = new Set(); this.lastSent = null; this.sendSeq = 0; this.geo = new Map(); this.downAt = null;
     this.measureJobs = new Map(); this.lastFrame = []; this.fileIndex = new Map();
@@ -1288,6 +1288,11 @@ export default class Chat extends View {
       if (e?.state === "ok") this.openPreview([e.path], 0, cx, "Mermaid diagram", { [e.path]: { w: e.w, h: e.h } });
       else if (e?.state === "text") this.copy(id, part.code, cx);
     } else if (kind === "more") this.loadOlder(cx);
+    else if (kind === "det") {
+      // A click on a tool's output shows all of it that was kept, and a second click the first lines again.
+      const o = this.lastShown.find((x) => x.it.key === key)?.it.t?.output;
+      if (o && o.total > OUT_LINES) flip(this.full, id);
+    }
     cx.notify();
   }
 

@@ -51,7 +51,7 @@ export function markdown(id, text, _on) {
   const { family, weight } = messageFont(text, reading);
   return TextView.markdown(id, prepOnce(text)).font_family(family).font_weight(weight);
 }
-const OUT_LINES = 12;                         // a tool's output shown when opened
+export const OUT_LINES = 12;                         // a tool's output shown when opened
 const CODE_LINES = 80;                        // a code block's lines drawn
 
 const clock = (ms) => { if (!ms) return ""; const d = new Date(ms); return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); };
@@ -126,7 +126,7 @@ function workItems(view, list, out, pending, live) {
     if (pending && t.id === pending.id && view.status === "blocked") return;   // drawn under the list as the approval
     const open = view.open.has(t.id);
     out.push({ key: `tool|${t.id}|${open ? 1 : 0}|${t.status}|${live ? 1 : 0}`, kind: "tool", t, open, inGroup, live });
-    if (open) out.push({ key: `det|${t.id}|${t.status}`, kind: "detail", t });
+    if (open) out.push({ key: `det|${t.id}|${t.status}|${view.full.has(t.id) ? 1 : 0}`, kind: "detail", t });
   };
   for (const it of list) {
     if (it.kind === "text") out.push({ key: `step|${it.key}`, kind: "step", text: it.text });
@@ -473,9 +473,12 @@ function detail(view, it, t) {
     .children(lines.map((l) => div().w_full().min_w(0).child(l || " ")));
   const outLines = (o) => {
     if (!o || !o.total) return null;
-    const lines = o.lines.slice(0, OUT_LINES);
+    const full = view.full.has(x.id);
+    const lines = full ? o.lines : o.lines.slice(0, OUT_LINES);
     return v_flex().gap(0).child(mono(lines, x.status === "error" ? C.del : t.muted))
-      .when(o.total > lines.length, (v) => v.child(div().pt(2).text_size(TS.meta()).text_color(t.dim).child(`… ${o.total - lines.length} more lines`)));
+      .when(o.total > lines.length || full, (v) => v.child(div().id(`more-${idOf(x.id)}`).pt(2).text_size(TS.meta()).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).child(full
+        ? (o.total > lines.length ? `… ${o.total - lines.length} more lines not kept · click to show less` : "Click to show less")
+        : `… ${o.total - lines.length} more lines · click to show`)));
   };
   let el;
   if (x.kind === "edit" && x.diff?.total) {
