@@ -74,6 +74,7 @@ const catalogs = new Map();     // cwd -> { at, catalog }
 const onDisk = new Map();       // cwd -> { at, found }: the skill folders, looked at when the / menu opens
 const fileLists = new Map();    // cwd -> { at, files }
 const thumbs = new Map();       // picture path -> app-relative copy, or null while copying
+const picSizes = new Map();     // thumbnail path -> { w, h }, or null while reading
 
 // Each agent's unsent message, by terminal address: the box is one, the drafts are each agent's.
 const drafts = new Map();
@@ -670,7 +671,8 @@ export default class Chat extends View {
   updateMenu() {
     const m = menuOf(this.text());
     if (this.menu && !["slash", "at"].includes(this.menu.kind) && !m) return;   // a chip's pick stays
-    if (!m) { this.menu = null; this.drawerOn = null; this.drawerWant = null; return; }
+    // Each key lands here: closing a drawer that no menu opened would replay the question's.
+    if (!m) { if (this.menu) { this.menu = null; this.drawerOn = null; this.drawerWant = null; } return; }
     const cwd = this.sess?.cwd;
     if (m.kind === "slash") {
       const cat = this.p.commands.withFound(catalogs.get(cwd)?.catalog, onDisk.get(cwd)?.found);
@@ -1564,6 +1566,28 @@ export default class Chat extends View {
     return res;
   }
 
+  /** A picture's size, for its thumbnail: an SVG's viewBox (or width and height), a PNG's header, else 640 x 360. */
+  picSize(rel) {
+    if (picSizes.has(rel)) return picSizes.get(rel);
+    picSizes.set(rel, null);
+    (async () => {
+      const file = `${appHome().replace(/\\/g, "/")}/${rel}`;
+      let size = { w: 640, h: 360 };
+      if (/\.svg$/i.test(rel)) {
+        const text = await readFile(file, "utf8");
+        const vb = /viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(text);
+        const wh = /<svg[^>]*\swidth="([\d.]+)"[^>]*\sheight="([\d.]+)"/.exec(text);
+        const m = vb ?? wh;
+        if (m) size = { w: Number(m[1]), h: Number(m[2]) };
+      } else if (/\.png$/i.test(rel)) {
+        const bytes = new Uint8Array(await readFile(file));
+        if (bytes.length > 24) size = { w: (bytes[16] << 24 | bytes[17] << 16 | bytes[18] << 8 | bytes[19]) >>> 0, h: (bytes[20] << 24 | bytes[21] << 16 | bytes[22] << 8 | bytes[23]) >>> 0 };
+      }
+      picSizes.set(rel, size);
+    })().catch(() => picSizes.set(rel, { w: 640, h: 360 })).finally(() => { this.forget(); this.redraw = true; });
+    return null;
+  }
+
   /** Every drawn height measured again. The measuring wrappers get new ids: one keeping its id
    *  and its size reports nothing, so it would never get its height back. */
   forget() { this.measureJobs.clear(); this.heights.clear(); this.mgen = (this.mgen ?? 0) + 1; }
@@ -1674,7 +1698,6 @@ export default class Chat extends View {
       .on_size_change((size, cx) => { const W = size.width / z, H = size.height / z; if (W !== this.W || H !== this.H) { this.W = W; this.H = H; cx.notify(); } })
       .on_drop((e, cx) => this.dropped(e.paths, cx));
     if (!this.addr) return root.child(v_flex().flex_1().items_center().justify_center().text_size(TS.ui()).text_color(t.dim).child(this.where.terminal ? "This agent's terminal has closed" : `This tab has no agent to chat with`));
-    if (this.drawerWant && this.drawerOn !== this.drawerWant) { const id = this.drawerWant; cx.timer.after(16, (cx) => { if (this.drawerWant === id) { this.drawerOn = id; cx.notify(); } }); }
     // Items waiting for their height, drawn where nothing shows at the real width. Each wrapper has
     // an id of its own (letters and digits: "|" or ":" in one and no size comes): without one a size
     // is matched by place, and an item taking the place of one as tall reports nothing, so never shows.
@@ -1711,6 +1734,8 @@ export default class Chat extends View {
     const drawer = this.menu?.kind === "slash" ? slashMenu(this, t) : this.menu?.kind === "at" ? atMenu(this, t)
       : blocked && this.askPending ? askDrawer(this, t) : null;
     if (blocked && this.askPending && !this.menu) this.showDrawer("ask");
+    // After the ask request above, or the question card stays at opacity 0 until a redraw.
+    if (this.drawerWant && this.drawerOn !== this.drawerWant) { const id = this.drawerWant; cx.timer.after(16, (cx) => { if (this.drawerWant === id) { this.drawerOn = id; cx.notify(); } }); }
     this.pickInput(cx);
     const foot = v_flex().w_full().items_center().px(inset).pt(6).pb(16).flex_none()
       .on_size_change((size, cx) => { const h = Math.ceil(size.height / z); if (h !== this.footH) { this.footH = h; cx.notify(); } })
