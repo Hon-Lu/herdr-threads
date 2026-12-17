@@ -92,7 +92,7 @@ DRIVER = """
           if (req.escape) this.keyDown({ keystroke: "escape" }, cx);
         }
       }
-      const state = { instance, hits: this.search?.hits?.length, older: this.sdkPast?.size, approval: this.sdkData?.approval?.id, shown, ready, address: this.addr, status: this.status, issue: this.sourceIssue,
+      const state = { instance, painted: this.labFrame, hits: this.search?.hits?.length, older: this.sdkPast?.size, approval: this.sdkData?.approval?.id, shown, ready, address: this.addr, status: this.status, issue: this.sourceIssue,
         queue: this.queue().map(q => q.uuid), paused: this.sdkData?.queuePaused, sending: this.sending,
         imageCount: this.images.length, note: this.note, action: this.labId, draft: this.text(), rows: this.rows.map(r => r.kind),
         files: [...this.fileIndex.values()].flatMap(hit => hit.files.map(f => f.path)) };
@@ -115,7 +115,7 @@ def read(path):
         return {}
 
 
-def prepare(home):
+def prepare(home, archive=False):
     src = HERE.parents[1] / 'threads'
     for folder in ('mods', 'layouts', 'themes'):
         shutil.copytree(src / folder, home / folder)
@@ -132,6 +132,17 @@ def prepare(home):
     init = 'this.pvFocus = cx.focus_handle();'
     if js.count(visible) != 1 or js.count(init) != 1:
         raise RuntimeError('Update the disposable test driver for the current Timeline')
+    if archive:
+        # A state change alone can pass even when Herdr interrupted the render.
+        # Record the mounted range only after the full mod tree was constructed.
+        signature = '  render(cx) {'
+        assert js.count(signature) == 1
+        js = js.replace(signature, """  render(cx) {
+    const tree = this.labRender(cx);
+    this.labFrame = { search: !!this.search, first: this.pageRows?.[0]?.n, last: this.pageRows?.at(-1)?.n };
+    return tree;
+  }
+  labRender(cx) {""")
     path.write_text(js.replace(visible, '').replace(init, init + DRIVER), encoding='utf8', newline='\r\n')
 
 
@@ -141,7 +152,7 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
     home = Path(env['HERDR_APP_HOME'])
     local = home.parent
     env.update(HOME=str(local), USERPROFILE=str(local), HOMEDRIVE=local.drive, HOMEPATH=str(local)[2:])
-    prepare(home)
+    prepare(home, archive)
     if launcher:
         from launcher_proof import Launcher
         picker = Launcher(c, home, read, save, wait)
@@ -665,12 +676,26 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
         if archive:
             wait(lambda: len(view().get('rows', [])) == 2084, 'all 1042 turns')
             assert view()['older'] > 0
-            act(find='免運門檻')
-            wait(lambda: view().get('hits') == 1, 'unique archived match')
-            time.sleep(6.5)
-            snap('archive')
-            act(find='')
-            wait(lambda: view().get('hits') is None, 'closed search')
+            def rendered(search):
+                # The private window is hidden. Request a native frame even
+                # when the compositor isn't refreshing it on the monitor.
+                run('shot', out / 'sdk-loading.png')
+                state = view()
+                mounted = state.get('painted') or {}
+                if mounted.get('search') is not search:
+                    return False
+                if search:
+                    return state.get('hits') == 1 and mounted.get('first') == 1
+                return state.get('hits') is None and mounted.get('last') == 1042
+            wait(lambda: rendered(False), 'initial archive tail')
+            for attempt in range(4):
+                act(find='免運門檻')
+                wait(lambda: rendered(True), 'unique archived match on the first page')
+                if attempt == 3:
+                    time.sleep(6)
+                    snap('archive')
+                act(find='')
+                wait(lambda: rendered(False), 'closed search and rendered the final page')
             time.sleep(.7)
             snap('return')
             assert not server.prompts
@@ -807,7 +832,8 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
             queue_checks()
         picture_checks()
     except Exception:
-        print('Last Timeline state:', view())
+        last = view()
+        print('Last Timeline state:', {**last, 'rows': len(last.get('rows', []))})
         if space and t:
             print('Terminal:', c.read(t)[-650:])
         if proc and proc.poll() is None:

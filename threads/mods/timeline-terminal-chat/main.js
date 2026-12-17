@@ -2833,10 +2833,16 @@ export default class TimelineTerminalChat extends View {
     const { list, open, folded, fileGroups, quiet, pinned, firstKey, tail, lastIndex } = this;
     const pageAnchor = pinned ? null : this.pageAnchor?.around ? firstKey : this.pageAnchor;
     const previous = { list, open, folded, fileGroups, quiet, pageAnchor, pinned, firstKey, tail, lastIndex,
+      // Reuse the original ledger on Esc. renderLedger still checks source
+      // identity, visibility and permission state if new rows arrived.
+      ledgerCache: this.ledgerCache,
       range: this.range, historySpace: this.historySpace, headSize: this.headSize,
       pageRows: this.pageRows, turnAnchor: this.turnAnchor, nextPage: this.nextPage, earlier: this.earlier };
     this.searchInput.set_value("");
     const s = this.search = { previous, rows: this.rows, query: "", hits: [], at: -1, loading: false };
+    const cached = this.ledgerCache;
+    if (cached?.rows === s.rows && !cached.quiet && !cached.blockedId && !cached.folded.size)
+      s.items = cached.items;
     if (this.log?.start) {
       const log = s.history = new this.p.Log(this.log.path, this.machine);
       log.records = this.log.records.slice();
@@ -3212,7 +3218,10 @@ export default class TimelineTerminalChat extends View {
     const pending = this.search ? [] : this.pending_sends;
     const steps = pending.length ? this.ledgerCache.items.slice() : this.ledgerCache.items;
     for (const r of pending) steps.push({ kind: "pending", key: "pending|" + r.at, r });
-    const page = pageOf(steps, this.pinned && !this.search ? null : this.pageAnchor, undefined, true);
+    // A jump between archived pages replaces every native TextView at once.
+    // Keep the scroll range, but bound the work of painting a fresh SDK window.
+    const limit = this.p?.sdk ? Math.max(24, Math.min(48, Math.ceil(this.H / 26))) : undefined;
+    const page = pageOf(steps, this.pinned && !this.search ? null : this.pageAnchor, limit, true);
     const previousHead = this.firstKey;
     this.pageRows = page.rows;
     // A folded or paged-out block must not keep intercepting Esc in the
