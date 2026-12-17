@@ -33,6 +33,13 @@ export async function stepSDK(view, cx, dir, address, pid, current) {
     return;
   }
   if (!current()) return;
+  // Load history before binding. bindSource resets the view generation on a
+  // new tab, so the old current() predicate cannot be used after that call.
+  let past;
+  if (data !== old && data.pages?.length && !machine) {
+    past = await earlierSDK(readTextFile, dir, data, old?.session === data.session ? view.sdkPast : undefined);
+    if (!current() || view.sdkData !== old) return;
+  }
   if (old?.session !== data.session) {
     view.bindSource(address, { id: data.session, pid, sdk: true }, null, cx);
     view.localFiles = null;
@@ -45,10 +52,6 @@ export async function stepSDK(view, cx, dir, address, pid, current) {
   view.sdkData = data;
   view.status = data.state;
   if (data !== old) {
-    const past = data.pages?.length && !machine
-      ? await earlierSDK(readTextFile, dir, data, old?.session === data.session ? view.sdkPast : undefined)
-      : null;
-    if (!current() || view.sdkData !== data) return;
     view.sdkPast = past?.loaded;
     view.tl = projection(data, past);
     if (data.cwd && data.develop && !machine) view.localFiles = sdkFileContext(data, view.tl.rows);

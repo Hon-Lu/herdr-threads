@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { publication, replaceView, validText } from './channel.mjs';
-import { sdkProcess, command, validate, readSDK, postSDK, projection } from '../../threads/mods/timeline-terminal-chat/providers/sdk.js';
+import { sdkProcess, command, validate, readSDK, postSDK, projection, earlierSDK } from '../../threads/mods/timeline-terminal-chat/providers/sdk.js';
 import { ledger } from '../../threads/mods/timeline-terminal-chat/ledger.js';
 import { match } from './inbox.mjs';
 
@@ -190,4 +190,29 @@ test('receipts retain the last 32 command outcomes without retaining prompts',as
   }
   assert.deepEqual(d.receipts,expected.slice(-32));
   assert.deepEqual(d.receipt,d.receipts.at(-1));
+});
+
+test('earlier Timeline pages preserve 1,042 complete local turns without resending or rereading unchanged rows',async t=>{
+  const {ch,io,view,dir}=fixture(t);
+  for(let i=0;i<1042;i++) {
+    ch.data.turns.push(done('turn '+i));
+    if (i%50===0) ch.publish();
+  }
+  ch.publish();
+  const d=await view();
+  assert.ok(d.turns.length<=120);
+  const first=await earlierSDK(io.read,dir,d);
+  const history=projection(d,first);
+  assert.deepEqual(history.history,Array.from({length:1042},(_,i)=>'turn '+i));
+  assert.equal(history.rows.length,2084);
+  assert.equal(ch.data.sequence,0);
+  let reads=0;
+  const next=await earlierSDK(()=>{reads++;throw Error('unavailable');},dir,d,first.loaded);
+  assert.equal(reads,0);
+  assert.equal(next.omitted,0);
+  const missing=await earlierSDK(()=>{throw Error('file removed');},dir,d);
+  assert.equal(missing.omitted,d.omitted);
+  assert.equal(projection(d,missing).history.at(-1),'turn 1041');
+  assert.throws(()=>validate({...d,pages:[{...d.pages.at(-1),id:'../other'}]},address,pid));
+  assert.throws(()=>validate({...d,remoteText:true},address,pid));
 });

@@ -32,7 +32,8 @@ def exercise(c, server):
         cl.send('send',text='/shipping-proof')
         d=cl.done()
         assert 'LAB_SKILL_OK' in server.prompts[-1], d['turns'][-1]
-        print('PASS named project skill invoked')
+        assert d['turns'][-1].get('skill') == 'shipping-proof', d['turns'][-1]
+        print('PASS named project skill invoked and marked')
         run('LAB_FILE_WRITE','Write')
         run('LAB_FILE_READ','Read')
         run('LAB_FILE_EDIT','Edit')

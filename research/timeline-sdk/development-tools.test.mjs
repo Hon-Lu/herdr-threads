@@ -200,3 +200,51 @@ test('answers must map each prompt to displayed choices instead of a model-suppl
   assert.equal(h.approve({answers}),true);
   assert.deepEqual(await approval,{behavior:'allow',updatedInput:{...input,answers}});
 });
+
+test('only successful, applied SDK patches for the reviewed file reach the ledger', async t=>{
+  const h=harness(t);
+  const input={file_path:h.file,old_string:'before',new_string:'after'};
+  const native={filePath:h.file,originalFile:'DO_NOT_SAVE',structuredPatch:[
+    { lines:[' private context','-before','+after',' unchanged'] },
+    { lines:['-old','+new'] },
+  ]};
+  async function run(receipt, allow=true, is_error=false) {
+    const id=randomUUID();
+    assert.equal(await h.before('Edit',input,id),'ask');
+    const approval=h.ask('Edit',input,id);
+    assert.ok(h.approve({allow}));
+    await approval;
+    h.gate.result({tool_use_id:id,content:'result',is_error},receipt);
+    return h.turn.tools.at(-1);
+  }
+  const ok=await run(native);
+  assert.deepEqual(ok.diff,{lines:['-before','+after','-old','+new'],add:2,del:2,total:4,shortened:0});
+  const rows=projection(h.data).rows;
+  assert.ok(rows.some(r=>r.items?.some(s=>s.tool?.diff===ok.diff)));
+  assert.equal((await run(native,false)).diff,undefined);
+  assert.equal((await run(native,true,true)).diff,undefined);
+  const staged=await run({...native,staged:true});
+  assert.equal(staged.status,'unknown');
+  assert.equal(staged.diff,undefined);
+  assert.equal((await run({...native,filePath:'other.js'})).diff,undefined);
+  assert.equal((await run({...native,structuredPatch:[]})).diff,undefined);
+  assert.equal((await run({...native,structuredPatch:[{lines:['-api_key=secret']}]})).diff,undefined);
+  assert.ok(!/DO_NOT_SAVE|private context|api_key/.test(JSON.stringify(h.data)));
+});
+
+test('confirmed file diffs retain true counts but bound lines and bytes in the worker snapshot',async t=>{
+  const h=harness(t);
+  const request={file_path:h.file,old_string:'a',new_string:'b',replace_all:true};
+  assert.equal(await h.before('Edit',request),'ask');
+  const pending=h.ask('Edit',request);
+  assert.ok(h.approve());
+  await pending;
+  const lines=Array.from({length:300},()=>['-'+'a'.repeat(1000),'+'+'b'.repeat(1000)]).flat();
+  h.gate.result({tool_use_id:'one',content:'applied'},{filePath:h.file,structuredPatch:[{lines}]});
+  const {diff}=h.turn.tools[0];
+  assert.equal(diff.total,600);
+  assert.equal(diff.add,300);
+  assert.equal(diff.del,300);
+  assert.ok(diff.lines.length<600 && diff.shortened>0);
+  assert.ok(Buffer.byteLength(JSON.stringify(diff.lines))<8250);
+});

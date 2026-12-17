@@ -481,6 +481,13 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   send one request at a time through the session mailbox. Never infer user input from the
   terminal screen, run CLI commands or use the CLI queue here. Keep search and reading
   settings. The footer identifies the SDK and marks an offline fixture explicitly.
+  With the runtime configured, offer **Timeline SDK** in **New tab** for an existing
+  local space with Timeline selected. List saved sessions for that folder. Disable
+  unconfirmed sessions. Keep project settings under Tools and MCP under project
+  settings. A foreground launch opens Timeline. A background launch keeps focus.
+  File attachments insert project-relative references. Pictures are explicit image
+  blocks. Only turn file references verified by successful file tools into links.
+  Load older pages for scrolling and search without sending them to the model.
   While the worker is busy, Enter queues a message. The pencil returns it to the draft.
   For a local user turn, Ctrl+Enter can steer with plain text. Match the SDK's own
   turn IDs, including when an interruption arrives before the next response.
@@ -488,6 +495,8 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   selected worker. Only expose the capabilities it publishes. In development mode
   review file changes, searches, shell commands, sub-agents, questions and MCP requests
   in Timeline. Never infer consent from a terminal message or from another tab.
+  Show background jobs in the footer. Match completion reports to their originating
+  runs and keep them distinct from user input. A stopped job can still report back.
   Stop pauses queued work until Resume. A failed provider call locks new sends but
   queued drafts can still be retrieved. Pictures come from explicit composer tokens.
   With `--files`, show the full path and the requested read range or file changes above

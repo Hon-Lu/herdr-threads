@@ -39,6 +39,32 @@ The diagnostic bridge and the Timeline SDK transport are different tests. See th
 
 This branch adds a separate, opt-in SDK provider to Timeline. The layout does not install a runtime, automatically switch existing CLI tabs, create an account, or start a model. Agent Chat continues to use its existing provider.
 
+### Open a local SDK tab
+
+On Windows install this branch of Threads in a dedicated Herdr App profile first.
+Use Node 22.12 or newer, npm and Claude Code on PATH.
+From this directory choose the same profile explicitly. This setup downloads
+dependencies and stages a versioned worker inside that profile.
+
+```powershell
+$profileDir = 'D:\Temp\herdr-test-app'
+.\setup-sdk.ps1 -AppHome $profileDir -InstallDependencies
+.\setup-sdk.ps1 -AppHome $profileDir -Check
+```
+
+To reuse the pinned dependencies from [Reproduce](#reproduce), replace
+`-InstallDependencies` with `-SdkRoot D:\Temp\herdr-sdk-deps`. The check verifies
+the configured runtime and runs an offline listing without starting a model turn.
+Rerun setup after changing worker sources. An existing worker keeps its loaded version.
+
+In an existing local space with Timeline selected, use **New tab → Timeline SDK**.
+Check the folder and the Live label. Live prompts use the configured Claude account
+and may incur charges. See [the provider notes](#optional-personal-experiment-with-a-real-provider).
+Choose a new session or a completed one from that folder. **Save locally** keeps
+text and images on this machine. Enable **Tools**, **Project settings**, **MCP servers**
+and **HC messages** only as needed. The CLI agent entries remain separate.
+Start opens the foreground tab. Ctrl+Shift+Enter starts a background tab.
+
 ### Offline acceptance
 
 Use the dependencies and environment from [Reproduce](#reproduce), with Herdr App available. From the repository root sync the sources with `.\install.ps1 -Sync`, then from this directory run:
@@ -46,6 +72,14 @@ Use the dependencies and environment from [Reproduce](#reproduce), with Herdr Ap
 ```powershell
 $env:LAB_PROOF = Join-Path $env:LAB_SCRATCH 'shots'
 node --test *.test.mjs
+python -B alpha_proof.py --archive
+python -B alpha_proof.py --launcher
+python -B alpha_proof.py --develop
+python -B alpha_controls.py
+python -B alpha_develop.py
+python -B alpha_extensions.py
+python -B alpha_background.py
+python -B alpha_bidirectional.py
 python -B alpha_proof.py --shell
 python -B alpha_proof.py --history
 python -B alpha_proof.py --remote
@@ -56,6 +90,8 @@ python -B alpha_stress.py
 python -B alpha_failover.py
 python -B alpha_remote.py
 ```
+
+The launcher proof checks the New tab flow and explicit resume in a path with spaces. The development proofs exercise project rules, skills, local MCP, per-tool decisions, questions, plan mode and sub-agents. Background tests include a completion while waiting on a file decision and two completions ahead of a queued message. The bidirectional probe approves a command to contact a disposable terminal on the private Core.
 
 The proof drives the actual renderer, composer submit, Escape and Stop in a private Windows App. A disposable copy bypasses the hidden-window pause and invokes controller actions instead of operating your keyboard. It checks separate user and peer roles, repeated inputs, lifecycle notices, in-flight cancellation, early cancellation with draft recovery, streaming text, Markdown and App restart with the same worker. It drops a generated picture into the actual composer and queues two images, then changes the original file before dispatch. The test calls the drop handler in an isolated App profile. It does not operate the system file picker or clipboard. With `--files` the proof also creates, reads and edits a scratch file, checks denial and interruption, and holds a permission request across a window restart. Use `--queue` to exercise the full queue without file tools. The stress script uses a concurrent reader, a deliberately expired request, 30 identical turns and a synthetic HTTP 400. The failover script starts two real workers in one project, swaps their approval replies, stops one process and tries its stale requests against a fresh worker. It also checks that a file created by the replacement invalidates the other pending create request. This tests isolation on one host without restoring an old session. For CLI vs SDK measurements see [the comparison](cost/README.md).
 
@@ -87,7 +123,7 @@ Select Timeline with the header or `Ctrl+Shift+K` once READY appears. The termin
 ### Sending and reviewing work
 
 - One active turn. Enter sends a draft, or queues it behind a running turn (up to six items). The pencil removes a queued item and puts it above the current draft after confirmation. The cross discards it. Stop, declined tools and uncertain outcomes pause the queue. Resume releases it in order. Locked workers allow retrieval and removal only. On a local user turn use Ctrl+Enter (Steer now) for an immediate text interruption. It may interrupt work already in progress. Timeline waits for Claude's own result before advancing and never queues a second copy. Pictures and commands use the queue. The Codex provider is outside this experiment.
-- Up to 8,192 UTF-16 units per message. Plain paths and `@mentions` are text. Attach up to four PNG or JPEG pictures explicitly (4 MiB combined, 8,000 px per dimension and 16 megapixels per image). The App needs read access to the originals and to its own data under the user's home folder. An inaccessible or unsupported image prevents submission. The worker takes a snapshot at acceptance, sends ordered native image blocks and keeps their bytes out of the UI state. The files can include metadata. Pictures sent to a live provider consume input tokens.
+- Up to 8,192 UTF-16 units per message. A non-image file attachment inserts a project-relative reference. Plain paths and `@mentions` are text. Links in the response require a successful Read, Edit or Write for the target in that turn. Attach up to four PNG or JPEG pictures explicitly (4 MiB combined, 8,000 px per dimension and 16 megapixels per image). The App needs read access to the originals and to its own data under the user's home folder. An inaccessible or unsupported image prevents submission. The worker takes a snapshot at acceptance, sends ordered native image blocks and keeps their bytes out of the UI state. The files can include metadata. Pictures sent to a live provider consume input tokens.
 - For local development use `--develop` instead of the limited file and shell probes. Default mode asks before running tools. Plan limits tool calls to reading, searching, questions and leaving the plan. Request a plan in the reply. Accept edits lets the SDK approve eligible new files and targeted edits inside the workspace. Replacing a whole existing file still needs review. A turn allows up to 32 tool steps with bounded previews. Individual operations can be declined if their arguments or combined review payload are too large.
 - In development mode Bash, agents, project hooks, skills and MCP can run code with the user's privileges. Review the entire command, sub-agent instructions and arguments. Read and search exclusions for sensitive names reduce accidental exposure but cannot contain such code. Tool use can add model requests and usage. Only grant these capabilities in a trusted project. The App never grants tools to a peer turn.
 - Add `--project-settings` to discover skills and commands through the SDK. The command picker filters terminal-only commands. A literal @path or a message containing pictures stays client-composed. Add `--mcp` separately for trusted, configured MCP servers. Availability depends on the host configuration. The status panel shows the last known connection state.

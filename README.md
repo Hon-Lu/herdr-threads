@@ -156,11 +156,14 @@ Threads uses Timeline by default. Press `Ctrl+Shift+K` to switch between Timelin
 terminal without starting another session.
 
 This research branch also includes an [opt-in Claude SDK experiment](research/timeline-sdk/#timeline-alpha).
-Launch its worker in a local Herdr tab to try streaming replies, image attachments,
-a message queue, optional saved conversations and one-time file or command review.
-With `--files`, review proposed edits and new files above the composer. The gold
-line marks a pending decision. Check the full path and the red and green changes
-before choosing **Allow once** or **Deny**.
+After [setting up a dedicated Windows profile](research/timeline-sdk/#open-a-local-sdk-tab),
+select **Timeline SDK** in **New tab** for a local space. Start a conversation or
+resume a saved session in that folder. With **Tools** enabled you can review commands,
+answer questions and inspect red and green file changes before allowing an edit.
+Use Enter to queue a message during a turn or Ctrl+Enter to steer with plain text.
+The footer shows running tasks and available model controls. Project settings,
+MCP servers and incoming HC messages require separate opt-ins. Use a trusted
+workspace. Live prompts and follow-up requests can consume plan usage.
 A separate [remote text preview](research/timeline-sdk/remote.md) runs on a configured
 Herdr machine. Existing CLI tabs keep their current provider. Installing the layout
 alone never starts the SDK.

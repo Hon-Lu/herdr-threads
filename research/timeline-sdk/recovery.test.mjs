@@ -199,3 +199,16 @@ test('an accepted receipt with the right ID at a different sequence cannot claim
   assert.equal(view.text(),'earlier');
   assert.match(view.note,/No matching receipt/);
 });
+
+test('reopening an unchanged SDK session paints history even when binding invalidates the polling generation', async()=>{
+  const {view,data}=fixture();
+  let generation=1;
+  data.turns=[{uuid:randomUUID(),role:'user',text:'before restart',answer:'still here',status:'done',at:1}];
+  data.state='done';
+  view.sdkData=null;
+  view.bindSource=()=>{ generation++; };
+  const {stepSDK}=load('sdk-controller.js',{...sdk,readTextFile:async()=>'',readSDK:async()=>data},'{stepSDK}');
+  await stepSDK(view,{notify(){}},'dir',data.address,data.pid,()=>generation===1);
+  assert.equal(generation,2);
+  assert.deepEqual(view.rows.map(r=>r.text),['before restart','still here']);
+});

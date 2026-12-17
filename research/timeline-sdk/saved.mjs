@@ -84,13 +84,17 @@ export async function savedConversation({home,cwd,data,resume,getSessionMessages
         'Claude history changed or is incomplete. Automatic resume blocked.');
       data.turns = turns;
       data.omitted = row.omitted;
+      if (!remoteText && row.pages) {
+        validate({...data,turns,nativeId:id,pages:row.pages,state:'idle'},data.address,data.pid);
+        data.pages = row.pages;
+      }
     }
     data.nativeId=id;
     function write(phase) {
       // Mark busy before handing input to Claude. A power loss cannot make a
       // partially executed operation look like a safely finished conversation.
       const row = {version:1,id,cwd,offline:data.offline,remoteText,at:Date.now(),phase,
-        omitted:data.omitted,turns:data.turns};
+        omitted:data.omitted,pages:data.pages,turns:data.turns};
       const body = JSON.stringify(row);
       check(Buffer.byteLength(body)<=1000000,'Saved view exceeds its limit');
       const tmp=file+'.'+randomUUID();

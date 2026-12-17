@@ -12,6 +12,17 @@ export function developmentTool(name) {
     (name.length <= 160 && /^mcp__[a-zA-Z0-9_.-]+__[a-zA-Z0-9_.-]+$/.test(name)));
 }
 
+function kind(name) {
+  if (name === "Read") return "read";
+  if (name === "Bash") return "bash";
+  if (name === "Edit" || name === "Write") return "edit";
+  if (name === "Grep" || name === "Glob") return "search";
+  if (name === "Skill") return "skill";
+  if (name === "Agent") return "agent";
+  if (name.startsWith("mcp__")) return "mcp";
+  return "other";
+}
+
 function detail(name, input) {
   if (name === "Bash") return input.command;
   if (name === "Grep" || name === "Glob") return [input.pattern, shortPath(input.path)].filter(Boolean).join(" · ");
@@ -39,7 +50,8 @@ export function sdkToolStep(tool, turnUuid) {
   const lines = tool.output ? tool.output.replace(/\r\n?/g, "\n").split("\n") : [];
   const id = turnUuid + "-" + tool.id;
   return { kind: "tool", key: id, tool: {
-    id, name, kind: name === "Bash" ? "bash" : read ? "read" : ["Write","Edit"].includes(name) ? "edit" : "other",
+    id, name, kind: kind(name),
+    ...(status === "ok" && tool.diff?.lines?.length ? { diff: tool.diff } : {}),
     target: target || "", input, status, at, end: ended,
     output: { lines, total: lines.length },
   } };

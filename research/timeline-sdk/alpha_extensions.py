@@ -124,12 +124,22 @@ def modes_and_nesting(cl, project):
     target=project/'shipping.md'
     write=step('LAB_FILE_WRITE','Write','ok')
     assert write['input']['content']==target.read_text()
+    assert write['diff']['add']==3 and write['diff']['del']==0
     cl.send('send',text='LAB_FILE_READ')
     assert approve('Read')['path']==str(target)
     assert cl.done()['turns'][-1]['tools'][0]['status']=='ok'
     edit=step('LAB_FILE_EDIT','Edit','ok')
     assert edit['input']['new_string']=='Review: complete' and 'Review: complete' in target.read_text()
-    print('PASS scoped automatic Write and Edit, manual Read')
+    assert edit['diff']['lines']==['-Review: pending','+Review: complete']
+    print('PASS scoped automatic Write and Edit, manual Read, applied diffs')
+    cl.send('send',text='LAB_FILE_WRITE')
+    d=wait(cl.read,lambda s:s['state']!='working','replace')
+    a=d.get('approval')
+    assert a and a['name']=='Write' and a['previous'].splitlines()==target.read_text().splitlines()
+    cl.send('decide',uuid=a['turn'],approval=a['id'],toolId=a['toolId'],allow=False)
+    rejected=cl.done()['turns'][-1]['tools'][0]
+    assert rejected['status']=='denied' and 'diff' not in rejected and 'Review: complete' in target.read_text()
+    print('PASS replacing an existing file still asks. Denial left no applied diff')
     configure('default')
     cl.send('send',text='LAB_DEV_NESTED')
     parent=approve('Agent')

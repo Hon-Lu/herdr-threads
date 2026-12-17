@@ -41,13 +41,41 @@ export function publication(home, address, offline, pid = process.pid) {
   function heartbeat() {
     write('.head', JSON.stringify({session, revision:data.revision, at:Date.now()}));
   }
+  const temporary = new Set();
+  function archive(turns, omitted) {
+    if (data.remoteText) return;
+    const owner=data.nativeId ?? session;
+    const files=data.pages ??= [];
+    // Every immutable page fits in one Herdr read, including when a long
+    // Unicode message accounts for most of the budget. Never archive live work.
+    while (turns.length) {
+      const batch=[];
+      let bytes=0;
+      while (turns.length && batch.length<32) {
+        const next=Buffer.byteLength(JSON.stringify(turns[0]))+1;
+        if (batch.length && bytes+next>450000) break;
+        bytes+=next;
+        batch.push(turns.shift());
+      }
+      const id=randomUUID();
+      const file=path.join(dir,owner+'-page-'+id+'.json');
+      const body=JSON.stringify({owner,id,offset:omitted,turns:batch});
+      if (Buffer.byteLength(body)>950000) throw Error('Oversized history page');
+      fs.writeFileSync(file,body,{flag:'wx',mode:0o600});
+      if (!data.nativeId) temporary.add(file);
+      files.push({id,offset:omitted,count:batch.length,bytes:Buffer.byteLength(body)});
+      if (files.length>256) files.shift();
+      omitted+=batch.length;
+    }
+  }
   function publish() {
     data.revision++;
     let body = JSON.stringify(data);
     // Bound reads below Herdr's 1 MiB cap. Never cut a pair in half or send this cache to Claude.
     while (data.turns.length > 1 && (data.turns.length > 120 || Buffer.byteLength(body) > 800000)) {
-      data.turns.shift();
-      data.omitted++;
+      const count=Math.min(24, data.turns.length-1);
+      archive(data.turns.splice(0,count),data.omitted);
+      data.omitted+=count;
       body = JSON.stringify(data);
     }
     if (Buffer.byteLength(body) > 900000) throw Error('Oversized view');
@@ -75,7 +103,7 @@ export function publication(home, address, offline, pid = process.pid) {
     return ok ? request : null;
   }
   function close() {
-    for (const file of [stem+'.head', stem+'.json', slot()]) {
+    for (const file of [stem+'.head', stem+'.json', slot(), ...temporary]) {
       try { fs.unlinkSync(file); } catch { /* May already be gone. */ }
     }
   }

@@ -4,19 +4,20 @@ import { resolveFile } from "./file-links.js";
 
 const slash = path => String(path ?? "").replace(/\\/g, "/");
 const drive = /^[a-z]:\//i;
+const canonicalDrive = p => p.replace(drive, s => s.toUpperCase());
 const forbidden = /[\p{Cc}\p{Cf}<>:"|?*~%]/u;
 const privateName = /(?:^|[._-])(?:env|credentials?|secrets?|tokens?|auth|netrc|service[._-]?account|passwords?|private[._-]?key|api[._-]?key|id_(?:rsa|dsa|ecdsa|ed25519))(?:[._-]|$)|\.(?:key|pem|pfx|p12|p8|jks|kdbx)$/i;
 
 function workspace(data) {
   if (!data?.develop || data.remoteMachine || data.machine || data.remoteText || typeof data.cwd !== "string") return null;
-  const dir = slash(data.cwd).replace(/\/$/, "");
+  const dir = canonicalDrive(slash(data.cwd)).replace(/\/$/, "");
   if (!dir || resolveFile(dir, "", "") !== dir || /[\p{Cc}\p{Cf}]/u.test(dir)) return null;
   return dir;
 }
 
 function localPath(root, raw) {
   if (!root || typeof raw !== "string" || raw.length > 1024) return null;
-  const p = slash(raw);
+  const p = canonicalDrive(slash(raw));
   if (p.split("/").includes("..")) return null;
   const file = resolveFile(p, root, "");
   if (!file?.startsWith(root + "/")) return null;
@@ -37,7 +38,7 @@ export function sdkFileContext(data, rows) {
   let turn = null;
   for (const row of rows) {
     if (row.kind === "user") turn = { root, paths: [] };
-    if (row.kind === "hc") turn = null;
+    if (row.kind === "hc" || row.kind === "note") turn = null;
     if (!turn) continue;
     if (row.kind === "reply") row.fileContext = turn;
     if (row.kind !== "turn") continue;
@@ -51,7 +52,8 @@ export function sdkFileContext(data, rows) {
 }
 
 function valid(view, scope) {
-  return !!scope && !view.machine && scope.session === view.sdkData?.session && scope.root === workspace(view.sdkData);
+  return !!scope && !view.machine && !view.readError && !view.sourceIssue &&
+    scope.session === view.sdkData?.session && scope.root === workspace(view.sdkData);
 }
 
 async function inspect(scope, paths, exec, home) {

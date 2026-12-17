@@ -144,7 +144,7 @@ function select(view, el, id, source, code) {
   });
 }
 
-function plain(view, id, text, source, color, { small = false, paragraphs = false, key, field, tool, skip = 0, ink } = {}) {
+function plain(view, id, text, source, color, { small = false, paragraphs = false, key, field, tool, skip = 0, ink, diff = false } = {}) {
   const f = messageFont(text, reading);
   const literal = ink ?? plainMd(text);
   // A blank line in a prompt is a paragraph break. Keep single line breaks
@@ -153,6 +153,14 @@ function plain(view, id, text, source, color, { small = false, paragraphs = fals
   const el = TextView.markdown(id, md).raw_html(!!ink).w_full()
     .font_family(small ? MONO() : f.family).font_weight(f.weight)
     .text_size(small ? TS.ui() : bodySize()).line_height(small ? lh(20) : leading()).text_color(color);
+  // One native document preserves cross-line copy and selection. plainMd
+  // escapes leading signs, so mark ranges in the escaped UTF-16 source.
+  if (diff && !view.search?.query && typeof el.highlight_range === "function") {
+    for (const m of md.matchAll(/^\\([+-]).*/gm)) {
+      const length = m[0].length - (md[m.index + m[0].length] === "\n" ? 2 : 0);
+      el.highlight_range(m.index, m.index + length, m[1] === "+" ? "#184336" : "#512930");
+    }
+  }
   if (view.search?.query && key) highlightMatches(el, md, ink ? "inline" : "literal", view.search, key, field, tool, skip);
   return select(view, el, id, source);
 }
@@ -330,7 +338,8 @@ function detail(view, tool, key, source, t, rowKey) {
   const command = (x.command ? "$ " : "") + title;
   const ink = !fail && !view.search?.query;
   const cmd = ink && (x.command || x.file_path || x.code) ? toolInk(command, true) : null;
-  const color = ink ? toolInk(page.excerpt) : null;
+  const diff = view.p?.sdk && tool.status === "ok" && output === tool.diff;
+  const color = ink && !diff ? toolInk(page.excerpt) : null;
   const props = { small: true, key: rowKey, tool: tool.id };
   const open = view.open;
   const toggleOutput = cx => {
@@ -354,7 +363,7 @@ function detail(view, tool, key, source, t, rowKey) {
       .child(toolControls(view, key, source, raw, title, page, { ...t, muted: "#b8bac3", foreground: "#ffffff" })))
     .when(!!raw, v => v.child(v_flex().w_full().border_t_1().border_color(C.line).px(10).py(7)
       .child(plain(view, key + "-output", page.excerpt, source, fail ? C.del : color ? "#b9c0fa" : CODE_FG,
-        { ...props, field: "output", skip: page.skip, ink: color }))
+        { ...props, field: "output", skip: page.skip, ink: color, diff }))
       .when(!!page.note, d => d.child(h_flex().w_full().flex_wrap().gap(6).pt(6).text_size(TS.meta()).text_color("#adafbb")
         .when(!!page.button, h => h.child(action("more-" + key, full ? "Return to preview" : "Expand retained output", t, toggleOutput)
           .text_color("#a8d5ff").child(icon(full ? "chevron-up" : "chevron-down", 12)).child(page.button)))

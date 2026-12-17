@@ -75,8 +75,11 @@ DRIVER = """
       const req = this.labRequest;
       if (ready && req && req.id !== this.labId && req.address === this.addr) {
         this.labId = req.id;
-        if (req.approval) {
-          if (this.sdkData?.approval?.id === req.approval) this.sdkDecide(this.sdkData.approval, req.allow, cx);
+        if (req.find != null) {
+          this.keyDown({ keystroke: req.find ? "ctrl-f" : "escape" }, cx);
+          if (req.find) { this.searchInput.set_value(req.find); this.updateSearch(cx); }
+        } else if (req.approval) {
+          if (this.sdkData?.approval?.id === req.approval) this.sdkDecide(this.sdkData.approval, req.allow, cx, { answers: req.answers });
         } else if (req.remove != null) {
           this.removeQueued(req.remove, cx, this.queue()[req.remove]);
         } else if (req.recall) this.recall("up",cx);
@@ -85,13 +88,14 @@ DRIVER = """
         else {
           this.setText(req.text, cx, req.inline ?? []);
           if (req.drop) this.dropped(req.drop, cx);
-          this.submit(cx);
+          this.submit(cx, { steer: Boolean(req.steer) });
           if (req.escape) this.keyDown({ keystroke: "escape" }, cx);
         }
       }
-      const state = { instance, approval: this.sdkData?.approval?.id, shown, ready, address: this.addr, status: this.status, issue: this.sourceIssue,
+      const state = { instance, hits: this.search?.hits?.length, older: this.sdkPast?.size, approval: this.sdkData?.approval?.id, shown, ready, address: this.addr, status: this.status, issue: this.sourceIssue,
         queue: this.queue().map(q => q.uuid), paused: this.sdkData?.queuePaused, sending: this.sending,
-        imageCount: this.images.length, note: this.note, action: this.labId, draft: this.text(), rows: this.rows.map(r => r.kind) };
+        imageCount: this.images.length, note: this.note, action: this.labId, draft: this.text(), rows: this.rows.map(r => r.kind),
+        files: [...this.fileIndex.values()].flatMap(hit => hit.files.map(f => f.path)) };
       const key = JSON.stringify(state);
       if (this.labKey !== key) { this.labKey = key; setShared("lab.timeline", state); }
     });
@@ -131,13 +135,16 @@ def prepare(home):
     path.write_text(js.replace(visible, '').replace(init, init + DRIVER), encoding='utf8', newline='\r\n')
 
 
-def exercise(c, server, out, files=False, queue=False, shell=False, machine=None, history=False, remote_stress=False):
+def exercise(c, server, out, files=False, queue=False, shell=False, machine=None, history=False, remote_stress=False, develop=False, launcher=False, archive=False):
     # Keep App data under its disposable home, as on a normal Windows installation.
     env = dict(c.env, HOME=str(c.root), USERPROFILE=str(c.root), HOMEDRIVE=c.root.drive, HOMEPATH=str(c.root)[2:], HERDR_TELEMETRY='0', DO_NOT_TRACK='1')
     home = Path(env['HERDR_APP_HOME'])
     local = home.parent
     env.update(HOME=str(local), USERPROFILE=str(local), HOMEDRIVE=local.drive, HOMEPATH=str(local)[2:])
     prepare(home)
+    if launcher:
+        from launcher_proof import Launcher
+        picker = Launcher(c, home, read, save, wait)
     worker_home = c.root / 'HERDR_APP_HOME' if machine else home
     if machine:
         route = dict(home=worker_home.as_posix(), receiver=(HERE/'ssh-deliver.mjs').as_posix(), node=Path(c.node).as_posix())
@@ -183,7 +190,7 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
     def snap(name):
         if name in ('conversation', 'streamed', 'permission', 'stop-approval', 'paused', 'remote', 'remote-paused', 'remote-resumed', 'remote-peer', 'restored', 'remote-restored'):
             time.sleep(6)
-        if name in ('edit-request', 'picture-pair', 'shell-request'):
+        if name.startswith('review-') or name in ('developed', 'file-mention', 'edit-request', 'picture-pair', 'shell-request'):
             time.sleep(11)
         for _ in range(3):
             if not hidden(proc.pid):
@@ -202,18 +209,19 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
         def selected():
             run('shot', out / 'sdk-loading.png')
             if read(home / 'shared.json').get('threads.chat', {}).get(tab) != t:
-                do('threads-header.chat')
+                if not launcher:
+                    do('threads-header.chat')
                 time.sleep(.55)
                 return False
             return view().get('ready') and view().get('address') == t
         wait(selected, 'selected SDK session')
 
-    def act(message=None, escape=False, *, approval=None, allow=False, remove=None, resume=False, drop=None, inline=None, recall=False):
+    def act(message=None, escape=False, *, approval=None, allow=False, remove=None, resume=False, drop=None, inline=None, recall=False, steer=False, answers=None, find=None):
         request = home / 'lab-input.json'
         key = str(time.monotonic_ns())
         stop = message is None and not approval and remove is None and not resume
-        save(request, dict(id=key, address=t, text=message, stop=stop, remove=remove, resume=resume,
-                           escape=escape, approval=approval, allow=allow, drop=drop, inline=inline, recall=recall))
+        save(request, dict(id=key, address=t, text=message, find=find, stop=stop, remove=remove, resume=resume,
+                           escape=escape, approval=approval, allow=allow, answers=answers, steer=steer, drop=drop, inline=inline, recall=recall))
         wait(lambda: view().get('action') == key, 'Timeline composer action')
         request.unlink()
 
@@ -239,6 +247,50 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
         wait(done, f'display of {roles}, {status}')
         expected = len(roles) if requests is None else requests
         assert len(server.prompts) == expected, (len(server.prompts), expected)
+
+    def development_checks():
+        roles = []
+        act('請幫我看看這個專案的物流規則。 LAB_WAIT')
+        wait(lambda: server.prompts and view().get('status') == 'working', 'initial turn')
+        act('等等，先確認配送方式。 LAB_NEXT', steer=True)
+        roles.extend(['user', 'user'])
+        first, second = expect(roles)
+        assert first['status']=='interrupted' and second['answer']=='ACK_LAB_NEXT'
+        displayed(roles)
+        print('PASS steering in the actual composer')
+        for tag,name,title in [('LAB_DEV_TEST','Bash','請確認目前的 Node.js 版本。'),
+                               ('LAB_DEV_ASK','AskUserQuestion','請讓我選配送方式。'),
+                               ('LAB_DEV_GLOB','Glob','請找出專案裡的 Markdown 文件。'),
+                               ('LAB_REF','Write','建立一份出貨檢查紀錄。')]:
+            act(title+' '+tag)
+            roles.append('user')
+            def current():
+                req = read(snapshot).get('approval')
+                return req if req and req['id']==view().get('approval') else None
+            req = wait(current, name+' displayed')
+            assert req['name']==name
+            time.sleep(1)
+            snap('review-'+name)
+            answers = {req['input']['questions'][0]['question']:'宅配'} if name=='AskUserQuestion' else None
+            act(approval=req['id'], allow=True, answers=answers)
+            final = expect(roles)[-1]
+            assert final['tools'][0]['status']=='ok'
+            displayed(roles, requests=2 + (len(roles)-2)*2)
+        def linked():
+            run('shot', out / 'sdk-reference-loading.png')
+            return (server.project / 'shipping.md').as_posix() in view().get('files', [])
+        wait(linked, 'verified SDK file reference')
+        snap('developed')
+        attachment = server.project / 'shipping notes.md'
+        attachment.write_text('MUST_NOT_UPLOAD_FILE_CONTENTS', encoding='utf8')
+        act('只確認這個檔案的名稱。 LAB_NEXT', drop=[str(attachment)])
+        roles.append('user')
+        last = expect(roles)[-1]
+        assert '@"shipping notes.md"' in last['text'] and str(server.project) not in last['text']
+        assert 'shipping notes.md' in server.prompts[-1] and 'MUST_NOT_UPLOAD_FILE_CONTENTS' not in server.prompts[-1]
+        displayed(roles, requests=11)
+        snap('file-mention')
+        print('PASS native SDK tool requests, choices, references and path-only file mentions')
 
     def file_checks():
         project = c.root / 'synthetic-project'
@@ -571,8 +623,10 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
 
     def new_lead(extra):
         nonlocal space, tab, t, snapshot, pid
-        lead = do('space.new', folder=str(c.root), name='Timeline Research', tab='Claude SDK', focus=False,
-                  argv=[c.node, str(HERE / 'alpha.mjs'), '--offline', '--app-home', str(worker_home)] +
+        lead = picker.start(do, run, snap, extra) if launcher else do(
+                  'space.new', folder=str(c.root), name='Timeline Research', tab='Claude SDK', focus=False,
+                  argv=[c.node, str(HERE / 'archive-fixture.mjs'), str(worker_home)] if archive else
+                       [c.node, str(HERE / 'alpha.mjs'), '--offline', '--app-home', str(worker_home)] +
                        (['--files'] if files else []) + (['--shell'] if shell else []) + extra,
                   **({'machine': machine} if machine else {}))
         space, tab, t = lead['space'], lead['tab'], lead['terminal']
@@ -604,7 +658,24 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
         assert run('ls').get('spaces') == []
         tab = t = snapshot = pid = None
         transport = ['--remote-text'] if machine else []
+        if develop:
+            new_lead(['--develop','--save','--project-settings'])
+            return development_checks()
         new_lead(transport + (['--save'] if history else ['--allow-peers'] if machine else []))
+        if archive:
+            wait(lambda: len(view().get('rows', [])) == 2084, 'all 1042 turns')
+            assert view()['older'] > 0
+            act(find='免運門檻')
+            wait(lambda: view().get('hits') == 1, 'unique archived match')
+            time.sleep(6.5)
+            snap('archive')
+            act(find='')
+            wait(lambda: view().get('hits') is None, 'closed search')
+            time.sleep(.7)
+            snap('return')
+            assert not server.prompts
+            print('PASS archived search and close with 1,042 turns and zero requests')
+            return
         session = read(snapshot)['session']
         assert not server.prompts, 'Opening Timeline issued a model request'
         if machine and not history:
@@ -640,6 +711,8 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
             displayed(['user','user'])
             if machine:
                 assert server.context_checks[-1] == 1
+            if launcher:
+                assert len(server.prompts) == 2, 'A launch or restore triggered an extra request'
             snap('remote-restored' if machine else 'restored')
             print('PASS restored in a new App tab, no replay, one explicit follow-up')
             return
@@ -765,13 +838,24 @@ if __name__ == '__main__':
     if os.name != 'nt' or not os.getenv('LAB_PROOF') or not __debug__:
         raise SystemExit('Use Windows, enable assertions and point LAB_PROOF outside the checkout')
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--archive', action='store_true', help='Search a synthetic conversation with 1,042 turns')
+    parser.add_argument('--develop', action='store_true', help='Review local tools, questions and immediate steering')
     parser.add_argument('--shell', action='store_true', help='Include local command review in the file proof')
     parser.add_argument('--files', action='store_true', help='Also check file approvals and message queue')
     parser.add_argument('--queue', action='store_true', help='Also check the message queue without enabling tools')
     parser.add_argument('--remote', action='store_true', help='Test the remote text route through two private Core servers')
     parser.add_argument('--history', action='store_true', help='Reopen a saved SDK session in another tab')
+    parser.add_argument('--launcher', action='store_true', help='Use the local New tab SDK picker for the history test')
     parser.add_argument('--remote-stress', action='store_true', help='Send 15 follow-ups after the remote queue checks')
     args = parser.parse_args()
+    if args.archive and sum(vars(args).values()) > 1:
+        parser.error('Run --archive separately')
+    if args.launcher:
+        if args.remote:
+            parser.error('The SDK launcher is local only')
+        args.history = True
+    if args.develop and (args.history or args.remote or args.queue or args.files or args.shell):
+        parser.error('Run --develop separately')
     if args.remote_stress and (not args.remote or args.history):
         parser.error('Use --remote-stress with --remote and without --history')
     if args.remote or args.history:
@@ -787,4 +871,4 @@ if __name__ == '__main__':
     output.mkdir(parents=True, exist_ok=True)
     ct.windll.user32.SetProcessDPIAware()
     with guard_settings(), Core() as core, fixture(core) as provider:
-        exercise(core, provider, output, files=args.files or args.shell, queue=args.queue, shell=args.shell, history=args.history)
+        exercise(core, provider, output, files=args.files or args.shell, queue=args.queue, shell=args.shell, history=args.history, develop=args.develop, launcher=args.launcher, archive=args.archive)
