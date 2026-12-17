@@ -1,5 +1,6 @@
 // Resolve on the terminal host. Only local paths may reach the desktop file manager.
-import { exec, layout, notify, run, setShared, window } from "herdr";
+import { appHome, exec, layout, notify, run, setShared, window } from "herdr";
+import { sdkFileProbe } from "./sdk-refs.js";
 import { exists, readdir } from "fs/promises";
 import { remoteProbe } from "./remote-files.js";
 import { findNode } from "./ui.js";
@@ -35,7 +36,8 @@ export function openChatFile(file, view, cx, attached = () => true) {
   const current = view.currentTarget();
   if (!current()) return;
   cx.spawn(async task => {
-    const ok = await fileProbe(on)(path).catch(() => false);
+    const probe = view.p?.sdk ? sdkFileProbe(view, exec, appHome()) : fileProbe(on);
+    const ok = await probe(path).catch(() => false);
     if (!current() || !attached() || view.sess !== sess || view.preview || Date.now() - (view.previewShutAt ?? 0) < 500) return;
     if (!ok) {
       // The file was moved or removed after display. Drop stale rows in this session.

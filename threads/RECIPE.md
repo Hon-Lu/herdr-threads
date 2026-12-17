@@ -482,6 +482,12 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   terminal screen, run CLI commands or use the CLI queue here. Keep search and reading
   settings. The footer identifies the SDK and marks an offline fixture explicitly.
   While the worker is busy, Enter queues a message. The pencil returns it to the draft.
+  For a local user turn, Ctrl+Enter can steer with plain text. Match the SDK's own
+  turn IDs, including when an interruption arrives before the next response.
+  Keep dynamic model, effort, mode, command, task and usage information local to the
+  selected worker. Only expose the capabilities it publishes. In development mode
+  review file changes, searches, shell commands, sub-agents, questions and MCP requests
+  in Timeline. Never infer consent from a terminal message or from another tab.
   Stop pauses queued work until Resume. A failed provider call locks new sends but
   queued drafts can still be retrieved. Pictures come from explicit composer tokens.
   With `--files`, show the full path and the requested read range or file changes above

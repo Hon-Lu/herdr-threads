@@ -7,14 +7,16 @@ import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { sandbox } from './environment.mjs';
 import { match } from './inbox.mjs';
-import { decoder, printable } from './terminal.mjs';
+import { decoder, printable, receipts } from './terminal.mjs';
 import { publication, validText } from './channel.mjs';
 import { fileTools } from './file-tools.mjs';
 import { pictures } from './pictures.mjs';
 import { listSaved, savedConversation } from './saved.mjs';
+import { localControls } from './controls.mjs';
 import { pendingTurns } from './pending.mjs';
 
 const {values:args} = parseArgs({options:{
+  develop:{type:'boolean'}, 'project-settings':{type:'boolean'}, mcp:{type:'boolean'},
   save:{type:'boolean'}, resume:{type:'string'}, list:{type:'boolean'}, 'remote-text':{type:'boolean'},
   shell:{type:'boolean'}, files:{type:'boolean'}, offline:{type:'boolean'}, live:{type:'boolean'}, 'app-home':{type:'string'},
   'allow-peers':{type:'boolean'}, claude:{type:'string'}, 'sdk-root':{type:'string'},
@@ -22,12 +24,14 @@ const {values:args} = parseArgs({options:{
 const offline = !!args.offline;
 const address = process.env.HC_TERMINAL_ID;
 const remember = Boolean(args.save || args.resume !== undefined);
-if (args['remote-text'] && (args.files || args.shell))
+if ((args.mcp && !args['project-settings']) || (args['project-settings'] && !args.develop))
+  throw Error('MCP requires --project-settings, which requires --develop');
+if (args['remote-text'] && (args.files || args.shell || args.develop))
   throw Error('Remote transport requires a separate text-only worker');
 if (args.save && args.resume !== undefined) throw Error('Use --save or --resume');
 const home = args['app-home'] || process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
 if (args.list) {
-  if (remember || args.live || args.files || args.shell || args['allow-peers']) throw Error('List saved sessions separately');
+  if (remember || args.live || args.develop || args.files || args.shell || args['allow-peers']) throw Error('List saved sessions separately');
   const cwd = offline ? sandbox(true).work : process.cwd();
   for (const row of listSaved(home,cwd,offline,!!args['remote-text']))
     console.log(row.id+'  '+new Date(row.at).toISOString()+'  '+row.turns+' turns  '+row.phase);
@@ -50,8 +54,13 @@ data.remoteText = Boolean(args['remote-text']);
 const decodeRemote = data.remoteText ? (await import('./remote-inbox.mjs')).remoteInbox(data) : null;
 data.pictures = !data.remoteText;
 const cwd = lab?.work ?? process.cwd();
-data.files = Boolean(args.files);
-data.shell = Boolean(args.shell);
+data.develop = Boolean(args.develop);
+if (data.develop) data.cwd=cwd.replaceAll('\\','/');
+data.projectSettings = Boolean(args['project-settings']);
+data.mcpEnabled = Boolean(args.mcp);
+data.files = data.develop || Boolean(args.files);
+data.shell = data.develop || Boolean(args.shell);
+const controls = data.remoteText ? null : localControls(data);
 const saved = remember ? await savedConversation({home,cwd,data,resume:args.resume,getSessionMessages}) : null;
 const nativeId = saved?.id ?? data.session;
 const files = data.files || data.shell ? fileTools({cwd,data,active:()=>active,state,publish:channel.publish,log:(...args)=>log(...args)}) : null;
@@ -87,7 +96,7 @@ function pump() {
   return head && !active && !aborting && deliver && submit(head.text,head.role,head,queuedMedia.get(head));
 }
 function submit(text, role, queued, picture) {
-  if (!validText(text) || stopped || active || aborting || !deliver || data.state === 'boot') return false;
+  if (data.configuring || !validText(text) || stopped || active || aborting || !deliver || data.state === 'boot') return false;
   if (data.queue.length && (!queued || queued !== pending.next())) return false;
   if (queued?.images && !picture) return hold('Missing queued picture');
   let images;
@@ -117,7 +126,7 @@ function submit(text, role, queued, picture) {
   send({type:'user',uuid:turn.uuid,session_id:nativeId,parent_tool_use_id:null,
     // Quoted text and ordinary @paths are literal. An SDK mention expansion could
     // otherwise attach a file before the user has even seen the permission card.
-    client_composed:true, ...(role === 'peer' ? {isSynthetic:true} : {}),
+    ...(picture || !controls?.native(text,role) ? {client_composed:true} : {}), ...(role === 'peer' ? {isSynthetic:true} : {}),
     priority:'later',message:{role:'user',content:picture?.blocks ?? text}});
   return true;
 }
@@ -153,13 +162,56 @@ async function interrupt(turn) {
     finish(result);
   }
 }
+// 'now' is a second native message. It can stop the previous SDK turn or
+// be folded into it. Do not infer delivery from screen text or arrival order.
+function steer(r) {
+  if (!controls || !validText(r.text) || /^[!/]/.test(r.text.trimStart()) || data.queuePaused || r.formats || !deliver || aborting || stopped || data.steering ||
+      data.state!=='working' || !active || active.role!=='user' || active.stop || active.uuid!==r.uuid) return false;
+  const next = data.steering = {uuid:randomUUID(),role:'user',text:r.text,at:Date.now(),answer:'',status:'running'};
+  Object.assign(data.receipt,{accepted:true,uuid:next.uuid});
+  const send=deliver;
+  deliver=null;
+  channel.publish();
+  log('Steer',r.text);
+  send({type:'user',uuid:next.uuid,session_id:nativeId,parent_tool_use_id:null,priority:'now',
+    client_composed:true,message:{role:'user',content:r.text}});
+  return true;
+}
+function advance() {
+  const next=data.steering;
+  if (!next) return;
+  files?.cancel();
+  active.status='interrupted';
+  active.ended=Date.now();
+  active=next;
+  delete data.steering;
+  complete='';
+  data.turns.push(active);
+  state('working');
+  if (next.stop) void interrupt(next);
+}
+async function configure(change) {
+  data.configuring=true;
+  data.controlError=null;
+  data.receipt.accepted=true;
+  channel.publish();
+  try {
+    if (!await controls.apply(runner,change)) data.controlError='This setting is unavailable for the current turn.';
+  } catch { data.controlError='Claude did not accept the change. Check the current model, permissions or task.'; }
+  finally { data.configuring=false; channel.publish(); }
+}
 function poll() {
   let r = channel.consume();
   if (r && (data.remoteText || r.type === 'remote')) r = decodeRemote?.(r) ?? null;
   if (r === undefined) return;
+  if (r?.type==='configure' && controls && !stopped && !data.configuring) {
+    void configure(r.change);
+    return;
+  }
+  if (r?.type==='steer' && steer(r)) return;
   let picture;
   if (r && Object.hasOwn(r,'formats')) {
-    if (!data.pictures) { channel.publish(); return; }
+    if (!data.pictures || !['send','queue'].includes(r.type)) { channel.publish(); return; }
     try { picture = media.receive(r); }
     catch { channel.publish(); return; }
   }
@@ -178,13 +230,39 @@ function poll() {
   if (r?.type === 'decide' && files?.decide(r)) return;
   if (r?.type === 'stop' && active && !active.stop && !stopped && r.uuid === active.uuid) {
     data.receipt.accepted = true;
-    void interrupt(active);
+    if (data.steering) {
+      data.steering.stop=true;
+      pending.pause();
+      channel.publish();
+    } else void interrupt(active);
     return;
   }
   channel.publish();
 }
+let checkingServers=false;
+async function refreshServers() {
+  if (!data.mcpEnabled || checkingServers || stopped) return;
+  checkingServers=true;
+  try {
+    controls.servers(await runner.mcpServerStatus());
+    if (!stopped) channel.publish();
+  } catch { /* An unavailable server does not invalidate the turn. */ }
+  finally { checkingServers=false; }
+}
 function finish(m) {
   if (stopped) return;
+  if (active && data.steering && m.session_id===nativeId) {
+    const ids=receipts(m);
+    if (ids.length===2 && ids[0]===active.uuid && ids[1]===data.steering.uuid) {
+      advance();
+      m={...m,user_message_uuids:[active.uuid],user_message_uuid:active.uuid};
+    } else if (match(m,nativeId,active)) {
+      const previous=active;
+      advance();
+      if (!m.is_error && m.subtype==='success') previous.status='done';
+      return;
+    }
+  }
   if (!match(m, nativeId, active)) return hold('Unmatched completion');
   if (aborting) { deferred = m; return; }
   const interrupted = active.stop && active.confirmed && m.subtype === 'error_during_execution' && m.is_error;
@@ -194,6 +272,9 @@ function finish(m) {
   // Result.usage is per main-agent turn. Never sum cumulative modelUsage snapshots.
   active.usage = Object.fromEntries(['input_tokens','output_tokens','cache_read_input_tokens','cache_creation_input_tokens']
     .filter(key => Number.isSafeInteger(m.usage?.[key])).map(key => [key,m.usage[key]]));
+  controls?.usage(m);
+  if (data.mcpEnabled) void refreshServers();
+  if (!active.answer && !m.is_error && typeof m.result==='string') active.answer=limit(printable(m.result));
   if (!offline) log('Main turn',JSON.stringify(active.usage));
   log('Receipt',active.uuid.slice(0,8)+' · '+active.status);
   if (active.stop || active.tools?.some(tool=>tool.status !== 'ok')) pending.pause();
@@ -222,14 +303,19 @@ function partial(event) {
   }, Math.max(0, 250 - (Date.now() - lastWrite)));
 }
 
+const childEnv={...process.env};
+if (!data.projectSettings) childEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY='1';
+if (data.shell && !data.develop) childEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS='1';
+if (offline && data.develop) delete childEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS;
 runner = query({prompt:input(),options:{
   pathToClaudeCodeExecutable:offline ? lab.config.claude : args.claude, cwd,
-  env:{...process.env,CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1',...(data.shell ? {CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1'} : {})},
+  env:childEnv,
   ...(args.resume ? {resume:nativeId} : {sessionId:nativeId}),
   model:'haiku',effort:'low',systemPrompt:{type:'preset',preset:'claude_code'},
-  settingSources:[], strictMcpConfig:true, tools:[], persistSession:remember, maxTurns:1, includePartialMessages:true,
+  settingSources:data.projectSettings ? ['user','project','local'] : [],
+  strictMcpConfig:!data.mcpEnabled, tools:[], persistSession:remember, maxTurns:1, includePartialMessages:true,
   permissionMode:'default', canUseTool:async()=>({behavior:'deny',message:'File tools are disabled'}),
-  extraArgs:{'disable-slash-commands':null},
+  ...(data.projectSettings ? {} : {extraArgs:{'disable-slash-commands':null}}),
   ...files?.options,
 }});
 process.on('exit',channel.close);
@@ -240,7 +326,16 @@ process.stdin.setEncoding('utf8');
 process.stdout.write('\x1b[?2004h');
 process.stdin.on('data',decoder(peer,()=>log('Control','Use Stop in Timeline'),reason=>log('Rejected',reason)));
 try {
-  await runner.initializationResult();
+  const initial=await runner.initializationResult();
+  controls?.init(initial);
+  if (data.mcpEnabled) {
+    void refreshServers();
+    const pollServers=setInterval(()=>{
+      if (data.controls.mcp.some(s=>s.status==='pending')) void refreshServers();
+      else clearInterval(pollServers);
+    },3500);
+    pollServers.unref();
+  }
   state('idle');
   if (saved) log('Saved session',nativeId);
   log('Timeline SDK',address+' · '+(offline?'offline':'live')+(data.files?' · file review':'')+(data.shell?' · shell review':'')+(data.remoteText?' · remote text':'')+' · READY');
@@ -248,13 +343,18 @@ try {
   setInterval(channel.heartbeat,4000);
   for await (const m of runner) {
     if (stopped) continue;
+    if (m.session_id===nativeId && controls?.event(m)) channel.publish();
+    if (m.session_id===nativeId && m.type==='system' && m.subtype==='local_command_output' && active) {
+      active.answer=limit(printable(m.content));
+      channel.publish();
+    }
     if (m.type === 'stream_event' && !m.parent_tool_use_id && active && m.session_id === nativeId)
       partial(m.event);
     if (m.type === 'assistant' && !m.parent_tool_use_id) {
       if (!active || m.session_id !== nativeId) { hold('Unexpected assistant'); continue; }
       if (saved) active.finalId = m.uuid;
       for (const b of m.message.content) {
-        if (b.type === 'tool_use') files?.record(b.name,b.id);
+        if (b.type === 'tool_use') files?.record(b.name,b.id,b.input);
         if (b.type !== 'text') continue;
         const text = printable(b.text);
         log('Claude',text);
@@ -263,9 +363,9 @@ try {
       }
       channel.publish();
     }
-    if (files && m.type === 'user' && !m.parent_tool_use_id && m.session_id === nativeId &&
+    if (files && m.type === 'user' && (!m.parent_tool_use_id || data.develop) && m.session_id === nativeId &&
         Array.isArray(m.message?.content)) {
-      for (const b of m.message.content) if (b.type === 'tool_result') files.result(b);
+      for (const b of m.message.content) if (b.type === 'tool_result') files.result(b,m.tool_use_result);
       channel.publish();
     }
     if (m.type === 'result') finish(m);

@@ -87,19 +87,19 @@ function sample(file, st, digest, input) {
       if (added > 0) check(bytes.length + count * added <= maxBytes);
     }
     digest.update(version(st)).update(bytes);
+    return content;
   } finally { fs.closeSync(fd); }
 }
 
-export function inspectTool(cwd, name, input) {
-  const args = parameters(name,input);
+function checkedPath(cwd, file, allowRoot) {
   for (const part of components(cwd)) check(!privateFolder.test(part.normalize('NFKC')));
   check(path.isAbsolute(cwd));
   const root = path.resolve(cwd);
   const origin = path.parse(root).root;
   check(root !== origin);
-  const file = input.file_path;
-  components(file);
+  if (file !== '.') components(file);
   const target = path.resolve(root,file);
+  if (allowRoot && target === root) return {root, origin, target, parts:[], relative:'.'};
   // Avoid path.relative's case folding on case-sensitive Windows directories.
   check(target.startsWith(root + path.sep));
   const relative = path.relative(root,target).split(path.sep).join('/');
@@ -110,26 +110,59 @@ export function inspectTool(cwd, name, input) {
     check(!s.startsWith('.') && !privateName.test(s));
   }
 
-  const digest = createHash('sha256').update(JSON.stringify([root,name,args]));
+  return {root, origin, target, parts, relative};
+}
+
+// A search is never redirected to a parent or linked folder. The SDK searches
+// the approved directory itself, so also display the pattern and flags verbatim.
+export function inspectSearchRoot(cwd, name, file) {
+  const {root, origin, parts, target} = checkedPath(cwd,file,true);
   let cursor = origin;
+  const digest = createHash('sha256');
+  for (const part of [...root.slice(origin.length).split(path.sep),...parts]) {
+    cursor = path.join(cursor,part);
+    const st = fs.lstatSync(cursor,{bigint:true});
+    check(!st.isSymbolicLink() && fs.realpathSync.native(cursor) === cursor);
+    if (cursor === target && st.isFile() && name === 'Grep') {
+      digest.update(inspectTool(cwd,'Read',{file_path:target}).fingerprint);
+    } else {
+      check(st.isDirectory());
+      digest.update(identity(st)).update('\n');
+    }
+  }
+  return {target, fingerprint:digest.digest('hex')};
+}
+
+export function inspectTool(cwd, name, input, {develop = false} = {}) {
+  const args = parameters(name,input);
+  const {root, origin, parts, relative} = checkedPath(cwd,input.file_path,false);
+  const digest = createHash('sha256').update(JSON.stringify([root,name,args]));
+  let cursor = origin, previous;
   const chain = root.slice(origin.length).split(path.sep).concat(parts);
   for (const [index,part] of chain.entries()) {
     cursor = path.join(cursor,part);
     const last = index === chain.length-1;
     const st = fs.lstatSync(cursor,{bigint:true,throwIfNoEntry:false});
-    if (last && name === 'Write') {
-      check(!st); // Create only. Replacing a file requires an explicit Edit.
+    if (last && name === 'Write' && !st) {
       digest.update('new');
       break;
     }
     check(st && !st.isSymbolicLink());
     const real = fs.realpathSync.native(cursor);
     check(windows ? real.toLowerCase() === cursor.toLowerCase() : real === cursor);
-    if (last) sample(cursor,st,digest,input);
+    if (last) {
+      check(name !== 'Write' || develop === true);
+      const content = sample(cursor,st,digest,input);
+      if (name === 'Write') {
+        // A replacement needs a full before/after review, never a cropped preview.
+        text(content);
+        previous = content;
+      }
+    }
     else {
       check(st.isDirectory());
       digest.update(identity(st)).update('\n');
     }
   }
-  return {relative, fingerprint:digest.digest('hex')};
+  return {relative, fingerprint:digest.digest('hex'), ...(previous === undefined ? {} : {previous})};
 }

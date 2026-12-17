@@ -100,6 +100,26 @@ class Handler(BaseHTTPRequestHandler):
         last_tool = max((i for i,x in enumerate(newest) if x.get('type') == 'tool_result'),default=-1)
         if last_tool >= 0 and not any('LAB_' in x.get('text','') for x in newest[last_tool+1:]):
             txt = 'TOOL_RESULT_RETURNED'
+            if 'LAB_REF' in json.dumps(b['messages']):
+                txt = '已確認檔案 `shipping.md`。'
+        elif tag == 'LAB_REF': req = file_request('LAB_FILE_WRITE',self.server.project)
+        elif tag == 'LAB_DEV_TEST': req = ('Bash',dict(command='node --version',description='Check Node.js version'))
+        elif tag == 'LAB_DEV_GLOB': req = ('Glob',dict(pattern='*.md'))
+        elif tag == 'LAB_DEV_GREP': req = ('Grep',dict(pattern='Shipping',glob='*.md',output_mode='content'))
+        elif tag == 'LAB_DEV_ASK': req = ('AskUserQuestion',dict(questions=[dict(header='運送方式',question='這次要測試哪一種配送方式？',
+            multiSelect=False,options=[dict(label='宅配',description='直接送到收件地址'),dict(label='超商取貨',description='從門市取貨')])]))
+        elif tag == 'LAB_DEV_HC': req = ('Bash',dict(command='node relay.mjs',description='Send a fixed test message to the isolated Core peer'))
+        elif tag == 'LAB_DEV_SKILL': req = ('Skill',dict(skill='offline-skill'))
+        elif tag == 'LAB_DEV_ENTER': req = ('EnterPlanMode',{})
+        elif tag == 'LAB_DEV_EXIT': req = ('ExitPlanMode',{})
+        elif tag == 'LAB_DEV_NESTED': req = ('Agent',dict(description='Read sample',prompt='Read LAB_FILE_READ'))
+        elif tag == 'LAB_DEV_AGENT': req = ('Agent',dict(description='Review shipping rule',prompt='Confirm LAB_CHILD'))
+        elif tag == 'LAB_DEV_BG':
+            req = ('Agent',dict(description='Review shipping rule in background',prompt='Confirm LAB_BG_CHILD',
+                                model='haiku',effort='low',run_in_background=True))
+        elif tag == 'LAB_BG_CHILD':
+            time.sleep(5)
+            txt = 'Background review finished'
         elif tag == 'LAB_SHELL_LIST': req = ('Bash',dict(command='ls -1',description='List project files',timeout=5000))
         elif tag == 'LAB_SHELL_PWD': req = ('Bash',dict(command='pwd',description='Check the working directory'))
         elif tag.startswith('LAB_FILE_'): req = file_request(tag, self.server.project)

@@ -198,7 +198,11 @@ function candidates(files, context, local) {
   const root = absolute(here) && pathKey(here.replace(/\/+$/, "") + "/");
   const inProject = root && [...paths.keys()].every((p) => p.startsWith(root));
   const resolve = (p) => {
-    if (absolute(p)) return [normalize(p)].filter(Boolean);
+    if (local.confirmedOnly && p.split("/").includes("..")) return [];
+    if (absolute(p)) {
+      const path = normalize(p);
+      return [local.confirmedOnly && path ? paths.get(pathKey(path)) : path].filter(Boolean);
+    }
     const parts = p.split("/").filter((x) => x && x !== ".");
     if (!parts.includes("..")) {
       const tail = parts.join("/");
@@ -208,7 +212,7 @@ function candidates(files, context, local) {
       if (matches.length) return matches;
     }
     // In a cross-project turn even an existing file in the starting folder can be unrelated.
-    return inProject ? [normalize(p)].filter(Boolean) : [];
+    return inProject && !local.confirmedOnly ? [normalize(p)].filter(Boolean) : [];
   };
   return files.map((ref) => ({ ref, paths: resolve(ref.path) }));
 }

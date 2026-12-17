@@ -1,10 +1,11 @@
 // This controller consumes a bounded SDK projection. All command results are pulled from
 // that same worker, including when a view is hidden between writing and acknowledgement.
+import { sdkFileContext } from "./sdk-refs.js";
 import { postRemoteSDK, readRemoteSDK } from "./providers/sdk-remote.js";
 import { exec, readTextFile, writeTextFile } from "herdr";
 import { readFile, writeFile, unlink } from "fs/promises";
 import { positioned, stagePictures } from "./providers/sdk-images.js";
-import { command, postSDK, projection, queueCommand, readSDK } from "./providers/sdk.js";
+import { command, earlierSDK, localCommand, postSDK, projection, queueCommand, readSDK } from "./providers/sdk.js";
 
 const inflight = new Map();
 
@@ -44,7 +45,13 @@ export async function stepSDK(view, cx, dir, address, pid, current) {
   view.sdkData = data;
   view.status = data.state;
   if (data !== old) {
-    view.tl = projection(data);
+    const past = data.pages?.length && !machine
+      ? await earlierSDK(readTextFile, dir, data, old?.session === data.session ? view.sdkPast : undefined)
+      : null;
+    if (!current() || view.sdkData !== data) return;
+    view.sdkPast = past?.loaded;
+    view.tl = projection(data, past);
+    if (data.cwd && data.develop && !machine) view.localFiles = sdkFileContext(data, view.tl.rows);
     view.rows = view.tl.rows;
   }
   if (pending && (data.sequence >= pending.sequence || Date.now() - pending.at > 16000)) {
@@ -63,17 +70,19 @@ export async function stepSDK(view, cx, dir, address, pid, current) {
       view.restore(pending.restore, cx);
     }
     const target = pending.type === "send" ? (accepted && receipt.uuid) : pending.stop;
-    if (pending.stop && (data.state === "working" || data.state === "blocked") && data.turns.at(-1)?.uuid === target) {
+    const steered = pending.type === "steer" && accepted && receipt.uuid === data.turns.at(-1)?.uuid;
+    if (pending.stop && (data.state === "working" || data.state === "blocked") && (steered || data.turns.at(-1)?.uuid === target)) {
       dispatchSDK(view, cx, dir, { stop: true });
     }
   }
+  if (data.controlError && old?.controlError !== data.controlError) view.note = data.controlError;
   if (data.locked) view.note = data.turns.at(-1)?.status === "error"
     ? "Request failed. Start a new session to avoid replaying that message."
     : "Unconfirmed SDK state. Open a new session to continue.";
   cx.notify();
 }
 
-export function dispatchSDK(view, cx, dir, { stop, text, approval, allow, action, item, steer }) {
+export function dispatchSDK(view, cx, dir, { stop, text, approval, allow, answers, action, item, steer, change }) {
   const data = view.sdkData, key = view.sessionKey;
   if (!data || !view.sourceReady() || (data.locked && action !== "remove" && action !== "restore")) return;
   const pending = inflight.get(key);
@@ -91,7 +100,7 @@ export function dispatchSDK(view, cx, dir, { stop, text, approval, allow, action
     return;
   }
   if (approval && (data.approval !== approval || data.state !== "blocked")) return;
-  const draft = !stop && !action && !approval;
+  const draft = !stop && !action && !approval && !change;
   if (draft && !text?.trim()) return;
   if (draft && text.length > 8192) {
     view.note = "Shorten this message to 8,192 characters.";
@@ -101,11 +110,14 @@ export function dispatchSDK(view, cx, dir, { stop, text, approval, allow, action
     view.note = "Use up to four pictures. Remove any extra [Image n] labels.";
     cx.notify(); return;
   }
-  if (draft && data.state === "working" && steer) {
-    view.note = "Steering is unavailable in this SDK build. Press Enter to queue.";
+  const immediate = draft && data.state === "working" && steer;
+  if (immediate && (!data.controls?.steer || view.images.length || data.steering)) {
+    view.note = "Only one local text steer at a time. Press Enter to queue.";
     cx.notify(); return;
   }
-  const req = action
+  const req = change ? localCommand(data, "configure", change)
+    : immediate ? localCommand(data, "steer", text)
+    : action
     ? queueCommand(data, action === "restore" ? "remove" : action, item?.uuid)
     : draft && data.state === "working"
       ? queueCommand(data, "queue", data.turns.at(-1)?.uuid, text)
@@ -126,6 +138,7 @@ export function dispatchSDK(view, cx, dir, { stop, text, approval, allow, action
     if (!queued || queued.role === "peer") return;
     req.restore = { text: queued.text, images: queued.images };
   }
+  if (answers && approval?.name === "AskUserQuestion") req.answers = answers;
   if (draft && view.images.length) req.images = [...view.images];
   inflight.set(key, req);
   view.sending = true;

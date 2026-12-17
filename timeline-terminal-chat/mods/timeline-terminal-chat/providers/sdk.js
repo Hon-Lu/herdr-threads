@@ -2,7 +2,7 @@
 // Never parse its screen, borrow a CLI transcript or paste a user instruction into a PTY.
 import { splitMarkdown } from "../text.js";
 import { positioned } from "./sdk-images.js";
-import { sdkToolStep } from "./sdk-tools.js";
+import { sdkToolStep, developmentTool } from "./sdk-tools.js";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const local = address => /^t[a-z0-9]+$/.test(address);
@@ -35,6 +35,21 @@ export function validate(d, address, pid) {
   ensure(d?.v === 1 && local(address) && d.address === address && number(pid) && pid > 0 && d.pid === pid &&
     uuid.test(d.session) && (d.nativeId === undefined || uuid.test(d.nativeId)) && number(d.revision) && number(d.sequence) && typeof d.offline === "boolean" &&
     ["idle", "working", "blocked", "error", "done"].includes(d.state) && Array.isArray(d.turns) && d.turns.length <= 120);
+  if (d.remoteText) ensure(!d.controls && !d.develop && !d.steering);
+  if (d.controls) {
+    const c = d.controls;
+    ensure(!d.remoteMachine && !d.machine && typeof c.model === "string" && typeof c.effort === "string" &&
+      typeof c.mode === "string" && [c.models, c.commands, c.modes, c.mcp, c.tasks].every(Array.isArray));
+  }
+  if (d.pages !== undefined) {
+    ensure(!d.remoteText && !d.remoteMachine && Array.isArray(d.pages) && d.pages.length <= 256);
+    let end = d.omitted;
+    for (const page of [...d.pages].reverse()) {
+      ensure(uuid.test(page?.id) && number(page.offset) && number(page.count) && page.count > 0 && page.count <= 32 &&
+        number(page.bytes) && page.bytes <= 950000 && page.offset + page.count === end);
+      end = page.offset;
+    }
+  }
   const ids = new Set();
   const busy = d.state === "working" || d.state === "blocked";
   for (const r of d.turns) {
@@ -43,17 +58,23 @@ export function validate(d, address, pid) {
       ["running", "done", "error", "interrupted", "unknown"].includes(r.status) &&
       (r.status !== "running" || (r === d.turns.at(-1) && busy)));
     if (r.tools) {
-      ensure((d.files || d.shell || (r.restored && d.nativeId)) && Array.isArray(r.tools) && r.tools.length <= 8);
+      const developed = !d.remoteText && !d.machine && !d.remoteMachine && (d.develop || (r.restored && d.nativeId));
+      ensure((d.files || d.shell || developed) && Array.isArray(r.tools) && r.tools.length <= (developed ? 32 : 8));
       const seen = new Set();
       for (const op of r.tools) {
         ensure(typeof op.id === "string" && !seen.has(op.id) && ((op.name === "Bash" ? d.shell : d.files && ["Read", "Write", "Edit"].includes(op.name)) ||
-          (r.restored && d.nativeId && ["Read","Write","Edit","Bash"].includes(op.name))) &&
+          (developed && developmentTool(op.name))) &&
           ["pending", "running", "ok", "error", "denied", "interrupted", "unknown"].includes(op.status) &&
           number(op.offset) && op.input && typeof op.output === "string");
         seen.add(op.id);
       }
     }
     ids.add(r.uuid);
+  }
+  if (d.steering) {
+    ensure(d.controls?.steer && busy && uuid.test(d.steering.uuid) && !ids.has(d.steering.uuid) &&
+      d.steering.role === "user" && typeof d.steering.text === "string" && d.steering.text.length <= 8192);
+    ids.add(d.steering.uuid);
   }
   if (d.queue != null) {
     ensure(Array.isArray(d.queue) && d.queue.length <= 6 && typeof d.queuePaused === "boolean");
@@ -80,9 +101,40 @@ export function validate(d, address, pid) {
   return d;
 }
 
-export function projection(d) {
+// Older pages hold presentation data only. A missing old file must not block
+// dispatch, change a receipt or make the current conversation disappear.
+export async function earlierSDK(read, dir, d, cached = new Map()) {
+  const owner = d.nativeId ?? d.session;
+  const loaded = new Map(), ids = new Set(d.turns.map(r => r.uuid));
+  let bytes = 0, omitted = d.omitted;
+  for (const page of [...(d.pages ?? [])].reverse()) {
+    if ((bytes += page.bytes) > 16000000) break;
+    try {
+      let entry = cached.get(page.id);
+      if (!entry || entry.owner !== owner || entry.offset !== page.offset) {
+        const src = JSON.parse(await readView(read, dir + "/sdk/" + owner + "-page-" + page.id + ".json"));
+        ensure(src.id === page.id && src.owner === owner && src.offset === page.offset && src.turns?.length === page.count);
+        const turns = src.turns.map(r => ({ ...r, restored: true }));
+        validate({ ...d, turns, state: "idle", approval: null, queue: [], queuePaused: false, steering: null }, d.address, d.pid);
+        for (const r of turns) for (const path of r.images ?? []) ensure(path.slice(0, path.lastIndexOf("/")) === dir + "/sdk");
+        entry = { owner, offset: page.offset, ids: turns.map(r => r.uuid), ...projection({ turns }) };
+      }
+      for (const id of entry.ids) { ensure(!ids.has(id)); ids.add(id); }
+      loaded.set(page.id, entry);
+      omitted = page.offset;
+    } catch { break; }
+  }
+  return { loaded, omitted };
+}
+
+export function projection(d, earlier) {
   const rows = [], history = [];
-  if (d.omitted) rows.push({ kind: "note", key: "earlier", text: d.omitted + " earlier turns outside this preview" });
+  const omitted = earlier?.omitted ?? d.omitted;
+  if (omitted) rows.push({ kind: "note", key: "earlier", text: omitted + " earlier turns outside this preview" });
+  if (earlier) for (const entry of [...earlier.loaded.values()].reverse()) {
+    rows.push(...entry.rows);
+    history.push(...entry.history);
+  }
   for (const { uuid: key, role, at, text, answer, status, ended, tools, images = [] } of d.turns) {
     if (role === "user") {
       rows.push({ kind: "user", key, text, images, at });
@@ -107,6 +159,7 @@ export function projection(d) {
     const note = { interrupted: "Interrupted", error: "Request failed", unknown: "Outcome unknown · no automatic retry" }[status];
     if (note) rows.push({ kind: "note", key: key + "-status", text: note });
   }
+  if (d.steering) rows.push({ kind: "user", key: d.steering.uuid, text: d.steering.text, at: d.steering.at });
   return { rows, history };
 }
 
@@ -145,6 +198,18 @@ function envelope(d) {
   return { session, pid, address, sequence: d.sequence + 1, at, id };
 }
 
+export function localCommand(d, type, value) {
+  if (d.remoteMachine || d.remoteText || d.machine || d.locked || d.configuring || !d.controls) return null;
+  if (type === "configure" && value && typeof value === "object" && Object.keys(value).length === 1 &&
+      (value.stopTask || (["done", "idle"].includes(d.state) && !d.queue?.length)))
+    return { ...envelope(d), type, change: value };
+  const last = d.turns.at(-1);
+  if (type === "steer" && d.controls.steer && !d.steering && !d.queuePaused && d.state === "working" &&
+      last?.role === "user" && !last.stop && typeof value === "string" && value.trim() && value.length <= 8192)
+    return { ...envelope(d), type, uuid: last.uuid, text: value };
+  return null;
+}
+
 function queueTarget(d, type, id) {
   if (!Array.isArray(d.queue)) return false;
   // A locked worker may release unsent drafts, but can never run them.
@@ -176,7 +241,9 @@ export async function postSDK(io, dir, data, req, current) {
   const d = await readSDK(io.read, dir, req.address, req.pid, data);
   ensure(d.session === req.session && d.sequence + 1 === req.sequence && (!d.locked || req.type === "remove") && current());
   const busy = d.state === "working" || d.state === "blocked";
-  if (req.type === "send") ensure(!busy && !d.queue?.length);
+  if (req.type === "send") ensure(!busy && !d.queue?.length && !d.configuring);
+  else if (req.type === "configure") ensure(localCommand(d, req.type, req.change));
+  else if (req.type === "steer") ensure(localCommand(d, req.type, req.text)?.uuid === req.uuid);
   else if (["queue", "resume", "remove"].includes(req.type)) ensure(queueTarget(d, req.type, req.uuid));
   else {
     ensure(busy && d.turns.at(-1)?.uuid === req.uuid);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sdkToolStep } from '../../threads/mods/timeline-terminal-chat/providers/sdk-tools.js';
+import { sdkToolStep, developmentTool } from '../../threads/mods/timeline-terminal-chat/providers/sdk-tools.js';
 import { ledger } from '../../threads/mods/timeline-terminal-chat/ledger.js';
 import { toolState, toolTime } from '../../threads/mods/timeline-terminal-chat/text.js';
 
@@ -31,7 +31,7 @@ test('completed, failed, declined and stopped results follow the existing tool r
 // Exercise the actual card callbacks with a small GPUI host double.
 const source = readFileSync(new URL('../../threads/mods/timeline-terminal-chat/sdk-tools.js', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '').replace('export function sdkApproval', 'function sdkApproval');
-function card(name, values, width = 226) {
+function card(name, values, width = 226, flags = {}, meta = {}) {
   const buttons = new Map(), decisions = [];
   const box = () => {
     let key;
@@ -45,16 +45,17 @@ function card(name, values, width = 226) {
     }, { get: (target, k) => target[k] ?? (() => fluent) });
     return fluent;
   };
-  const draw = new Function('v_flex','h_flex','div','icon','MONO','lh','TS','LOOK','C', source + '\nreturn sdkApproval;')
-    (box, box, box, box, () => 'mono', x => x, { body: () => 14, ui: () => 13, meta: () => 12, tiny: () => 11 }, { radius: {} }, {});
+  const draw = new Function('v_flex','h_flex','div','icon','MONO','lh','TS','LOOK','C','developmentTool', source + '\nreturn sdkApproval;')
+    (box, box, box, box, () => 'mono', x => x, { body: () => 14, ui: () => 13, meta: () => 12, tiny: () => 11 }, { radius: {} }, {}, developmentTool);
   const approval = { id: 'one', name, path: 'C:/test/' + input.file_path, expires: Date.now() + 60000,
-    input: name === 'Bash' ? values : { file_path: input.file_path, ...values } };
-  const view = { p:{name:"Claude"}, sdkData: { approval }, sourceReady: () => true, sdkDecide: (a, answer) => decisions.push([a, answer]),
+    input: ['Edit','Write','Read'].includes(name) ? { file_path: input.file_path, ...values } : values, ...meta };
+  const view = { p:{name:"Claude"}, sdkData: { approval, ...flags }, sourceReady: () => true, sdkDecide: (a, answer, cx, extra) => decisions.push(extra ? [a,answer,extra] : [a,answer]),
     stopTurn: () => decisions.push('stop') };
   // Read the rendered order even when footer or header nodes are built in advance.
   const text = node => typeof node === 'string' ? [node] : node.nodes.flatMap(text);
-  const children = text(draw(view, {}, width));
-  return { approval, view, decisions, children, click: key => buttons.get('sdk-' + key + '-one')?.({}, {}) };
+  const render = () => { buttons.clear(); return text(draw(view, {}, width)); };
+  const children = render();
+  return { approval, view, decisions, children, render, click: key => buttons.get('sdk-' + key + '-one')?.({}, {notify: render}) };
 }
 
 test('review shows absolute path, unshortened literal contents, ranges, edit scope and empty replacement', () => {
@@ -184,4 +185,56 @@ test('adding pictures does not expose terminal model, permission or usage action
     for (const key of ['model','mode','ctx']) assert.equal(ids.includes(key),!sdk,key);
     for (const key of ['search','quiet','reading']) assert.ok(ids.includes(key));
   }
+});
+
+test('developer approvals disclose background shell, file replacement, search options and MCP origin', () => {
+  const dev = {develop:true};
+  const bash = card('Bash',{command:'npm test',run_in_background:true,timeout:55000},780,dev);
+  assert.ok(bash.children.includes('npm test'));
+  assert.ok(bash.children.includes('Background · 55000 ms'));
+  const replace = card('Write',{content:'next\n'},226,dev,{previous:'before\n'});
+  assert.ok(replace.children.includes('Replace file'));
+  assert.deepEqual(replace.children.slice(replace.children.indexOf('−'),replace.children.indexOf('+')+2),['−','before','+','next']);
+  const grep = card('Grep',{pattern:'v1',output_mode:'content','-n':true},226,dev);
+  assert.ok(['Search contents','pattern','v1','output_mode','content','-n','true'].every(s=>grep.children.includes(s)));
+  const mcp = card('mcp__demo__test',{message:'hello'},226,{...dev,mcpEnabled:true},{server:{name:'demo',source:'project'}});
+  assert.ok(['mcp__demo__test','MCP · demo · project','message','hello'].every(s=>mcp.children.includes(s)));
+  for (const c of [bash,replace,grep,mcp]) {
+    c.click('allow');
+    assert.deepEqual(c.decisions,[[c.approval,true]]);
+  }
+  for (const c of [
+    card('Bash',{command:'npm test'}),
+    card('Bash',{command:'npm test',dangerouslyDisableSandbox:true},226,dev),
+    card('Write',{content:'replace'},226,{}, {previous:'old'}),
+    card('Grep',{pattern:'v1'},226,{...dev,remoteText:true}),
+    card('mcp__demo__test',{},226,dev,{server:{name:'demo',source:'user'}}),
+    card('mcp__demo__test',{},226,{...dev,mcpEnabled:true}),
+    card('NewTool',{},780,dev),
+  ]) {
+    c.click('allow');
+    assert.deepEqual(c.decisions,[]);
+  }
+});
+
+test('answer choice cards require explicit selections for every question and a separate Submit', () => {
+  const options = [{label:'A',description:'first'},{label:'B',description:'second',preview:'**literal preview**'}];
+  const questions = [{header:'One',question:'Color?',options,multiSelect:false},
+    {header:'Two',question:'Features?',options,multiSelect:true}];
+  const c = card('AskUserQuestion',{questions},420,{develop:true});
+  assert.ok(c.children.includes('**literal preview**'));
+  c.click('allow');
+  c.click('choice-0-0');
+  c.click('choice-0-1');
+  c.click('allow');
+  c.click('choice-1-1');
+  c.click('choice-1-0');
+  assert.deepEqual(c.decisions,[]);
+  c.render();
+  c.click('allow');
+  assert.deepEqual(c.decisions,[[c.approval,true,{answers:{'Color?':'B','Features?':'A, B'}}]]);
+  c.view.sdkData.approval = {...c.approval,turn:'another'};
+  c.render();
+  c.click('allow');
+  assert.equal(c.decisions.length,1);
 });

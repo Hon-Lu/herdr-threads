@@ -7,6 +7,7 @@ import { theme, layout, layoutOptions, shared, setShared, props, terminals, agen
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
+import { sdkTyped, sdkPick, sdkChoose, sdkKey, sdkEnter } from "./sdk-controls.js";
 import { sdkProcess } from "./providers/sdk.js";
 import { stepSDK, dispatchSDK } from "./sdk-controller.js";
 import { sdkApproval } from "./sdk-tools.js";
@@ -25,6 +26,7 @@ import { LOOK } from "./look.js";
 import { Activity } from "./activity.js";
 import { remoteFiles, remotePicture } from "./remote-files.js";
 import { fileProbe } from "./open-link.js";
+import { sdkAttachments, sdkFileProbe } from "./sdk-refs.js";
 import { checkFileBatch, withFileRows } from "./file-links.js";
 import { DraftPictures, clipboardCommand, pastedPath } from "./draft-pictures.js";
 import { localImage, imageSize, fitScale, stepFrom, clampPan, zoomAt, frameBox, pageTo } from "./pics.js";
@@ -162,6 +164,7 @@ export default class TimelineTerminalChat extends View {
     this.releasePictures();
     this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the Claude Code session…";
     this.sdkData = null;
+    this.sdkPast = null;
     this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
     this.askPending = false; this.askSubmitting = false; this.verifiedPid = null;
     this.selection = null; this.excerpt = null; this.folded = new Set(); this.hoverRail = null; this.pageRows = [];
@@ -910,7 +913,8 @@ export default class TimelineTerminalChat extends View {
 
   /** What the empty box says: what a message does now (queue, decline, answer, keep planning). */
   placeholderNow() {
-    if (this.p?.sdk) return "idle";
+    if (this.p?.sdk) return this.status === "working"
+      ? (this.sdkData?.controls?.steer && this.mw >= fs(510) ? "working" : "compactWorking") : "idle";
     const short = this.mw > 0 && this.mw < fs(510);
     if (this.status === "blocked" && this.dialog) {
       if (this.askPending) return short ? "compactAsk" : "ask";
@@ -1108,7 +1112,7 @@ export default class TimelineTerminalChat extends View {
     const v = this.slash ? this.single.value() : this.input.value();
     if (this.histAt >= 0 && !this.slash && v === this.histText) return;
     this.endHistory();
-    if (this.p?.sdk) { this.syncImages(); cx.notify(); return; }
+    if (this.p?.sdk) { this.syncImages(); if (this.sdkData?.controls) sdkTyped(this, cx, path); cx.notify(); return; }
     if (!path && !this.answering() && !this.excerpt && !this.slash && !this.input.content().tokens?.length && /^\/[^\s\n]*$/.test(v)) {
       this.slash = true; this.single.set_value(v); this.single.set_selected_range({ start: v.length, end: v.length }); this.input.set_value("");
       const current = this.currentTarget();
@@ -1171,6 +1175,7 @@ export default class TimelineTerminalChat extends View {
   justShut(kind) { return this.menuShut?.kind === kind && Date.now() - this.menuShut.at < 300; }
 
   pickMenu(i, cx, run = true) {
+    if (this.p?.sdk && this.sdkData?.controls) return sdkPick(this, i, cx, run);
     const m = this.menu;
     if (!m) return;
     const item = m.items[i];
@@ -1325,6 +1330,7 @@ export default class TimelineTerminalChat extends View {
     }
     if (this.usageOpen && k === "escape") { this.closeUsage(cx); cx.stop_propagation(); return true; }
     const m = this.menu;
+    if (this.p?.sdk && this.sdkData?.controls && sdkKey(this, k, cx)) return true;
     if (m?.kind === "reading") return readingKey(this, k, cx);
     if (m?.kind === "model" && k !== "escape" && this.wantedKeys().has(k)) return this.moveModelChoice(m, k, cx);
     if (m && m.items.length && (k === "up" || k === "down")) {
@@ -1381,6 +1387,7 @@ export default class TimelineTerminalChat extends View {
     if (this.menu?.kind === "reading") { this.closeMenu(cx); return; }
     if (!this.sourceReady() || (steer && this.held() && !this.editing)) return;
     if (this.p?.sdk) {
+      if (this.sdkData?.controls && sdkEnter(this, cx)) return;
       const quote = this.excerpt ? quoted(this.excerpt.source, this.excerpt.text) : "";
       return dispatchSDK(this, cx, dataDir(), { text: quote + this.text(), steer });
     }
@@ -1913,8 +1920,12 @@ export default class TimelineTerminalChat extends View {
     return job ? !job.failed && !job.retired : this.status === "working";
   }
 
-  sdkDecide(request, allow, cx) {
-    if (this.p?.sdk) dispatchSDK(this, cx, dataDir(), { approval: request, allow });
+  sdkConfigure(change, cx) {
+    if (this.p?.sdk) dispatchSDK(this, cx, dataDir(), { change });
+  }
+
+  sdkDecide(request, allow, cx, extra = {}) {
+    if (this.p?.sdk) dispatchSDK(this, cx, dataDir(), { approval: request, allow, answers: extra.answers });
   }
 
   stopTurn(cx) {
@@ -2314,6 +2325,7 @@ export default class TimelineTerminalChat extends View {
 
   /** Only explicit choices enter the normal, session-checked command lane. */
   chooseModelSetting(m, section, i, cx) {
+    if (this.p?.sdk && this.sdkData?.controls) return sdkChoose(this, m, section, i, cx);
     if (this.menu !== m || m?.kind !== "model" || m.pending || !this.sourceReady()) return;
     const isModel = section === "model";
     const value = isModel ? m.items[i]?.value : m.efforts[i];
@@ -2377,9 +2389,17 @@ export default class TimelineTerminalChat extends View {
 
   dropped(paths, cx) {
     if (!paths?.length || this.uploading || !this.sourceReady()) return;
-    if (this.p?.sdk && (!this.sdkData?.pictures || this.images.length + paths.length > 4 ||
-        !paths.every(path => /\.(png|jpe?g)$/i.test(path)))) {
-      this.note = "Attach up to four PNG or JPEG pictures. File paths stay as text."; cx.notify(); return;
+    if (this.p?.sdk) {
+      const pictures = paths.filter(p => /\.(png|jpe?g)$/i.test(p));
+      if (this.machine || !this.sdkData?.pictures || this.images.length + pictures.length > 4) {
+        this.note = "Attach up to four PNG or JPEG pictures in a local session."; cx.notify(); return;
+      }
+      if (pictures.length !== paths.length) {
+        if (!this.sdkData.develop) {
+          this.note = "Enable Tools in a new SDK tab to mention project files."; cx.notify(); return;
+        }
+        return this.startAttachment(paths, cx, { sdkFiles: true });
+      }
     }
     if (this.machine) return this.startAttachment(paths, cx);
     for (const p of paths) IMAGE_EXT.test(p) ? this.addImage(p, cx) : this.addFile(p, cx);
@@ -2389,7 +2409,7 @@ export default class TimelineTerminalChat extends View {
   // A single owner spans both clipboard conversion and the optional upload.
   // Enter can wait for that owner. Esc, an edit or a session change invalidates
   // the pending send. A lost reply must never trigger a second upload.
-  startAttachment(paths, cx, { clipboard, replace } = {}) {
+  startAttachment(paths, cx, { clipboard, replace, sdkFiles } = {}) {
     if (!paths.length || this.uploading || !this.sourceReady() || this.search) return;
     const { editing, addr, machine, input } = this, target = this.currentTarget();
     const job = this.attachment = { replace, submit: null };
@@ -2402,6 +2422,11 @@ export default class TimelineTerminalChat extends View {
       let kept = false, error = null, complete = false;
       try {
         if (!current()) return;
+        if (sdkFiles) {
+          paths = await sdkAttachments(this, paths, exec, appHome());
+          if (!current()) return;
+          if (!paths || machine) { error = "Choose up to eight accessible project files or PNG/JPEG pictures."; return; }
+        }
         if (clipboard) {
           await mkdir(dataDir(), { recursive: true });
           if (!current()) return;
@@ -2435,7 +2460,10 @@ export default class TimelineTerminalChat extends View {
               const preview = this.draftPicture(dest, path);
               if (clipboard) await preview.ready; // finish reading before unlink
             }
-          } else this.addFile(dest, task);
+          } else {
+            if (sdkFiles && /\S$/.test(input.value().slice(0, input.selected_range().start))) input.replace(" ");
+            this.addFile(dest, task);
+          }
           kept = true;
         }
         complete = true;
@@ -2459,7 +2487,9 @@ export default class TimelineTerminalChat extends View {
     const current = this.currentTarget(), editing = this.editing;
     if (!current()) return;
     cx.spawn(async (cx) => {
-      const ps = await pickFiles({ prompt: this.machine ? "Upload to " + this.machine : "Attach", multiple: true });
+      const prompt = this.p?.sdk && this.sdkData?.develop ? "Add project path or attach picture"
+        : this.machine ? "Upload to " + this.machine : "Attach";
+      const ps = await pickFiles({ prompt, multiple: true });
       if (current() && editing === this.editing && ps?.length) this.dropped(ps, cx);
     });
   }
@@ -3340,7 +3370,7 @@ export default class TimelineTerminalChat extends View {
     this.checkingLinks = true;
     cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
       if (index !== this.fileIndex) return;
-      try { await checkFileBatch(hits.reverse(), fileProbe(this.machine)); }
+      try { await checkFileBatch(hits.reverse(), this.p?.sdk ? sdkFileProbe(this, exec, appHome()) : fileProbe(this.machine)); }
       finally {
         if (index === this.fileIndex) { this.checkingLinks = false; cx.notify(); }
       }
