@@ -23,6 +23,7 @@ export function duration(ms, clock = false) {
 /** A tool card row's mark: "ok", "fail" (with the exit code or the error's first line), "run"
  *  while its turn runs, "stop" when the turn ended with no result, "declined" when turned down. */
 export function toolState(tool, live) {
+  if (tool.status === "unknown") return { state: "unknown", note: "Unconfirmed" };
   if (tool.status === "running") return { state: live ? "run" : "stop", note: "" };
   if (tool.status === "ok") return { state: "ok", note: "" };
   if (tool.status === "denied") return { state: "declined", note: "declined" };

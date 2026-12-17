@@ -1,0 +1,100 @@
+# Timeline SDK lab
+
+This Windows-only experiment runs a private Herdr Core session, the real TypeScript Claude Agent SDK, and optional interactive Claude and Codex clients. A deterministic model fixture binds to 127.0.0.1 on a random port. No account, real provider endpoint, upstream model, or production mod is required. This folder is outside the layout and its installation path.
+
+## Reproduce
+
+Tested on Windows with hc 0.1.23, Python 3.11, Node 22.22.2, Claude Code 2.1.348, Codex CLI 0.177.4 and PowerShell 7. The Agent SDK uses the specified Claude executable. Supply a clean writable scratch directory outside your profile and repositories. The scripts need a Windows machine with no organization settings that redirect model providers or enable tools. Prefer a disposable account or VM, block external egress, and use only synthetic files. An HC_SESSION name does not restrict another process with the same OS user's privileges.
+
+From this directory, use a separate dependency folder. Set LAB_CODEX_EXE to the path of the actual Windows binary if running the interactive peer check.
+
+```powershell
+$env:LAB_SCRATCH = 'D:\Temp\herdr-sdk-scratch'
+$env:LAB_SDK_ROOT = 'D:\Temp\herdr-sdk-deps'
+$env:PYTHONIOENCODING = 'utf-8'
+New-Item -ItemType Directory -Force -Path $env:LAB_SCRATCH,$env:LAB_SDK_ROOT
+npm install --prefix $env:LAB_SDK_ROOT --save-exact @anthropic-ai/claude-agent-sdk@0.3.330 zod@4.6.7
+node --test protocol.test.mjs
+python -B smoke.py
+python -B receipts.py
+python -B stress.py
+$env:LAB_CODEX_EXE = 'C:\path\to\codex.exe'
+python -B peers.py
+```
+
+Do not run Python with assertions disabled. Run one script at a time. Each test starts a random private Core and stops that Core on exit. It leaves synthetic transcripts, profiles and the event journal under its printed scratch path for inspection. Only the synthetic test folder is eligible for the trust prompt in peers.py. That test uses one fixed MCP tool which reads the sender's diagnostic screen and sends a fixed message back to the lab SDK. The Claude client pre-allows that exact test tool. The harness answers the one-shot Codex prompt only when it matches the expected lab tool. Do not reuse this approval mechanism in a product.
+
+## Scope
+
+- `terminal.mjs` handles Core's bracketed paste and the interrupt key. It renders bounded text and strips controls. This is a diagnostic terminal, without a general-purpose interactive line editor.
+- `runtime.mjs` keeps one SDK query open, supplies only synthetic input, serializes turns, exposes a single constrained tool, denies file writes and emits OSC 7501. Each synthetic user message has a UUID. An uncorrelated result stops further submissions. SDK completion is distinct from the outcome of an individual tool.
+- `inbox.mjs` reserves an optional `TL1 <epoch> <command UUID> <payload>` format for the isolated, unwrapped test client. An epoch is a per-launch destination, not a credential. Reusing a command ID and identical payload is a no-op. Conflicts, stale requests, wrapped envelopes and a full index fail closed. The live index is deliberately bounded. The journal stores IDs and state, not a complete message archive. `receipts.py` reads it via `hc file read` and verifies unknown outcomes after termination. Native text has no client ID or retry guarantee.
+- `history.mjs` compares UUIDs from the SDK history API with the raw synthetic transcript. `stress.py` samples serial timings, concurrent submissions and process memory, then injects a provider error and a process loss.
+- `peers.py` drives SDK → interactive CLI → original SDK in two separate pairings. `fixture.py` issues fixed protocol events. The MCP tools cannot accept arbitrary commands, messages or destinations from the model.
+
+The diagnostic bridge and the Timeline SDK transport are different tests. See the remote probe below for the current boundary.
+
+
+## Timeline alpha
+
+This branch adds a separate, opt-in SDK provider to Timeline. The layout does not install a runtime, automatically switch existing CLI tabs, create an account, or start a model. Agent Chat continues to use its existing provider.
+
+### Offline acceptance
+
+Use the dependencies and environment from [Reproduce](#reproduce), with Herdr App available. From the repository root sync the sources with `.\install.ps1 -Sync`, then from this directory run:
+
+```powershell
+$env:LAB_PROOF = Join-Path $env:LAB_SCRATCH 'shots'
+node --test *.test.mjs
+python -B alpha_proof.py --shell
+python -B alpha_proof.py --history
+python -B alpha_proof.py --remote
+python -B alpha_proof.py --remote --history
+python -B alpha_shell.py
+python -B alpha_resume.py
+python -B alpha_stress.py
+python -B alpha_failover.py
+python -B alpha_remote.py
+```
+
+The proof drives the actual renderer, composer submit, Escape and Stop in a private Windows App. A disposable copy bypasses the hidden-window pause and invokes controller actions instead of operating your keyboard. It checks separate user and peer roles, repeated inputs, lifecycle notices, in-flight cancellation, early cancellation with draft recovery, streaming text, Markdown and App restart with the same worker. It drops a generated picture into the actual composer and queues two images, then changes the original file before dispatch. The test calls the drop handler in an isolated App profile. It does not operate the system file picker or clipboard. With `--files` the proof also creates, reads and edits a scratch file, checks denial and interruption, and holds a permission request across a window restart. Use `--queue` to exercise the full queue without file tools. The stress script uses a concurrent reader, a deliberately expired request, 30 identical turns and a synthetic HTTP 400. The failover script starts two real workers in one project, swaps their approval replies, stops one process and tries its stale requests against a fresh worker. It also checks that a file created by the replacement invalidates the other pending create request. This tests isolation on one host without restoring an old session. For CLI vs SDK measurements see [the comparison](cost/README.md).
+
+### Remote transport probe
+
+See [remote text setup](remote.md). Run `alpha_remote.py` for transport-level checks and `alpha_proof.py --remote` for a real App tab, input, queue, Stop, Resume and terminal peer messages. Both run two private Core sessions through a pipe on Windows. A separate loopback SSH harness was also used for a tunnel outage and recovery. Its test server and disposable keys are not distributed here. Keep clocks aligned. Reconnecting to a running worker preserves the queue. For a new worker use [explicit remote persistence](remote.md#reopen-a-saved-remote-conversation). The App never redirects a missing remote route to the local machine.
+
+### Saving a local session
+
+Append `--save` to the local foreground command below to opt into SDK persistence. The worker prints its native session ID. In the same project, use `node <path-to-alpha.mjs> --list --app-home <profile>` to list the IDs, timestamps, turn counts and checkpoint states. To continue a completed session, start a new worker as below with `--resume <full-id>` in place of `--save`. Only re-enable tools you intend to use.
+
+- Local and remote text sessions have separate listings. Remote history must be resumed on the remote host with the same transport. One lab worker may hold a given ID. The OS releases the lock on process exit. SDK history must end at the recorded assistant message. A changed or missing history, incomplete turn or loss while awaiting approval blocks resume. This lock coordinates lab workers only. Other clients must not edit the session concurrently.
+- The provider owns the conversation. Timeline stores a bounded plaintext view in `<app-home>/data/timeline-terminal-chat/sdk-history/` with role, tool and attachment metadata. Saved images remain under the sibling `sdk/` folder. Use a private profile. These files can outlive the worker. There is no automatic retention policy. Removing the preview files does not delete the SDK's native session.
+- The new worker receives a fresh command identity. Reopening never replays the visible rows, releases queued work, or grants tools. Unsent drafts and queued requests do not survive worker loss. This does not import arbitrary CLI transcripts.
+- `alpha_resume.py` checks concurrent ownership, real process loss, terminal messages, stale approvals, history continuity and the refusal to replay an unfinished operation. `alpha_proof.py --history` reopens an illustrated turn in a fresh tab, checks image bytes and sends one explicit follow-up.
+
+### Optional personal experiment with a real provider
+
+**Network access and provider charges or plan usage are possible.** No live provider was used for acceptance. Only launch in a trusted local Herdr environment with a separate test project. Configure the unmodified Claude Code executable yourself. Check which account, API key, organization policies and model routing it uses before connecting. Do not paste secrets into the command line. The approved provider setup for a distributed product is a separate question. See [authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance).
+
+From a fresh local Herdr tab running PowerShell, with the lab version of Threads already installed in a dedicated App profile, run this foreground command. Use absolute paths and point `--app-home` to the same profile as the App:
+
+```powershell
+node C:\path\to\herdr-threads\research\timeline-sdk\alpha.mjs --live --sdk-root D:\Temp\herdr-sdk-deps --claude (Get-Command claude.exe).Source --app-home D:\Temp\herdr-test-app
+```
+
+Select Timeline with the header or `Ctrl+Shift+K` once READY appears. The terminal shows diagnostic output. Close the test terminal to end the worker. The SDK uses a single streaming query, the Claude Code preset, Haiku and low effort. The live terminal prints main-turn usage when available. Input, output, cache creation and cache reads are separate fields. See [SDK usage tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking).
+
+### Sending and reviewing work
+
+- One active turn. Enter sends a draft, or queues it behind a running turn (up to six items). The pencil removes a queued item and puts it above the current draft after confirmation. The cross discards it. Stop, declined tools and uncertain outcomes pause the queue. Resume releases it in order. Locked workers allow retrieval and removal only. Immediate steering, interactive slash commands, dynamic model selection and the Codex provider are not implemented.
+- Up to 8,192 UTF-16 units per message. Plain paths and `@mentions` are text. Attach up to four PNG or JPEG pictures explicitly (4 MiB combined, 8,000 px per dimension and 16 megapixels per image). The App needs read access to the originals and to its own data under the user's home folder. An inaccessible or unsupported image prevents submission. The worker takes a snapshot at acceptance, sends ordered native image blocks and keeps their bytes out of the UI state. The files can include metadata. Pictures sent to a live provider consume input tokens.
+- File tools are off by default. Adding `--files` to the worker command enables native Read, Edit and create-only Write under the launch directory. Each local user turn can take up to eight SDK steps. The SDK may call the model again with tool results. Only enable this in a trusted, disposable project. Review the absolute path and contents before choosing **Allow once**, **Deny** or **Stop**. Each card expires after two minutes. Approval is specific to that tool, turn and worker. The target is checked again before approval. A stop after approval cannot undo a file operation.
+- Local `--shell` is independent of `--files`. It accepts only the exact commands `pwd`, `ls` and `ls -1` in the launch directory after one-time approval. Use a trusted shell profile, PATH and workspace. `alpha_shell.py` checks native command results, rejection and terminal peer restrictions. `alpha_proof.py --shell` includes the file checks and reviews a Bash request in the App.
+- The file policy accepts small UTF-8 text files (up to 256 KiB), skips hidden targets and selected sensitive names, and rejects links, path traversal and unsupported parameters. It inspects file contents locally to check type and detect changes. These checks cannot detect every secret or prevent a different process swapping a path after inspection. The SDK opens the file itself. Do not rely on this as a security boundary.
+
+### Transport and lifetime
+
+- HC peer input is enabled in the private local fixture. Remote workers require explicit opt-in even in offline mode. In live mode `--allow-peers` explicitly lets any process with terminal input access initiate synthetic prompts and consume usage. Leave it off unless all writers are trusted. While processing a local turn, the worker puts incoming peer messages in the same queue with a Herdr label. They cannot be returned to a human draft. It rejects new peer input during an approval, another peer turn, a pause or a full queue. An HC send alone does not confirm model delivery. The worker ignores lifecycle notices as prompts. The PTY provides neither authenticated human identity nor a permission channel. The worker does not send autonomous replies to other terminals.
+- Local settings, skills and additional MCP servers are not requested. The SDK process still runs as the user. A tool allowlist is not OS isolation. Do not use confidential data. The App, local filesystem and Core belong to a single trust domain.
+- One mailbox slot per sequence, single-use session ID and a foreground PID bind commands to a specific worker. The last 32 command outcomes are retained by sequence and ID, without prompts or attachment bytes. A Stop targets exactly one UUID. A missing or mismatched result locks the session. Provider failure also locks it because SDK recovery can carry failed input into a later turn. The provider client can retry HTTP within a single turn. Timeline never automatically resubmits the command.
+- `<app-home>/data/timeline-terminal-chat/sdk/` contains plaintext transient requests, staged pictures, heartbeat and view snapshots (up to 120 recent turns and roughly 800 KB, responses truncated at 120,000 UTF-16 units). The terminal also retains scrollback. Graceful worker exit attempts cleanup of its own snapshots and pictures. A force-kill, expired command or failed delivery can leave files behind. The App's clipboard exports and draft cache have a separate lifetime. Use a disposable profile. A reader rejects an expired heartbeat. The view cache is never submitted as model history. Reopening the App works while the same Core worker remains alive. By default the session ends with its worker. [Saving a local session](#saving-a-local-session) describes explicit recovery.

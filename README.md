@@ -155,6 +155,16 @@ Follow a running Claude Code session one turn at a time, locally or in a Herdr S
 Threads uses Timeline by default. Press `Ctrl+Shift+K` to switch between Timeline and the
 terminal without starting another session.
 
+This research branch also includes an [opt-in Claude SDK experiment](research/timeline-sdk/#timeline-alpha).
+Launch its worker in a local Herdr tab to try streaming replies, image attachments,
+a message queue, optional saved conversations and one-time file or command review.
+With `--files`, review proposed edits and new files above the composer. The gold
+line marks a pending decision. Check the full path and the red and green changes
+before choosing **Allow once** or **Deny**.
+A separate [remote text preview](research/timeline-sdk/remote.md) runs on a configured
+Herdr machine. Existing CLI tabs keep their current provider. Installing the layout
+alone never starts the SDK.
+
 - **Find a turn.** Click the numbered rail to fold a prompt and its replies. Press `Ctrl+F` to
   search the conversation, including folded turns. Press `Esc` to return to where you were.
 - **Inspect the work.** Open a file from a reply or expand a tool to read its output.

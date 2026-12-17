@@ -1,0 +1,83 @@
+// One local worker, one immutable command slot per sequence. The PTY is never this channel.
+// The App and Core must run as the same trusted OS user. Only the local mailbox can carry a scoped decision.
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+// On Windows an open reader can temporarily deny FILE_SHARE_DELETE. Retain the old
+// complete file and retry only the same rename. Never replay a request or provider call.
+export function replaceView(rename, pause, windows = process.platform === 'win32') {
+  for (let delay = 1;; delay *= 2) {
+    try { return rename(); }
+    catch (error) {
+      if (!windows || delay > 32 || !['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
+      pause(delay);
+    }
+  }
+}
+const wait = new Int32Array(new SharedArrayBuffer(4));
+const pause = ms => Atomics.wait(wait, 0, 0, ms);
+
+export const maxInput = 8192;
+export const validText = text => typeof text === 'string' && text.length <= maxInput && text.trim() &&
+  !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(text);
+
+export function publication(home, address, offline, pid = process.pid) {
+  if (!path.isAbsolute(home) || !/^t[a-z0-9]+$/.test(address) || !Number.isSafeInteger(pid) || pid <= 0)
+    throw Error('Invalid local target');
+  const dir = path.join(home, 'data', 'timeline-terminal-chat', 'sdk');
+  fs.mkdirSync(dir, { recursive:true, mode:0o700 });
+  const stem = path.join(dir, address + '-' + pid);
+  const session = randomUUID();
+  const data = { v:1, address, pid, session, offline, revision:0, sequence:0,
+    state:'boot', turns:[], omitted:0, receipt:null, receipts:[] };
+  const slot = () => stem + '-' + session + '-' + (data.sequence + 1) + '.request';
+  function write(suffix, text) {
+    const temp = stem + '.' + randomUUID();
+    fs.writeFileSync(temp, text, {flag:'wx', mode:0o600});
+    try { replaceView(() => fs.renameSync(temp, stem + suffix), pause); }
+    catch (error) { fs.unlinkSync(temp); throw error; }
+  }
+  function heartbeat() {
+    write('.head', JSON.stringify({session, revision:data.revision, at:Date.now()}));
+  }
+  function publish() {
+    data.revision++;
+    let body = JSON.stringify(data);
+    // Bound reads below Herdr's 1 MiB cap. Never cut a pair in half or send this cache to Claude.
+    while (data.turns.length > 1 && (data.turns.length > 120 || Buffer.byteLength(body) > 800000)) {
+      data.turns.shift();
+      data.omitted++;
+      body = JSON.stringify(data);
+    }
+    if (Buffer.byteLength(body) > 900000) throw Error('Oversized view');
+    write('.json', body);
+    heartbeat();
+  }
+  function consume() {
+    const file = slot();
+    if (!fs.existsSync(file)) return;
+    let request;
+    try {
+      const st = fs.lstatSync(file);
+      if (st.isFile() && st.size <= 65536) request = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch { /* Incomplete or malformed requests fail closed. */ }
+    replaceView(() => fs.unlinkSync(file), pause);
+    data.sequence++;
+    const ok = request && request.session === session && request.sequence === data.sequence &&
+      request.pid === pid && request.address === address && Number.isSafeInteger(request.at) &&
+      Math.abs(Date.now() - request.at) <= 15000 && typeof request.id === 'string' && /^[a-z0-9-]{12,100}$/.test(request.id);
+    // A hidden window can miss several commands. Retain only their outcomes.
+    // The handler fills this same object before publishing the next snapshot.
+    data.receipt = { id:ok ? request.id : null, sequence:data.sequence, accepted:false };
+    data.receipts.push(data.receipt);
+    if (data.receipts.length > 32) data.receipts.shift();
+    return ok ? request : null;
+  }
+  function close() {
+    for (const file of [stem+'.head', stem+'.json', slot()]) {
+      try { fs.unlinkSync(file); } catch { /* May already be gone. */ }
+    }
+  }
+  return { data, publish, heartbeat, consume, close };
+}

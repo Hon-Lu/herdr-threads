@@ -476,6 +476,30 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   and SSH terminals. Agent Chat supports local terminals only. An unsupported agent or connection
   shows Terminal without a switch. Recheck the target on picker clicks. While SSH reconnects,
   wait for the same machine, tab and terminal. A deliberate return to Terminal clears the choice.
+- **SDK experiment.** A local `timeline-sdk` worker opts into Timeline only. Verify the
+  foreground Node PID, terminal address and worker session. Read its local projection and
+  send one request at a time through the session mailbox. Never infer user input from the
+  terminal screen, run CLI commands or use the CLI queue here. Keep search and reading
+  settings. The footer identifies the SDK and marks an offline fixture explicitly.
+  While the worker is busy, Enter queues a message. The pencil returns it to the draft.
+  Stop pauses queued work until Resume. A failed provider call locks new sends but
+  queued drafts can still be retrieved. Pictures come from explicit composer tokens.
+  With `--files`, show the full path and the requested read range or file changes above
+  the composer. Mark Edit and Create with a gold left rule. Put removed lines above
+  added lines, with minus and plus signs on red and green backgrounds. Show replacement
+  scope or line count beside the filename, below the path in narrow panes. Keep Stop
+  on the left and Deny and Allow once on the right.
+  For `--shell` show the exact command and working directory.
+  Only a current card can allow a single operation. Terminal messages never authorize it.
+  With `--save`, a separate local SDK ID survives the worker. Verify its last completed
+  assistant message on explicit resume. Never restore permission grants or queued commands.
+- **Remote SDK experiment.** Require a dedicated `timeline-sdk-remote` worker and a local
+  machine entry. Read its state on that host, check the PID and session, and send text
+  through Herdr Core. Treat a matching worker receipt as confirmation. Preserve the
+  selected address through a temporary disconnect and never replay uncertain sends.
+  Show incoming terminal reports as peer rows when the operator enabled peer input.
+  Reopen saved text sessions on the same host with new command credentials and no pending work.
+  See [the lab](../research/timeline-sdk/#timeline-alpha) for limitations.
 - **Attached sessions.** Claude Code can keep the original terminal process alive while
   `/resume` attaches it to a background session. Match the visible job ID or a unique
   session name against watched workers in the same folder on the same machine. Keep the

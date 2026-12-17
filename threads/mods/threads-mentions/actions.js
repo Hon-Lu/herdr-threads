@@ -305,7 +305,7 @@ export const chatOf = (tab) => (tab ? (shared(CHAT) ?? {})[tab] ?? null : null);
 
 // A capability belongs to a particular view and connection. Never silently
 // choose another view just because it can handle this terminal.
-const timeline = { child: "timeline", name: "Timeline", local: ["claude-code"], remote: ["claude-code"] };
+const timeline = { child: "timeline", name: "Timeline", local: ["claude-code", "timeline-sdk"], remote: ["claude-code", "timeline-sdk-remote"] };
 const agentChat = { child: "chat", name: "Agent Chat", local: ["claude-code"], remote: [] };
 export function conversationView() {
   return layoutOptions()?.conversation_view === "chat" ? agentChat : timeline;
@@ -332,24 +332,46 @@ function chatRoute(tab) {
   const live = k => k?.state === "live" && (k.machine == null || k.machine === machine) &&
     claude(k.report?.app) && claude(k.status?.app) && claude(k.app) &&
     (!k.foreground?.name || /(^|[\\/])(claude|node)(\.exe)?$/i.test(k.foreground.name));
+  const liveSDK = (k, app) => k?.state === "live" && (k.machine == null || k.machine === machine) &&
+    k.report?.app === app && (!k.status?.app || k.status.app === app) && (!k.app || k.app === app) &&
+    /^t[a-z0-9]+$/.test(k.address.slice(prefix.length)) &&
+    Number.isSafeInteger(k.foreground?.pid) && k.foreground.pid > 0 && /(^|[\\/])node(\.exe)?$/i.test(k.foreground.name);
   const all = agents(), ps = panes();
   const choices = [];
   for (const a of all) {
-    if (a.tab !== tab || a.space !== space.id || !live(terms.get(a.address))) continue;
+    if (a.tab !== tab || a.space !== space.id) continue;
     const app = a.app || (a.program?.key === "claude" ? "claude-code" : null);
     if (!available.includes(app)) continue;
     const p = ps.find(x => x.terminal === a.address);
     // With no pane yet, the agent's explicit space and tab still establish ownership.
-    if (p && (p.tab !== tab || !owns(p.pane) || !claude(p.app))) continue;
+    const terminal = terms.get(a.address);
+    if (app === "timeline-sdk" || app === "timeline-sdk-remote") {
+      if (!liveSDK(terminal, app) || p?.app !== app) continue;
+    } else if (!live(terminal) || (p && !claude(p.app))) continue;
+    if (p && (p.tab !== tab || !owns(p.pane))) continue;
     if (a.pane && a.pane !== p?.pane) continue;
     choices.push({ ...a, pane: p?.pane, focused: a.focused || p?.focused });
   }
+  // SSH can reconnect the terminal before agents() and panes() catch up.
+  // Keep the old choice while evidence is missing, never when it conflicts.
+  const waitingSDK = address => {
+    const app = "timeline-sdk-remote";
+    if (!machine || !liveSDK(terms.get(address), app)) return false;
+    const a = all.find(x => x.address === address), p = ps.find(x => x.terminal === address);
+    if (a && (a.tab !== tab || a.space !== space.id || a.app !== app)) return false;
+    if (p && (p.tab !== tab || !owns(p.pane) || (p.app && p.app !== app))) return false;
+    if (a?.pane && (!owns(a.pane) || (p && p.pane !== a.pane) ||
+        ps.some(x => x.pane === a.pane && x.terminal !== address))) return false;
+    return !a || !p?.app;
+  };
   // Do not silently redirect a focused unsupported agent to a sibling Claude.
   const focused = all.find(a => a.tab === tab && a.space === space.id &&
     (a.focused || ps.some(p => p.tab === tab && p.focused && p.terminal === a.address)));
+  const target = focused?.address ?? ps.find(p => p.tab === tab && p.focused)?.terminal;
+  if (waitingSDK(target)) return { choices: [], waiting: address => address === target };
   if (choices.length && focused && !choices.some(a => a.address === focused.address)) return null;
   // On startup, another machine may already have terminals while this one is loading.
-  const waiting = address => addressOnMachine(address) && (!terms.size ||
+  const waiting = address => addressOnMachine(address) && (!terms.size || waitingSDK(address) ||
     (live(terms.get(address)) && !all.some(a => a.address === address)));
   return { choices, waiting };
 }

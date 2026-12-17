@@ -445,3 +445,82 @@ test("a focused unsupported agent does not redirect the shortcut to its Claude s
   w.toggleChat();
   assert.equal(w.chatOf("a"), "t1");
 });
+
+function remoteSDKFixture() {
+  const w = remoteFixture(), a = w.agents.at(-1), p = w.panes.at(-1), k = w.terminals.at(-1);
+  a.app = p.app = "timeline-sdk-remote";
+  Object.assign(k, { report: { app: a.app }, foreground: { name: "node.exe", pid: 200 } });
+  w.showChat(a.address);
+  assert.equal(w.view.active, "timeline");
+  return { w, a, k, p };
+}
+
+test("SSH reconnect retains the selected SDK terminal until the agent and pane snapshots both arrive", () => {
+  for (const missing of ["agent", "pane", "both", "pane-app"]) {
+    const { w, a, p } = remoteSDKFixture();
+    w.machines[0].layout = "unavailable";
+    w.guardChat();
+    w.machines[0].layout = "ready";
+    p.focused = true;
+    if (missing === "agent" || missing === "both") w.agents.pop();
+    if (missing === "pane" || missing === "both") w.panes.pop();
+    if (missing === "pane-app") p.app = null;
+    w.guardChat();
+    assert.equal(w.view.active, "main", missing);
+    assert.equal(w.chatOf(a.tab), a.address, missing);
+    if (missing !== "both") assert.deepEqual(w.chatAgents(a.tab), [], missing);
+    if (!w.agents.includes(a)) w.agents.push(a);
+    if (!w.panes.includes(p)) w.panes.push(p);
+    p.app = a.app;
+    w.guardChat();
+    assert.equal(w.view.active, "timeline", missing);
+    assert.equal(w.chatOf(a.tab), a.address, missing);
+  }
+});
+
+test("a partially loaded SDK tab cannot retain a conflicting remote identity", () => {
+  for (const change of [
+    ({w, k}) => { w.agents.pop(); k.machine = "other"; },
+    ({w, k}) => { w.panes.pop(); k.foreground.pid = 0; },
+    ({w, k}) => { w.agents.pop(); k.status = { app: "codex" }; },
+    ({w, p}) => { w.agents.pop(); p.app = "claude-code"; },
+    ({w, p}) => { w.agents.pop(); p.tab = "dev.box/b"; },
+    ({w, a}) => { w.panes.pop(); a.space = "dev.box/other"; },
+    ({w, a}) => { w.panes.pop(); a.app = "timeline-sdk"; },
+    ({w, a}) => { w.panes.pop(); a.pane = "dev.box/pane-t1"; },
+  ]) {
+    const f = remoteSDKFixture();
+    change(f);
+    f.w.guardChat();
+    assert.equal(f.w.view.active, "main", String(change));
+    assert.equal(f.w.chatOf("dev.box/a"), null, String(change));
+  }
+});
+
+test("SDK tabs require matching transport, Timeline, the worker PID and agreeing terminal, agent and pane identities", () => {
+  const w = fixture();
+  const sdk = "timeline-sdk";
+  w.agents[1].app = sdk;
+  w.panes[1].app = sdk;
+  Object.assign(w.terminals[1], { report: { app: sdk }, foreground: { name: "node.EXE", pid: 200 } });
+  assert.ok(w.chatAgents("a").some(a => a.address === "t2"));
+  w.options.conversation_view = "chat";
+  assert.equal(w.chatAgents("a").length, 0);
+  w.options.conversation_view = "timeline";
+  w.terminals[1].foreground.pid = null;
+  assert.equal(w.chatAgents("a").length, 0);
+  w.terminals[1].foreground.pid = 200;
+  w.panes[1].app = "claude-code";
+  assert.equal(w.chatAgents("a").length, 0);
+  w.panes[1].app = sdk;
+  w.terminals[1].status = { app: "claude-code" };
+  assert.equal(w.chatAgents("a").length, 0);
+  const ssh = remoteFixture();
+  ssh.agents.at(-1).app = ssh.panes.at(-1).app = sdk;
+  Object.assign(ssh.terminals.at(-1), { report: { app: sdk }, foreground: { name: "node", pid: 200 } });
+  assert.equal(ssh.chatAgents("dev.box/a").length, 0);
+  ssh.agents.at(-1).app = ssh.panes.at(-1).app = ssh.terminals.at(-1).report.app = "timeline-sdk-remote";
+  assert.ok(ssh.chatAgents("dev.box/a").some(a => a.address === "dev.box/t2"));
+  ssh.agents.at(-1).app = sdk;
+  assert.equal(ssh.chatAgents("dev.box/a").length, 0);
+});

@@ -7,6 +7,9 @@ import { theme, layout, layoutOptions, shared, setShared, props, terminals, agen
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
+import { sdkProcess } from "./providers/sdk.js";
+import { stepSDK, dispatchSDK } from "./sdk-controller.js";
+import { sdkApproval } from "./sdk-tools.js";
 import { menuItems, menuOf, fileItems, placeholders, modelReceipts, modelChoices, stepAt, MODE_LIST } from "./menus.js";
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState, messageStamp } from "./sent.js";
@@ -158,6 +161,7 @@ export default class TimelineTerminalChat extends View {
     this.remoteVerifiedAt = 0;
     this.releasePictures();
     this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the Claude Code session…";
+    this.sdkData = null;
     this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
     this.askPending = false; this.askSubmitting = false; this.verifiedPid = null;
     this.selection = null; this.excerpt = null; this.folded = new Set(); this.hoverRail = null; this.pageRows = [];
@@ -227,6 +231,7 @@ export default class TimelineTerminalChat extends View {
     if (!k || k.address !== this.addr || !validAddress(k.address) || k.state !== "live") return null;
     if (k.machine != null && k.machine !== this.machine) return null;
     const app = k.report?.app ?? k.status?.app ?? k.app;
+    if (app === "timeline-sdk" || app === "timeline-sdk-remote") return sdkProcess(k) ? providerOf(k) : null;
     if (app && app !== "claude-code") return null;
     if (k.foreground?.name && !/(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(k.foreground.name)) return null;
     return providerOf(k, k.report);
@@ -247,7 +252,9 @@ export default class TimelineTerminalChat extends View {
 
   sourceReady() {
     if (this.paused || this.sourceIssue || this.readError || !this.sess?.id || wanted(this.where) !== this.addr) return false;
-    return this.terminalPid(terminals().find((x) => x.address === this.addr), this.verifiedPid) === this.sess.pid;
+    const k = terminals().find((x) => x.address === this.addr);
+    if (Boolean(this.sess.sdk) !== Boolean(this.terminalProvider(k)?.sdk)) return false;
+    return this.terminalPid(k, this.verifiedPid) === this.sess.pid;
   }
 
   /** Every asynchronous result belongs to exactly one visible session, even A → B → A. */
@@ -270,9 +277,9 @@ export default class TimelineTerminalChat extends View {
         this.activity = this.savedActivity?.get(key) ?? new Activity();
         this.savedActivity?.delete(key);
       }
-      this.resumeDelivery(key);
+      if (!s?.sdk) this.resumeDelivery(key);
       // Classify the saved queue before the user can add a new message during the initial read.
-      if (key) this.restoreHolds();
+      if (key && !s?.sdk) this.restoreHolds();
     }
     this.sess = s; this.sourceIssue = issue;
     if (s && this.machine) this.localFiles = { home: s.home, platform: s.platform, machine: this.machine };
@@ -281,7 +288,7 @@ export default class TimelineTerminalChat extends View {
       this.log = new this.p.Log(s.path, this.machine); this.dirty = true; this.screenAt = 0;
     }
     if (changed) {
-      if (s) this.scanDisk(cx);
+      if (s && !s.sdk) this.scanDisk(cx);
       this.takeDraft(cx);
       if (s && this.queueFailed(this.queue()[0])) this.note = this.queueUncertain(this.queue()[0]) ? STEER_ERROR : QUEUE_ERROR;
       if (s) this.focusInput();
@@ -353,6 +360,13 @@ export default class TimelineTerminalChat extends View {
       }
     }
     this.p = providerOf(k, k.report);
+    if (this.p.sdk) {
+      return stepSDK(this, cx, dataDir(), addr, pid, () => {
+        if (this.loop !== loop || this.ticking !== tick || this.scope !== scope || this.paused || wanted(this.where) !== addr) return false;
+        const live = terminals().find(x => x.address === addr);
+        return sdkProcess(live) && live.foreground.pid === pid;
+      });
+    }
     // /clear and /resume may change sessions without changing the terminal or even the PID.
     const cwd = k.foreground?.cwd ?? k.cwd;
     const machine = this.machine;
@@ -754,6 +768,7 @@ export default class TimelineTerminalChat extends View {
   }
 
   queue(key = this.sessionKey) {
+    if (this.sess?.sdk) return (this.sdkData?.queue ?? []).map(m => ({ ...m, images: m.images ?? [] }));
     if (!key) return [];
     return ((shared(QUEUE) ?? {})[key] ?? []).map((row, i) => {
       const message = asMessage(row);
@@ -813,6 +828,7 @@ export default class TimelineTerminalChat extends View {
   }
 
   canSteer(m) {
+    if (this.p?.sdk) return false;
     const text = this.p.send.cleanText(m?.text);
     return Boolean(!this.queueUncertain(m) && (text || m?.images?.length) && !/^[!/]/.test(text) && this.status === "working" &&
       !this.held() && !this.editing && !this.sending && !this.interrupting &&
@@ -878,7 +894,7 @@ export default class TimelineTerminalChat extends View {
   /** Puts a message in the composer; `images` are the pictures its marks point at. */
   setText(v, cx, images = this.images) {
     this.endHistory();
-    const slash = !this.answering() && !this.excerpt && !images.length && (Boolean(menuOf(v)?.kind === "slash") || (/^\/\S*( [^\n]*)?$/.test(v) && this.slash));
+    const slash = !this.p?.sdk && !this.answering() && !this.excerpt && !images.length && (Boolean(menuOf(v)?.kind === "slash") || (/^\/\S*( [^\n]*)?$/.test(v) && this.slash));
     const content = messageToContent(slash ? "" : v, slash ? [] : images, () => `img-${++this.tokenN}`);
     this.input.set_value(content);
     this.images = contentToMessage(content).images;
@@ -894,6 +910,7 @@ export default class TimelineTerminalChat extends View {
 
   /** What the empty box says: what a message does now (queue, decline, answer, keep planning). */
   placeholderNow() {
+    if (this.p?.sdk) return "idle";
     const short = this.mw > 0 && this.mw < fs(510);
     if (this.status === "blocked" && this.dialog) {
       if (this.askPending) return short ? "compactAsk" : "ask";
@@ -917,7 +934,7 @@ export default class TimelineTerminalChat extends View {
     s.on("change", (_e, cx) => {
       const before = this.promptCaret;
       const platform = window()?.platform;
-      const candidate = before?.input === s && this.histAt < 0 && !this.slash && !this.uploading &&
+      const candidate = !this.p?.sdk && before?.input === s && this.histAt < 0 && !this.slash && !this.uploading &&
         (platform === "macos" || this.machine) && pastedPath(before.text, s.content(), s.selected_range(), platform);
       this.typed(cx, candidate);
       if (candidate) this.offerPicture(candidate, cx);
@@ -1013,9 +1030,12 @@ export default class TimelineTerminalChat extends View {
     }
     this.histAt += key === "up" ? 1 : -1;
     if (this.histAt < 0) { this.restoreSnapshot(this.histDraft, cx); return; }
-    const text = this.histRows[this.histRows.length - 1 - this.histAt];
+    const message = asMessage(this.histRows[this.histRows.length - 1 - this.histAt]);
+    const content = messageToContent(message.text, message.images, () => "img-" + ++this.tokenN);
+    const text = content.text;
     this.histText = text; this.excerpt = null;
-    this.images = []; this.draftPics?.keep([]); this.pictureOffer = null; this.cancelAttachment(); this.input.set_value(text);
+    this.images = message.images; this.draftPics?.keep(this.images); this.pictureOffer = null; this.cancelAttachment();
+    this.input.set_value(this.images.length ? content : text);
     const end = key === "up" && text.includes("\n") ? text.indexOf("\n") : text.length;
     this.input.set_selected_range({ start: end, end });
     this.rememberCaret(true);
@@ -1088,6 +1108,7 @@ export default class TimelineTerminalChat extends View {
     const v = this.slash ? this.single.value() : this.input.value();
     if (this.histAt >= 0 && !this.slash && v === this.histText) return;
     this.endHistory();
+    if (this.p?.sdk) { this.syncImages(); cx.notify(); return; }
     if (!path && !this.answering() && !this.excerpt && !this.slash && !this.input.content().tokens?.length && /^\/[^\s\n]*$/.test(v)) {
       this.slash = true; this.single.set_value(v); this.single.set_selected_range({ start: v.length, end: v.length }); this.input.set_value("");
       const current = this.currentTarget();
@@ -1111,7 +1132,7 @@ export default class TimelineTerminalChat extends View {
   }
 
   updateMenu() {
-    const next = this.answering() ? null : menuOf(this.text());
+    const next = this.p?.sdk || this.answering() ? null : menuOf(this.text());
     const m = this.excerpt && next?.kind === "slash" ? null : next;
     if (this.menu && !["slash", "at"].includes(this.menu.kind) && !m) return;   // a chip's pick stays
     if (!m) { this.menu = null; this.drawerOn = null; this.drawerWant = null; return; }
@@ -1270,7 +1291,7 @@ export default class TimelineTerminalChat extends View {
     const editor = this.slash ? this.single : this.input;
     const keys = wantedKeys({ menu: this.menu, slash: this.slash, text: editor.value(), range: editor.selected_range(), histAt: this.histAt,
       history: this.histRows?.length || this.tl?.history?.length || (this.log?.start ? 1 : 0), preview: this.preview,
-      usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing), working: this.status === "working", asking: this.dialogKind === "other",
+      usageOpen: this.usageOpen, sending: Boolean(this.sendJob || this.editing || (this.p?.sdk && (this.sending || this.sdkData?.approval))), working: this.status === "working", asking: this.dialogKind === "other",
       pending: Boolean(this.stopCandidate()) });
     if (this.filePicker || this.selectingCode.size || this.pictureOffer || this.attachment) keys.add("escape");
     if (this.answering() && !this.menu && !this.preview && !this.usageOpen) {
@@ -1309,7 +1330,7 @@ export default class TimelineTerminalChat extends View {
     if (m && m.items.length && (k === "up" || k === "down")) {
       m.at = (m.at + (k === "down" ? 1 : m.items.length - 1)) % m.items.length; this.menuJump = true; cx.stop_propagation(); cx.notify(); return true;
     }
-    if (k === "shift-tab" && !this.slash) { this.cycleMode(cx); cx.stop_propagation(); return true; }
+    if (k === "shift-tab" && !this.slash) { if (!this.p?.sdk) this.cycleMode(cx); cx.stop_propagation(); return true; }
     if (m && k === "tab") { this.pickMenu(m.at, cx, false); cx.stop_propagation(); return true; }
     if (m && k === "escape") { this.closeMenu(cx); cx.stop_propagation(); return true; }
     if (k === "escape" && (this.pictureOffer || this.attachment)) {
@@ -1338,7 +1359,7 @@ export default class TimelineTerminalChat extends View {
       cx.stop_propagation();
       return true;
     }
-    if (!m && k === "escape" && (this.sendJob || this.status === "working" || this.stopCandidate())) {
+    if (!m && k === "escape" && (this.sendJob || this.status === "working" || (this.p?.sdk && (this.sending || this.sdkData?.approval)) || this.stopCandidate())) {
       this.stopTurn(cx); cx.stop_propagation(); return true;
     }
     return false;
@@ -1359,6 +1380,10 @@ export default class TimelineTerminalChat extends View {
     if (this.menu?.kind === "activity") this.closeMenu(cx);
     if (this.menu?.kind === "reading") { this.closeMenu(cx); return; }
     if (!this.sourceReady() || (steer && this.held() && !this.editing)) return;
+    if (this.p?.sdk) {
+      const quote = this.excerpt ? quoted(this.excerpt.source, this.excerpt.text) : "";
+      return dispatchSDK(this, cx, dataDir(), { text: quote + this.text(), steer });
+    }
     if (this.menu?.kind === "model") {
       const m = this.menu;
       if (!m.slider) this.chooseModelSetting(m, "model", m.at, cx);
@@ -1888,7 +1913,12 @@ export default class TimelineTerminalChat extends View {
     return job ? !job.failed && !job.retired : this.status === "working";
   }
 
+  sdkDecide(request, allow, cx) {
+    if (this.p?.sdk) dispatchSDK(this, cx, dataDir(), { approval: request, allow });
+  }
+
   stopTurn(cx) {
+    if (this.p?.sdk) return dispatchSDK(this, cx, dataDir(), { stop: true });
     const job = this.sendJob;
     if (job && job.position == null) {
       if (job.cancelled) return;
@@ -2044,7 +2074,12 @@ export default class TimelineTerminalChat extends View {
 
   /** Hold the original separately from both the working copy and the prior composer
    *  snapshot. A switch away saves all three together under the same session key. */
+  sdkResume(cx, item = this.sdkData?.queue?.[0]) {
+    if (this.p?.sdk) dispatchSDK(this, cx, dataDir(), { action: "resume", item });
+  }
+
   editQueued(i, cx, expected) {
+    if (this.p?.sdk) return dispatchSDK(this, cx, dataDir(), { action: "restore", item: expected });
     if (this.editing || this.sending || this.takingBack || !this.sourceReady()) return;
     const q = this.queue(), original = q[i];
     if (!this.sameQueued(original, expected)) return;
@@ -2069,6 +2104,7 @@ export default class TimelineTerminalChat extends View {
   cancelEdit(cx) { this.finishEdit(cx); }
 
   removeQueued(i, cx, expected) {
+    if (this.p?.sdk) return dispatchSDK(this, cx, dataDir(), { action: "remove", item: expected });
     if (this.editing || this.sending || !this.sourceReady()) return;
     const q = this.queue();
     if (!this.sameQueued(q[i], expected)) return;
@@ -2328,6 +2364,9 @@ export default class TimelineTerminalChat extends View {
   }
 
   pasteImage(cx) {
+    if (this.p?.sdk && (!this.sdkData?.pictures || this.images.length >= 4)) {
+      this.note = "This session cannot attach another picture."; cx.notify(); return;
+    }
     const platform = window()?.platform;
     if (platform !== "windows" && platform !== "macos") {
       this.note = "Drop or attach the image file on this computer."; cx.notify(); return;
@@ -2338,6 +2377,10 @@ export default class TimelineTerminalChat extends View {
 
   dropped(paths, cx) {
     if (!paths?.length || this.uploading || !this.sourceReady()) return;
+    if (this.p?.sdk && (!this.sdkData?.pictures || this.images.length + paths.length > 4 ||
+        !paths.every(path => /\.(png|jpe?g)$/i.test(path)))) {
+      this.note = "Attach up to four PNG or JPEG pictures. File paths stay as text."; cx.notify(); return;
+    }
     if (this.machine) return this.startAttachment(paths, cx);
     for (const p of paths) IMAGE_EXT.test(p) ? this.addImage(p, cx) : this.addFile(p, cx);
     this.focusInput(); cx.notify();
@@ -3369,7 +3412,7 @@ export default class TimelineTerminalChat extends View {
       .when(Boolean(this.filePicker), r => r.child(fileChoices(this, t)))
       .when(Boolean(this.preview), r => r.child(this.previewLayer(t)));
     const blocked = this.held() && this.dialog;
-    const tail = blocked
+    const tail = this.p?.sdk ? sdkApproval(this, t, w) : blocked
       ? (this.askPending ? null : this.dialogKind === "plan" ? planCard(this, t, w) : this.dialogKind === "permission" ? approval(this, t, w) : otherDialog(this, t, w))
       : null;
     // A chip's menu is its card over the chip (composer.js); the / and @ menus are drawers.
@@ -3381,7 +3424,7 @@ export default class TimelineTerminalChat extends View {
     preparePanels(this, cx, hasRows && !this.pinned, q.length);
     const waiting = queued(this, t, w, q);
     const foot = v_flex().id("console-foot").w_full().items_center().px(inset).pt(5).pb(4).flex_none()
-      .when(Boolean(tail), (v) => v.child(div().id("dialog-scroll").w(w).max_h(Math.max(96, H * 0.55))
+      .when(Boolean(tail), (v) => v.child(div().id(this.sdkData?.approval ? "sdk-dialog-" + this.sdkData.approval.id : "dialog-scroll").w(w).max_h(Math.max(96, H * 0.55))
         .overflow_y_scrollbar().child(tail)))
       .when(!!waiting, v => v.child(div().id("queue-scroll").w(w).max_h(Math.max(72, H * (tail ? 0.16 : 0.32)))
         .overflow_y_scrollbar().child(waiting)))

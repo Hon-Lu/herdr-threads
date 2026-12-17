@@ -474,7 +474,8 @@ function activityCard(view, t, w) {
 function statusLine(view, t, w, ready) {
   const activity = view.activity?.visible;
   const selection = Boolean(view.selection?.text?.trim());
-  const usage = usageOf(view);
+  const sdk = view.p.sdk;
+  const usage = sdk ? {} : usageOf(view);
   const { ctx, chip } = usage;
   const extra = activity && chip ? 58 : 0;
   const narrow = w < fs(activity ? (selection ? 620 : 525) + extra : 480);
@@ -514,18 +515,22 @@ function statusLine(view, t, w, ready) {
     .when(!!chip, h => h.child(div().text_color(usageColor(t, chip.pct, t.muted)).child(`${chip.label} ${chip.pct}%`)))
     .when(!ctx && !chip, h => h.child("Usage"));
   const controls = h_flex().gap(2).items_center().flex_none()
-    .child(button("attach", view.machine ? "Upload files or pictures to " + view.machine : "Attach files or pictures", (cx) => view.attach(cx), ready && !view.uploading).child(icon("paperclip", 14)))
-    .child(withCard("model", button("model", `Model and effort · ${modelLabel}`, (cx) => view.openPick("model", cx), ready)
+    .when(sdk && !compact, h => h.child(div().px(5).text_size(TS.meta()).text_color(t.muted)
+      .child(view.sdkData?.offline ? "SDK · Offline · Haiku · Low" : "SDK · Haiku · Low")))
+    .when(sdk && compact, h => h.child(div().px(5).text_size(TS.meta()).text_color(t.muted)
+      .child(view.sdkData?.offline ? "SDK · Offline" : "SDK")))
+    .when(!sdk || view.sdkData?.pictures, h => h.child(button("attach", sdk ? "Attach PNG or JPEG pictures (4 MiB total)" : view.machine ? "Upload files or pictures to " + view.machine : "Attach files or pictures", (cx) => view.attach(cx), ready && !view.uploading).child(icon("paperclip", 14))))
+    .when(!sdk, h => h.child(withCard("model", button("model", `Model and effort · ${modelLabel}`, (cx) => view.openPick("model", cx), ready)
       .when(compact, (h) => h.child(icon("bot", 14)))
       .when(!compact, (h) => h.child(div().max_w(fs(140)).truncate().child(modelLabel)).child(icon("chevron-down", 11))),
       ready && view.menu?.kind === "model" ? pickMenu(view, t) : null, true))
     .child(withCard("mode", button("mode", `${modeLabel} · Shift+Tab for next mode`, (cx) => view.openMode(cx), ready)
       .child(icon(modeIcon, 14, modeColor)).when(!compact && mode !== "default", (h) => h.child(div().text_color(modeColor).child(modeLabel))),
       ready && view.menu?.kind === "mode" ? modeMenu(view, t) : null, true))
-    .child(withCard("ctx", usageButton, view.usageOpen ? usageCard(view, t, w, usage) : null, true))
+    .child(withCard("ctx", usageButton, view.usageOpen ? usageCard(view, t, w, usage) : null, true)))
     .child(button("search", "Search this conversation (Ctrl+F)", cx => view.openSearch(cx), ready).child(icon("search", 14)))
-    .child(button("quiet", view.quiet ? "Show tools" : "Hide tools", (cx) => view.toggleQuiet(cx))
-      .when(view.quiet, (h) => h.bg(t.selected)).child(icon(view.quiet ? "eye-off" : "eye", 14, view.quiet ? t.accent : t.muted)))
+    .when(!sdk || view.sdkData?.files || view.sdkData?.shell || view.sdkData?.nativeId, h => h.child(button("quiet", view.quiet ? "Show tools" : "Hide tools", (cx) => view.toggleQuiet(cx))
+      .when(view.quiet, (h) => h.bg(t.selected)).child(icon(view.quiet ? "eye-off" : "eye", 14, view.quiet ? t.accent : t.muted))))
     .child(withCard("reading", button("reading", "Reading settings", cx => openReading(view, cx))
       .when(view.menu?.kind === "reading", h => h.bg(t.selected)).child(icon("settings", 14)),
       view.menu?.kind === "reading" ? readingCard(view, t, w, popCard) : null, true));
@@ -630,15 +635,16 @@ function workingActions(view, t, w, enabled) {
 /** The terminal prompt. The editor owns its caret, multi-line growth, IME and inline tokens. */
 export function composer(view, t, w) {
   const ready = view.sourceReady();
-  const working = view.status === "working";
+  const working = view.status === "working" || Boolean(view.p.sdk && view.sdkData?.approval);
   const editing = view.editing != null;
   const answering = !editing && view.status === "blocked" && view.askPending;
   const draft = view.text();
-  const enabled = ready && !view.askSubmitting && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
-  const choices = working && !editing && ready && !view.held();
+  const sdkQueue = view.p.sdk && view.status === "working" && !view.sdkData?.queuePaused && (view.sdkData?.queue?.length ?? 6) < 6;
+  const enabled = ready && !(view.p.sdk && (view.sending || (working && !sdkQueue) || view.sdkData?.locked || view.sdkData?.queuePaused)) && !view.askSubmitting && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
+  const choices = !view.p.sdk && working && !editing && ready && !view.held();
   const inline = w >= fs(680);
-  const sendIcon = editing ? "check" : "arrow-up";
-  const tip = !ready ? "Waiting for the terminal" : editing ? "Save queued message (Enter)" : working
+  const sendIcon = sdkQueue ? "list-plus" : editing ? "check" : "arrow-up";
+  const tip = sdkQueue ? "Queue after this turn (Enter)" : view.p.sdk && working ? "Wait for this turn to end" : !ready ? "Waiting for the terminal" : editing ? "Save queued message (Enter)" : working
     ? "Queue (Enter) · Steer now (Ctrl+Enter)"
     : answering ? "Submit answer (Enter)" : "Send (Enter)";
   const send = div().id("send").size(29).flex_none().rounded(R.sm).flex().items_center().justify_center()
@@ -765,18 +771,21 @@ export function queued(view, t, w, q = view.queue()) {
     const promote = view.canSteer(m);
     return h_flex().id("queue-row-" + i).w_full().flex_none().min_h(28).gap(4).text_size(TS.ui())
       .child(div().w(18).flex_none().font_family(MONO()).text_color(t.dim).text_size(TS.meta()).child(String(i + 1)))
+      .when(m.role === "peer", h => h.child(div().flex_none().font_weight(600).text_color(t.accent).child("Herdr")))
       .when(m.images.length > 0, h => h.child(icon("image", 13, t.muted)))
       .child(div().id("queued-text-" + i).flex_1().min_w(0).truncate().text_color(t.messageText)
         .tooltip(m.text.slice(0, 400) || "Attached image").child(m.text.trim().replace(/\s+/g, " ") || "Attached image"))
       .when(!view.editing, h => h
         .when(promote, d => d.child(action("q-steer-" + i, "Steer now", "corner-up-right", cx => view.steerQueued(i, cx, m), true)))
-        .child(action("q-edit-" + i, "Edit", "pencil", cx => view.editQueued(i, cx, m)))
+        .when(m.role !== "peer", d => d.child(action("q-edit-" + i, view.p?.sdk ? "Return to draft" : "Edit", "pencil", cx => view.editQueued(i, cx, m))))
         .child(action("q-remove-" + i, "Remove", "x", cx => view.removeQueued(i, cx, m))));
   };
   return panel(view, "queue", v_flex()).w(w).gap(2).py(5).px(8).rounded(6).bg(t.messageBubble)
     .child(h_flex().w_full().gap(6).h(22).text_size(TS.meta()).text_color(t.muted)
       .child(icon("clock", 13, t.working)).child(div().font_weight(600).child("Queued · " + q.length))
-      .child(div().flex_1().min_w(0).truncate().child(view.editing ? "Paused while editing"
+      .when(view.sdkData?.queuePaused && !view.sdkData.locked && view.status !== "working",
+        h => h.child(action("sdk-resume-queue", "Resume", "arrow-up", cx => view.sdkResume(cx, q[0]), true)))
+      .child(div().flex_1().min_w(0).truncate().child(view.sdkData?.queuePaused ? "Paused" : view.editing ? "Paused while editing"
         : view.held() ? "Waiting for your answer" : view.queueUncertain(q[0]) ? "Not confirmed · Check terminal" : view.queueFailed(q[0]) ? "Not sent · Edit to retry"
           : view.status !== "working" && view.awaitingReceipt() ? "Waiting for confirmation" : "After this turn"))
       .when(q.length > 2, h => h.child(action("queue-all", all ? "Show fewer" : "Show all", all ? "chevron-up" : "chevron-down", cx => {
