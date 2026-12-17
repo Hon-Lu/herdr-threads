@@ -87,11 +87,12 @@ export async function sendText(io, terminal, raw, { images = [], steer = false }
   const screen = await readScreen(io, terminal);
   const body = promptBody(screen);
   if (io.cancelled?.()) return refuse("cancelled");
-  if (!body) return refuse("blocked");
+  if (!body) return { ...refuse("blocked"), promptMissing: true };
   let aside = false;
   if (body.text) {
     if (stashHeld(screen)) return refuse("draft");
-    await io.hc(["keys", terminal, "ctrl+s"]).catch(() => null);
+    const saved = await io.hc(["keys", terminal, "ctrl+s"]).catch(() => null);
+    if (saved?.code !== 0) return refuse("draft");
     await io.pause(150);
     const again = await readScreen(io, terminal);
     const after = promptBody(again);
@@ -106,7 +107,7 @@ export async function sendText(io, terminal, raw, { images = [], steer = false }
     if (aside) await io.hc(["keys", terminal, "ctrl+s"]).catch(() => null);
     return refuse("cancelled");
   }
-  io.typing?.();
+  if ((io.verify && !await io.verify()) || io.cancelled?.() || io.typing?.() === false) return refuse("cancelled");
   const submitted = io.hc(["send", terminal, ...dash(text), text]).catch(() => null);
   io.dispatched?.();
   const sent = await submitted;

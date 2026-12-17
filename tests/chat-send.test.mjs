@@ -36,7 +36,7 @@ function fixture() {
   const host = {
     ...sent, wantedKeys, deliveryButtons, font: () => ({ size: 14 }), View: class {}, Diagrams: class {}, appHome: () => "", exec() {},
     home: () => "C:/Users/a", window: () => ({ platform: "windows" }),
-    terminals: () => [{ address: "t1", status: { state: f.status } }], agents: () => [], panes: () => [],
+    terminals: () => [{ address: "t1", state: "live", pid: 19, status: { state: f.status } }], agents: () => [], panes: () => [],
     activeTab: () => "a", layoutOptions: () => ({ conversation_view: f.choice }),
     layout: () => ({ id: "view", active: f.choice }), findNode: node => node,
     shared: (k) => store.get(k), setShared: (k, v) => store.set(k, v), providerOf: () => null,
@@ -55,8 +55,8 @@ function fixture() {
   const view = new Chat();
   view.reset("t1");
   Object.assign(view, {
-    where: { terminal: "t1" }, inputsFor: "Claude", sess: { id: "one" }, sessAt: Date.now(), status: "idle",
-    p: { name: "Claude", send, screen, commands: { opensInTerminal }, buildTimeline, owns: () => true, usage: { on: () => false, result: () => null } },
+    where: { terminal: "t1" }, inputsFor: "Claude", sess: { id: "one", pid: 19 }, sessAt: Date.now(), status: "idle",
+    p: { name: "Claude", send, screen, findSession: async (_pid, known) => known, commands: { opensInTerminal }, buildTimeline, owns: () => true, usage: { on: () => false, result: () => null } },
     log: {
       records: [], prepended: 0, end: 0, size: 0,
       async more() {
@@ -419,4 +419,50 @@ for (const ending of [reply, interrupted]) {
   assert.equal(f.text, "keep until identified");
   assert.deepEqual(f.events, []);
   console.log("ok   changing the conversation view neither pastes nor transfers a queue into another session");
+}
+
+{
+  const f=fixture(), v=f.view;
+  v.setQueue([{text:"after resume",images:[]}]);
+  f.screen="no prompt";
+  for(let i=0;i<4;i++) {
+    v.screenAt=0; await v.step(f.cx);
+    assert.equal(v.queue().length,1);
+    assert.equal(v.pending_sends.length,0);
+    await f.finish();
+  }
+  assert.ok(v.waitingForPrompt);
+  f.screen="─".repeat(30)+" Caption ─❯\u00a0\n"+"─".repeat(40);
+  v.screenAt=0; await v.step(f.cx);await f.finish();
+  assert.equal(v.queue().length,0);
+  assert.deepEqual(f.events.filter(e=>e.startsWith("send ")),["send t1 after resume"]);
+  console.log("ok   missing prompt keeps one stable queue head until a joined prompt returns");
+}
+
+{
+  const f = fixture(), v = f.view;
+  v.sess.workerPid = 20;
+  v.setQueue([{ text: "belongs to the attached worker", images: [] }]);
+  await v.handOver();
+  assert.equal(v.queue().length, 1);
+  assert.deepEqual(f.events, []);
+  v.p.findSession = async () => ({ id: "one", pid: 19, workerPid: 21 });
+  v.sendNow(v.queue()[0], f.cx, false, { queued: true });
+  await f.finish();
+  assert.equal(v.queue().length, 1);
+  assert.equal(v.pending_sends.length, 0);
+  assert.ok(!f.events.some(e => e.startsWith("send ")));
+  v.sess = { id: "two", pid: 19 };
+  assert.equal(v.queue().length, 0);
+  console.log("ok   a changed worker cannot receive an attached session's queue");
+}
+{
+  const f = fixture(), v = f.view;
+  v.setQueue([{ text: "one" }, { text: "two" }]);
+  let reads = 0;
+  v.p.findSession = async () => ({ id: ++reads === 1 ? "one" : "two", pid: 19 });
+  await v.handOver();
+  assert.deepEqual(f.events, ["send t1 one"]);
+  assert.equal(v.queue()[0].text, "two");
+  console.log("ok   a switch mid-handoff keeps the remaining messages with their original session");
 }

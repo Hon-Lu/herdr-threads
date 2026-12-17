@@ -476,6 +476,16 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   and SSH terminals. Agent Chat supports local terminals only. An unsupported agent or connection
   shows Terminal without a switch. Recheck the target on picker clicks. While SSH reconnects,
   wait for the same machine, tab and terminal. A deliberate return to Terminal clears the choice.
+- **Attached sessions.** Claude Code can keep the original terminal process alive while
+  `/resume` attaches it to a background session. Match the visible job ID or a unique
+  session name against watched workers in the same folder on the same machine. Keep the
+  foreground PID for terminal writes. The parked job belongs to the conversation left behind.
+  If identification is ambiguous, pause delivery. Both standalone packages get this helper
+  from `threads/claude-session/attached.js` during sync.
+- **Prompt and log.** Recover prompt borders that the terminal wraps onto adjacent lines.
+  While the prompt is missing, show a single queued item and a link to the terminal. Move the
+  item into the conversation only at dispatch. Preserve incomplete log records for the next
+  read. Allow up to 32 MiB of raw input per read and strip picture data before returning it.
 - **Stack.** `view` holds `main`, `timeline` and `chat`. The conversation blocks use [6, 8] padding
   and `{follow: "threads.chat", stack: "view", child: "timeline" | "chat", back: "main"}`.
   The header calls `guardChat` every 300 ms. Shared `threads.chat` holds only the tab to terminal
@@ -616,7 +626,8 @@ view starts a new agent. Peek and the panel keep showing the terminal.
 - **Prompt editing.** Enter and Ctrl+Enter submit the draft before the textarea can
   insert a newline or replace selected text. If the host delivers a native submit
   after editing the selection, undo only the edit made by that submit. Shift+Enter
-  inserts a line break. Keep the same textarea focused when its hint changes.
+  inserts a line break. Keep one native textarea and its built-in placeholder so the hint
+  clears during IME composition. Offer state-specific guidance on hover.
 - **While working.** Enter queues an ordinary follow-up locally. Ctrl+Enter or **Steer now**
   sends it to the running terminal, which can read it at the next step. Show both actions
   beside the input or just below it in narrow panes. A queued message can be edited, removed
@@ -664,7 +675,8 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   Match each submission to one new transcript entry after its dispatch point. On reopen,
   use the original byte offset and last record ID if a large image pushed the previous
   prompt out of the loaded tail. Compare picture counts and ignore spacing beside inline
-  picture marks. Distinguish duplicate text, interruptions and restored drafts. An idle prompt alone cannot confirm
+  picture marks. For image receipts, account for blank lines collapsed by the CLI. Preserve
+  literal references to earlier images. Distinguish duplicate text, interruptions and restored drafts. An idle prompt alone cannot confirm
   delivery. For **Not confirmed**, offer **Terminal** and **Dismiss** without resending.
   Honor a matching log entry even if the paste reports a late error. On a failed automatic
   preflight, keep the item marked **Not sent** until the user edits it to retry or removes it.
@@ -915,7 +927,9 @@ work cards. Choose it in Settings > Look > Conversation view. Its labels are Eng
     radius 16; under each a clock and "Queued · next" (#n), Steer now (the first), Edit (back into
     the box) and Remove; past two, "Show all n queued". The first goes once Claude is free. In Threads,
     hiding Agent Chat preserves the queue under the terminal address and session ID.
-    A standalone pane keeps its handoff to Claude Code’s own queue.
+    A standalone pane hands messages to Claude Code's queue after checking the session
+    before each paste. While attached to a background job, keep them with the session
+    until the pane can check the visible prompt again.
   - Above the box, 12 px `muted`: Claude has exited in this terminal (Show the terminal), Can't
     read new messages… (trying again), and a note (why a send was refused, `circle-alert`, ✕).
   - The box (composer): `surface`, 1 px 9% white, radius 16. Pictures waiting to go in 56 px chips with

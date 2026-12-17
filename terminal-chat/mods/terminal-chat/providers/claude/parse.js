@@ -234,7 +234,17 @@ const GROUPS = new Set(["read", "search", "web", "command"]);
 // A person's line in the log
 
 const PASTED = /<\/?pasted_content\b[^>]*>/g;
-const IMAGE_TOKEN = /\[Image #\d+\]\s*/g;
+// Only Claude's own image references are transport metadata. A user can
+// also refer to an earlier picture by number in the body of this message.
+function withoutImageTokens(text, count, ids) {
+  if (!count) return text;
+  const numbered = Array.isArray(ids) && ids.length === count ? new Set(ids.map(String)) : null;
+  return text.replace(/\[Image #(\d+)\]\s*/g, (mark, id) => {
+    if (!count || (numbered && !numbered.delete(id))) return mark;
+    count--;
+    return "";
+  });
+}
 const IMAGE_SOURCE = /^\[Image: source: (.+)\]$/;
 const HC = /^\s*<hc from="([^"]*)"[^>]*>([\s\S]*?)<\/hc>\s*$/;
 const HC_NOTE = /^\s*<hc>([\s\S]*?)<\/hc>\s*$/;
@@ -320,7 +330,7 @@ export function userEntry(rec) {
   if (bash !== null) return { kind: "bash", command: bash };
   const so = tag(text, "bash-stdout"), se = tag(text, "bash-stderr");
   if (so !== null || se !== null) return { kind: "bash-out", text: [so, se].filter(Boolean).join("\n"), error: Boolean(se) };
-  text = text.replace(IMAGE_TOKEN, "").trim();
+  text = withoutImageTokens(text, images, rec.imagePasteIds).trim();
   if (!text && !images) return null;
   return { kind: "user", text, images };
 }

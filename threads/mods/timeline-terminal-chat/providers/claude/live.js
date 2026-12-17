@@ -1,13 +1,14 @@
 // Chat mode: what only Claude Code's screen tells (hc read, plain text, one row per line): its
 // prompt box (a half-typed line), a question's numbered options, the line under its spinner
 // ("Orbiting… (5s · ↓ 592 tokens)"), and the status lines under the prompt (model, effort,
-// context, permission mode). Everything else comes from the log (parse.js). No imports.
+// context, permission mode). Everything else comes from the log (parse.js).
+
+import { frameLines as lines } from "./attached.js";
 
 const RULE = /^(─{10,}|▔{10,})/;   // ▔: the top edge of the plan question
 const DASHED = /^\s*╌{10,}\s*$/;
 const OPTION = /^\s*(?:❯\s*)?(\d+)\.\s+(.*\S)\s*$/;
 const FOOTER = /esc to (cancel|interrupt|go back)|enter to (confirm|select)|tab to amend|ctrl\+x r|↑\/↓ to navigate/i;
-const lines = (screen) => String(screen ?? "").replace(/\r/g, "").split("\n").map((l) => l.replace(/\s+$/, ""));
 const rulesOf = (ls) => ls.flatMap((l, i) => (RULE.test(l) ? [i] : []));
 
 /** The prompt box: its text (empty while nothing is typed), or null when it isn't on screen

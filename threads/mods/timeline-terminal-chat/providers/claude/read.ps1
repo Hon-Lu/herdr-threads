@@ -8,11 +8,19 @@ else { $to = [Math]::Min($b, $size); $fr = [Math]::Max(0, $to - $x) }
 $n = [int][Math]::Max(0, $to - $fr); $buf = New-Object byte[] $n; [void]$f.Seek($fr, 'Begin'); $r = 0
 while ($r -lt $n) { $k = $f.Read($buf, $r, $n - $r); if ($k -le 0) { break }; $r += $k }
 $f.Close()
+if ($r -ne $n) { throw "Short read" }
 $s = 0; $e = $r
 if ($fr -gt 0 -and $m -ne 'after') { $i = if ($r -gt 0) { [Array]::IndexOf($buf, [byte]10, 0, $r) } else { -1 }; if ($i -lt 0) { $s = $e } else { $s = $i + 1 } }
-if ($m -eq 'after') { $j = if ($r -gt 0) { [Array]::LastIndexOf($buf, [byte]10, $r - 1, $r) } else { -1 }; if ($j -lt 0) { $e = 0 } else { $e = $j + 1 } }
-if ($s -gt $e) { $s = $e }
+$e = if ($r -gt 0) { [Array]::LastIndexOf($buf, [byte]10, $r - 1, $r) + 1 } else { 0 }
+if ($m -eq 'tail' -and $e -lt $r -and $s -lt $r) {
+  try {
+    $last = [Text.Encoding]::UTF8.GetString($buf, $e, $r - $e)
+    if ($last.Trim()) { $null = ConvertFrom-Json -InputObject $last -ErrorAction Stop; $e = $r }
+  } catch { }
+}
+if ($s -gt $e) { $e = $s }
 $t = [Text.Encoding]::UTF8.GetString($buf, $s, $e - $s)
-$t = [regex]::Replace($t, '"data":"[A-Za-z0-9+/=]{256,}"', '"data":""')
+$t = [regex]::Replace($t, '"data"\s*:\s*"[A-Za-z0-9+/=]{256,}"', '"data":""')
+if ([Text.Encoding]::UTF8.GetByteCount($t) -gt 6291456) { throw "Oversized record" }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 [Console]::Out.Write("$size $($fr + $s) $($fr + $e)`n" + $t)

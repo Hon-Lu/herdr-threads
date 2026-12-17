@@ -42,7 +42,10 @@ Made for Windows. macOS and Linux should mostly work but are untested.
 - **Conversation view** (`Ctrl+Shift+K`). Choose **Timeline** (default) or **Agent Chat** in
   **Settings > Look**. The header button and shortcut alternate between that view and the
   running terminal. Switching views keeps the same agent. A tab left in Terminal stays there.
-  Unsupported agents stay in Terminal with the switch hidden. Both views can run as standalone mods.
+  After `/resume`, both views follow the session open in the terminal, including a background
+  session. If they cannot identify it or see its prompt, queued messages wait. Check the
+  terminal before retrying. Unsupported agents stay in Terminal with the switch hidden.
+  Both views can run as standalone mods.
 - **Timeline** groups your prompt, the work and Claude's replies into a single foldable turn.
   Click the left rail to fold, press `Ctrl+F` in the view to find text and use the gear to
   adjust reading preferences. Use it for local Claude Code and remote Herdr spaces over SSH.

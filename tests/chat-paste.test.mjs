@@ -31,7 +31,7 @@ function fixture(platform = "macos", exists = true) {
   };
   const Chat = new Function(...Object.keys(host), source + "\nreturn Chat;")(...Object.values(host));
   const c = Object.assign(new Chat(), {
-    addr: "t1", where: { terminal: "t1" }, tokenN: 0, images: [], slash: false, single: editor(), input: editor(),
+    addr: "t1", sess: { id: "active", pid: 19 }, where: { terminal: "t1" }, tokenN: 0, images: [], slash: false, single: editor(), input: editor(),
     scanDisk() {}, switchInput() {}, queue: () => [], held: () => false, p: { send: { cleanText } },
     sendNow(m) { sent.push(m); }, sendCommand(cmd) { sent.push(cmd); },
   });
@@ -47,6 +47,15 @@ assert.equal(messageText(path, [path]), path);
 assert.equal(messageText(prose, [path]), path + "\n" + prose);
 assert.equal(messageText(path + "\n" + prose, [path]), path + "\n" + path + "\n" + prose);
 assert.equal(messageText(path), path);
+{
+  const f = fixture();
+  f.c.sess = null;
+  f.edit("/review " + path);
+  f.c.submit(f.cx);
+  await f.finish();
+  assert.deepEqual(f.sent, [], "an unresolved session must not receive a paste");
+  assert.equal(f.c.text(), "/review " + path);
+}
 for (const platform of ["macos", "windows", "linux"]) {
   const f = fixture(platform);
   f.edit("/review " + path); f.c.submit(f.cx); await f.finish();

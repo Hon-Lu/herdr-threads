@@ -13,12 +13,15 @@ if (mode === "tail") { to = size; from = Math.max(0, size - X); }
 else if (mode === "after") { from = Math.min(A, size); to = Math.min(size, A + X); }
 else { to = Math.min(B, size); from = Math.max(0, to - X); }
 const buf = Buffer.alloc(Math.max(0, to - from));
-if (buf.length) fs.readSync(fd, buf, 0, buf.length, from);
+if (fs.readSync(fd, buf, 0, buf.length, from) !== buf.length) throw Error("Short read");
 fs.closeSync(fd);
-// Whole lines: drop a cut first line (reading back or from the end), a cut last one (reading on).
-let s = 0, e = buf.length;
-if (from > 0 && mode !== "after") { const i = buf.indexOf(10); s = i < 0 ? e : i + 1; }
-if (mode === "after") { const j = buf.lastIndexOf(10); e = j < 0 ? 0 : j + 1; }
-if (s > e) s = e;
-const text = buf.slice(s, e).toString("utf8").replace(/"data":"[A-Za-z0-9+/=]{256,}"/g, '"data":""');
+// A tail read can land inside a write. Leave the cursor before the partial record.
+const s = from && mode !== "after" ? buf.indexOf(10) + 1 || buf.length : 0;
+let e = buf.lastIndexOf(10) + 1;
+if (mode === "tail" && e < buf.length && s < buf.length) {
+  try { JSON.parse(buf.toString("utf8", e)); e = buf.length; } catch {}
+}
+e = Math.max(s, e);
+const text = buf.toString("utf8", s, e).replace(/"data"\s*:\s*"[A-Za-z0-9+/=]{256,}"/g, '"data":""');
+if (Buffer.byteLength(text) > 6 * 1048576) throw Error("Oversized record");
 process.stdout.write(`${size} ${from + s} ${from + e}\n${text}`);

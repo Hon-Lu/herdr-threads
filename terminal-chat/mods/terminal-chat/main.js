@@ -52,6 +52,19 @@ const diagramsOf = () => diagrams ??= new Diagrams({
 const ioOf = (cx) => ({ hc: (args) => hc(args), pause: (ms) => cx.sleep(ms) });
 const asMessage = (m) => (typeof m === "string" ? { text: m, images: [] } : { text: m?.text ?? "", images: m?.images ?? [] });
 
+const sameMessage = (a, b) => a?.text === b.text && a.images.length === b.images.length &&
+  a.images.every((path, i) => path === b.images[i]);
+
+// The foreground PID can survive /resume. Re-read its registration and
+// the attached worker just before a write, even if the tab hasn't changed.
+async function registered(addr, session, provider) {
+  const k = terminals().find(t => t.address === addr);
+  const pid = k?.foreground?.pid ?? k?.pid;
+  if (!session?.id || !pid || pid !== session.pid || k.state !== "live") return false;
+  const live = await provider.findSession(pid, session, k.foreground?.cwd ?? k.cwd, null, k).catch(() => null);
+  return live?.id === session.id && live.pid === pid && live.workerPid === session.workerPid && live.cwd === session.cwd;
+}
+
 /** The agent this copy shows: its pane's terminal, or the follow map's for the shown tab; else null. */
 const localAddress = addr => typeof addr === "string" && /^t[\w-]+$/.test(addr) ? addr : null;
 function wanted(p) {
@@ -128,12 +141,12 @@ export default class Chat extends View {
     this.draftPics?.keep([]);
     this.addr = addr;
     this.imagePaste = null;
-    this.sess = null; this.sessAt = 0; this.log = null; this.loading = false;
+    this.sess = null; this.sessAt = 0; this.sessionUnverified = false; this.log = null; this.loading = false;
     this.rows = []; this.tl = null; this.dirty = true; this.readAt = 0;
     this.model = null; this.usage = null; this.todos = null; this.pendingTool = null;
     this.screenAt = 0; this.dialog = null; this.dialogAt = 0; this.dialogKind = null; this.line = {}; this.spin = null; this.bg = null;
     this.sendJob = null; this.interrupting = false; this.lane = null;
-    this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
+    this.status = null; this.waitingForPrompt = false; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
     this.open = new Set(); this.full = new Set(); this.shut = new Set(); this.heights = new Map(); this.mw = 0; this.diagrams = diagramsOf();
     this.pinned = true; this.older = false; this.copied = null; this.images = []; this.born = new Map(); this.seen = null;
     this.preview = null; this.withdrawn = new Set(); this.takingBack = false; this.claimed = new Set(); this.lastSent = null; this.sendSeq = 0; this.geo = new Map(); this.downAt = null;
@@ -170,13 +183,20 @@ export default class Chat extends View {
     } else if (!this.where?.terminal || !paneCovered()) this.handOver();
   }
 
-  /** Leaving with messages still queued: they go to Claude Code's own queue, so none is lost. */
-  handOver() {
-    const q = this.queue().map(asMessage);
-    if (!this.addr || !q.length) return;
-    this.setQueue([]);
-    const { addr, p } = this;
-    (async () => { for (const m of q) { const text = p.send.messageText(m.text, m.images); await hc(["send", addr, ...(text.startsWith("-") ? ["--"] : []), text]).catch(() => null); } })();
+  /** A standalone pane can hand its queue to a normal terminal. Attached
+   *  sessions keep the queue until the visible worker can be checked again. */
+  async handOver() {
+    const { addr, p, sess } = this, key = this.queueKey();
+    if (!key || sess.workerPid || this.sessionUnverified || this.waitingForPrompt || this.sending) return;
+    for (const m of this.queue()) {
+      if (!await registered(addr, sess, p)) return;
+      const [head, ...rest] = this.queue(key);
+      if (!sameMessage(head, m)) return;
+      this.setQueue(rest, key);
+      const text = p.send.messageText(m.text, m.images);
+      const r = await hc(["send", addr, ...(text.startsWith("-") ? ["--"] : []), text]).catch(() => null);
+      if (r?.code !== 0) return;
+    }
   }
 
   watch(cx) {
@@ -234,17 +254,19 @@ export default class Chat extends View {
     const gone = Boolean(k) && !this.p.owns(k) && !this.p.owns(a);
     if (gone !== Boolean(this.gone)) { this.gone = gone; changed = true; }
     // Which session: again every few seconds (/clear and /resume start another).
-    if (!this.sess || now - this.sessAt > 5000) {
+    if (!this.sess || this.sessionUnverified || now - this.sessAt > (this.sess.workerPid ? 1000 : 5000)) {
       this.sessAt = now;
-      const s = await this.p.findSession(k?.foreground?.pid ?? k?.pid, this.sess, k?.cwd ?? k?.foreground?.cwd);
+      const s = await this.p.findSession(k?.foreground?.pid ?? k?.pid, this.sess, k?.foreground?.cwd ?? k?.cwd, null, k);
       if (!current()) return;
-      if (s && (s.id !== this.sess?.id || s.path !== this.sess?.path)) {
+      if (this.sessionUnverified !== !s) { this.sessionUnverified = !s; changed = true; }
+      if (s && (s.id !== this.sess?.id || s.path !== this.sess?.path || s.pid !== this.sess?.pid || s.workerPid !== this.sess?.workerPid)) {
         const had = Boolean(this.sess?.id) && this.sess.id !== s.id;
         if (had) {
           // A command such as /clear can start a new log. Its history cannot confirm an old send.
           this.pending_sends = this.pending_sends.filter((p) => !this.p.send.startsNewSession?.(p.text));
           for (const p of this.pending_sends) { p.retired = true; p.state = "unconfirmed"; }
           this.withdrawn.clear(); this.claimed.clear(); this.lastSent = null;
+          this.waitingForPrompt = false; this.dialog = null; this.screenAt = 0;
         }
         this.sess = s; this.log = s.path ? new this.p.Log(s.path) : null; this.dirty = true;
         this.limits = null; this.limitsText = null; this.compact = null;
@@ -266,7 +288,7 @@ export default class Chat extends View {
     if (this.usageOpen) this.readCompactWindow(cx);
     // The screen: the question while it asks, the spinner while it works, the status lines.
     // Until delivery is resolved, keep checking even when the initial hc send is still pending.
-    const every = this.activeSend() ? 1000 : raw === "working" ? 2000 : status === "blocked" || this.dialog ? 1500 : 20000;
+    const every = this.waitingForPrompt || this.activeSend() ? 1000 : raw === "working" ? 2000 : status === "blocked" || this.dialog ? 1500 : 20000;
     if (!gone && (moved || now - this.screenAt >= every)) {
       this.screenAt = now;
       const screen = await this.p.send.readScreen(ioOf(cx), addr);
@@ -286,6 +308,7 @@ export default class Chat extends View {
       // (its own words, like "Switching to Sonnet 5.5", aren't the status line).
       const line = d ? {} : this.p.screen.statusLine(screen);
       if (line.model || line.mode) this.line = { ...this.line, ...Object.fromEntries(Object.entries(line).filter(([, v]) => v != null)) };
+      if (this.waitingForPrompt && !this.held() && this.p.screen.promptBody(screen)) this.waitingForPrompt = false;
       if (!this.held()) await this.checkDelivery(screen, cx);
       await this.readLimits();
       changed = true;
@@ -295,9 +318,8 @@ export default class Chat extends View {
     // A view switch during a screen or limits read must not drain the hidden queue.
     if (!current()) return;
     const q = this.queue();
-    if (q.length && k && !gone && !this.sending && !this.takingBack && status !== "working" && !this.held() && this.editing == null) {
+    if (q.length && k && !gone && !this.sessionUnverified && !this.readError && !this.waitingForPrompt && !this.activeSend() && !this.sending && !this.takingBack && status !== "working" && !this.held() && this.editing == null) {
       // Use the same lane, cursor, Esc and unknown-command check as a direct submission.
-      this.setQueue(q.slice(1));
       this.sendNow(q[0], cx, false, { queued: true });
       changed = true;
     }
@@ -313,7 +335,8 @@ export default class Chat extends View {
     const first = this.log.end == null;
     if (first) { this.loading = true; cx.notify(); }
     try {
-      const more = await this.log.more();
+      const image = first && this.pending_sends.find(p => !p.retired && p.images?.length && p.logEnd != null);
+      const more = await this.log.more(image ? image.logEnd : undefined);
       if (more || first || moved) this.rebuild(cx);
       const recovered = this.readError != null;
       this.readError = null;
@@ -414,7 +437,7 @@ export default class Chat extends View {
   /** A take-back is inferred, so leave a different/newly edited prompt alone. No key is
    *  delivered to another terminal, a question or a turn that has started in the meantime. */
   async takeBack(p, prompt, cx) {
-    const io = ioOf(cx), addr = this.addr, current = this.currentTarget();
+    const addr = this.addr, current = this.currentTarget(), io = this.writeIO(cx, current);
     this.takingBack = true;
     try {
       const now = await this.p.send.stateOf(io, addr);
@@ -445,15 +468,12 @@ export default class Chat extends View {
 
   // A hidden tab can resume a different session at the same address.
   queueKey() {
-    if (this.where?.follow !== "threads.chat") return this.addr;
     return this.addr && this.sess?.id ? this.addr + "/" + this.sess.id : null;
   }
-  queue() {
-    const key = this.queueKey();
+  queue(key = this.queueKey()) {
     return key ? ((shared(QUEUE) ?? {})[key] ?? []).map(asMessage) : [];
   }
-  setQueue(list) {
-    const key = this.queueKey();
+  setQueue(list, key = this.queueKey()) {
     if (!key) return;
     const all = { ...(shared(QUEUE) ?? {}) };
     if (list.length) all[key] = list; else delete all[key];
@@ -846,7 +866,7 @@ export default class Chat extends View {
    *  in now, read at Claude's next step). A question: the answer, or for a permission, "no, do
    *  this instead". A command that draws in the terminal switches there. */
   submit(cx, { steer = false } = {}) {
-    if (this.where?.follow === "threads.chat" && (!this.queueKey() || !this.currentTarget()())) {
+    if (!this.queueKey() || !this.currentTarget()()) {
       this.note = "Waiting for the current Claude Code session. Your draft is still here.";
       cx.notify();
       return;
@@ -888,7 +908,7 @@ export default class Chat extends View {
     }
     if (text.startsWith("/") && !images.length) { clear(); this.sendCommand(text, cx); return; }
     if (this.status === "working" && (steer || this.steerDefault)) { clear(); this.sendNow({ text, images }, cx, true); return; }
-    if (this.status === "working" || this.held() || this.queue().length) {
+    if (this.waitingForPrompt || this.status === "working" || this.held() || this.queue().length) {
       this.setQueue([...this.queue(), { text, images }]); clear(); this.pinned = true; cx.notify(); return;
     }
     clear();
@@ -897,7 +917,7 @@ export default class Chat extends View {
 
   sendNow(m, cx, steer, { queued = false, decline = null } = {}) {
     if (!decline && (!this.sess || this.loading || this.takingBack)) {
-      this.setQueue([...this.queue(), m]); cx.notify(); return;
+      if (!queued) this.setQueue([...this.queue(), m]); cx.notify(); return;
     }
     const addr = this.addr, provider = this.p, current = this.currentTarget();
     const command = !decline && !steer && m.text.startsWith("/") && !m.images.length;
@@ -905,12 +925,22 @@ export default class Chat extends View {
     const term = command && provider.commands.opensInTerminal(name, args.join(" "));
     const job = { ...m, steer, at: ++this.sendSeq, state: "sending" };
     this.sendJob = job;
-    if (!term) this.pending_sends.push(job);
+    if (!term && !queued) this.pending_sends.push(job);
     this.pinned = true;
     this.busy(cx, async (io, task) => {
       io.cancelled = () => job.cancelled || !current();
+      const session = this.sess;
+      // Do not remove the queued row or draw a second one during preflight.
       io.typing = () => {
+        if (queued) {
+          const [head, ...rest] = this.queue();
+          if (!current() || this.editing != null || !sameMessage(head, m)) return false;
+          this.setQueue(rest);
+          if (!term) this.pending_sends.push(job);
+          task.notify();
+        }
         // Snapshot immediately before hc send, not on enqueue and not after its promise.
+        job.logEnd = this.log?.end ?? (!session?.path ? 0 : undefined);
         job.position = (this.log?.records.length ?? 0) - (this.log?.prepended ?? 0);
         this.lastSent = null;
         for (const p of this.pending_sends) if (p.state === "unconfirmed") p.retired = true;
@@ -940,11 +970,19 @@ export default class Chat extends View {
       } else {
         this.dropPending(job);
         if (this.lastSent === job) this.lastSent = null;
-        if (r.reason === "working" || r.reason === "blocked") {
-          this.setQueue(queued ? [m, ...this.queue()] : [...this.queue(), m]);
+        if (job.position == null && current() && (r.reason === "working" || r.reason === "blocked")) {
+          if (r.promptMissing) this.waitingForPrompt = true;
+          if (!queued) this.setQueue([...this.queue(), m]);
           return { ok: true };
         }
-        this.restore(job, task);
+        if (queued && job.position == null) {
+          // A user can edit/remove the head during an asynchronous readiness check.
+          if (r.reason === "cancelled" || !current()) return { ok: true };
+          const [head, ...rest] = this.queue();
+          if (!sameMessage(head, m)) return r;
+          this.setQueue(rest);
+        }
+        if (current() || (!queued && job.position == null && session?.id === this.sess?.id && this.sessionUnverified)) this.restore(job, task);
       }
       return r;
     });
@@ -964,15 +1002,34 @@ export default class Chat extends View {
    *  in the terminal (/resume, /model with nothing after it) switches the tab there. */
   sendCommand(command, cx) {
     const m = { text: command, images: [] };
-    if (this.status === "working" || this.held() || this.queue().length) {
+    if (this.waitingForPrompt || this.status === "working" || this.held() || this.queue().length) {
       this.setQueue([...this.queue(), m]); cx.notify(); return;
     }
     this.sendNow(m, cx, false);
   }
 
+  writeIO(cx, current) {
+    const { addr, sess, p } = this;
+    const verify = async () => {
+      if (current() && await registered(addr, sess, p) && current()) return true;
+      this.sessAt = 0;
+      return false;
+    };
+    return {
+      ...ioOf(cx), verify,
+      async hc(args) {
+        // Ordinary sends verify immediately before taking the queue head.
+        if (args[0] === "keys" || args[0] === "interrupt" || (args[0] === "send" && args[1] === "--force")) {
+          if (!await verify()) return { code: 1, stdout: "", stderr: "Session changed" };
+        }
+        return hc(args);
+      },
+    };
+  }
+
   /** Serializes typing steps. Esc and supplemental screen checks run outside this lane. */
   busy(cx, step) {
-    const addr = this.addr;
+    const addr = this.addr, current = this.currentTarget();
     this.sending = true;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -981,7 +1038,7 @@ export default class Chat extends View {
       const run = (async () => {
         await prev;
         if (this.addr !== addr) return null;
-        try { return await step(ioOf(cx), cx); }
+        try { return await step(this.writeIO(cx, current), cx); }
         catch (e) { return { ok: false, note: String(e?.message ?? e) }; }
       })();
       this.lane = run;
@@ -1069,9 +1126,9 @@ export default class Chat extends View {
   /** A tab or its session may change while hc checks whether a key is still appropriate. */
   currentTarget() {
     const { addr, sess, claimed, loop } = this;
-    return () => Boolean(addr && loop === this.loop && (this.where.follow ? shownNow(this.where) : !loop || !paneCovered()) &&
+    return () => Boolean(addr && !this.sessionUnverified && loop === this.loop && (this.where.follow ? shownNow(this.where) : !loop || !paneCovered()) &&
       this.claimed === claimed && this.addr === addr && wanted(this.where) === addr &&
-      (!sess?.id || sess.id === this.sess?.id));
+      sess?.id && sess.id === this.sess?.id && sess.pid === this.sess.pid && sess.workerPid === this.sess.workerPid);
   }
 
   /** Esc and Stop do not wait on a paste, an unknown-command probe or a settings change. */
@@ -1095,7 +1152,7 @@ export default class Chat extends View {
     this.interrupting = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await stop({ ...ioOf(cx), cancelled: () => !current() }, addr);
+        const r = await stop({ ...this.writeIO(cx, current), cancelled: () => !current() }, addr);
         if (current() && !r.ok && r.note) this.note = r.note;
       } finally {
         if (addr === this.addr) {
@@ -1876,8 +1933,13 @@ export default class Chat extends View {
       .when(Boolean(tail), (v) => v.child(div().id("dialog-scroll").w(w).max_h(Math.max(96, H * 0.55))
         .overflow_y_scrollbar().child(tail)))
       .when(Boolean(queued(this, t, w)), (v) => v.child(queued(this, t, w)))
+      .when(this.sessionUnverified && !this.gone, v => v.child(div().w(w).pb(8).text_size(TS.meta()).text_color(t.muted)
+        .child("Waiting for the current Claude Code session. Your draft is still here.")))
       .when(Boolean(this.gone), (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-x", 12)).child(`${this.p.name} has exited in this terminal`)
         .child(div().id("gone-term").text_color(t.foreground).underline().cursor_pointer().on_click((_e, cx) => this.toTerminal(cx)).child("Show the terminal"))))
+      .when(!this.sessionUnverified && this.waitingForPrompt && !this.held() && !!this.queue().length, v => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted)
+        .child(icon("clock", 12)).child(div().flex_1().min_w(0).child("Waiting for the terminal prompt"))
+        .child(div().id("prompt-terminal").cursor_pointer().underline().on_click((_e, cx) => this.toTerminal(cx)).child("Show terminal"))))
       .when(Boolean(this.readError) && hasRows, (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12))
         .child(div().flex_1().min_w(0).truncate().child(`Can't read new messages: ${this.readError} · trying again`))))
       .when(Boolean(this.note), (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12)).child(div().flex_1().min_w(0).child(this.note))

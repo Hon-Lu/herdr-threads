@@ -48,9 +48,14 @@ export function returnedPrompt(job, prompt) {
 export function receiptText(text, count) {
   const value = cleanText(text);
   if (!count) return value;
-  const parts = value.split(/(\[Image \d+\])/g);
-  if (parts.length !== 2 * count + 1) return value;
-  for (let i = 1; i <= count; i++) if (parts[2 * i - 1] !== "[Image " + i + "]") return value;
+  // When parsing a list of image paths the CLI also strips empty lines
+  // from the following prose. Match that form only for an image receipt.
+  // Leave the actual paste, intra-line spaces and token order untouched.
+  if (!value && count === 1) return "[Image 1]";
+  const normalized = value.replace(/\n{2,}/g, "\n");
+  const parts = normalized.split(/(\[Image \d+\])/g);
+  if (parts.length !== 2 * count + 1) return normalized;
+  for (let i = 1; i <= count; i++) if (parts[2 * i - 1] !== "[Image " + i + "]") return normalized;
   return parts.map(part => part.trim()).join("");
 }
 
@@ -130,7 +135,7 @@ export async function sendText(io, terminal, raw, { images = [], steer = false }
   const screen = await readScreen(io, terminal);
   const body = promptBody(screen);
   if (io.cancelled?.()) return refuse("cancelled");
-  if (!body) return refuse("blocked");
+  if (!body) return { ...refuse("blocked"), promptMissing: true };
   let aside = false;
   io.expectedPrompt = body.text;
   if (body.text) {

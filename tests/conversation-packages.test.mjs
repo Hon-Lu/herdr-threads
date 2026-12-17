@@ -20,6 +20,7 @@ for (const [id, title] of [["timeline-terminal-chat", "Timeline - Terminal Chat"
     const names = files(source);
     assert.deepEqual(files(standalone), names);
     for (const name of names) assert.ok(readFileSync(file(source + name)).equals(readFileSync(file(standalone + name))), name);
+    assert.equal(text(source + "providers/claude/attached.js"), text("threads/claude-session/attached.js"));
     for (const name of ["collector.js", "status-line.js"]) {
       assert.equal(text(source + "providers/claude/" + name), text("threads/claude-usage/" + name));
     }

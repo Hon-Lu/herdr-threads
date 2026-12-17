@@ -1,5 +1,6 @@
 # Chat mode's log reader (reader.js) where there is no node: the same as read.cjs.
 # python read.py <file> <tail|after|before> <a> <b> <most>
+import json
 import os
 import re
 import sys
@@ -18,14 +19,18 @@ with open(path, "rb") as f:
         fr = max(0, to - most)
     f.seek(fr)
     buf = f.read(max(0, to - fr))
-s, e = 0, len(buf)
-if fr > 0 and mode != "after":
-    i = buf.find(b"\n")
-    s = e if i < 0 else i + 1
-if mode == "after":
-    j = buf.rfind(b"\n")
-    e = 0 if j < 0 else j + 1
-if s > e:
-    s = e
-out = re.sub(rb'"data":"[A-Za-z0-9+/=]{256,}"', b'"data":""', buf[s:e])
+if len(buf) != to - fr:
+    raise ValueError("Short read")
+s = (buf.find(b"\n") + 1 or len(buf)) if fr and mode != "after" else 0
+e = buf.rfind(b"\n") + 1
+if mode == "tail" and e < len(buf) and s < len(buf):
+    try:
+        json.loads(buf[e:])
+        e = len(buf)
+    except ValueError:
+        pass
+e = max(s, e)
+out = re.sub(rb'"data"\s*:\s*"[A-Za-z0-9+/=]{256,}"', b'"data":""', buf[s:e])
+if len(out) > 6 * 1048576:
+    raise ValueError("Oversized record")
 sys.stdout.buffer.write(("%d %d %d\n" % (size, fr + s, fr + e)).encode() + out)

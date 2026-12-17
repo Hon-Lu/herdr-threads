@@ -21,45 +21,84 @@ if not os.path.isabs(root) or not os.path.isabs(home):
 // The file may not exist before the first prompt. All other errors, including
 // a directory in place of the transcript, must fail verification.
 const nodeSession = nodeConfig + String.raw`
-const pid = process.argv[1], file = path.join(root, 'sessions', pid + '.json');
-const registration = fs.statSync(file);
-if (!registration.isFile() || registration.size > 1048576) throw Error('Invalid registration');
-const { pid: registered, sessionId, cwd, kind, name } = JSON.parse(fs.readFileSync(file, 'utf8'));
-if (typeof cwd !== 'string' || typeof sessionId !== 'string' || !/^[\w-]{1,128}$/.test(sessionId)) throw Error('Invalid session');
-const slug = cwd.replace(/[^A-Za-z0-9]/g, '-');
-const log = path.join(root, 'projects', slug, sessionId + '.jsonl');
-let found = false;
-try {
-  found = fs.statSync(log).isFile();
-  if (!found) throw Error('Invalid log');
-} catch (e) { if (e.code !== 'ENOENT') throw e; }
+const [pid, direct, requested] = process.argv.slice(1), dir = path.join(root, 'sessions');
+const read = name => {
+  const file = path.join(dir, name), info = fs.lstatSync(file);
+  if (!info.isFile() || info.size > 1048576) throw Error('Invalid registration');
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+};
+const session = direct ? null : read(pid + '.json');
+const { pid: registered, sessionId, cwd, kind, name, parkedJobId } = session || {};
+function exists(cwd, id) {
+  if (typeof cwd !== 'string' || typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) throw Error('Invalid session');
+  const log = path.join(root, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), id + '.jsonl');
+  try {
+    if (!fs.lstatSync(log).isFile()) throw Error('Invalid log');
+    return true;
+  } catch (e) { if (e.code !== 'ENOENT') throw e; return false; }
+}
+const found = !!session && exists(cwd, sessionId);
+const workers = [];
+const sameFolder = folder => typeof folder === 'string' && path.relative(folder, direct ? requested : cwd) === '';
+if (direct || parkedJobId) for (const file of fs.readdirSync(dir)) {
+  if (!/^[1-9]\d*\.json$/.test(file)) continue;
+  try {
+    const job = read(file);
+    if (job.kind !== 'bg' || job.unwatched || file !== job.pid + '.json' ||
+        !sameFolder(job.cwd) || (direct && ![job.jobId, job.sessionId].includes(direct))) continue;
+    const { pid, kind, cwd: folder, jobId, sessionId: sid, name } = job;
+    workers.push({ pid, kind, cwd: folder, jobId, sessionId: sid, name, found: exists(folder, sid) });
+  } catch {}
+}
 const platform = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
-process.stdout.write(JSON.stringify({ home, root, platform, found, session: { pid: registered, sessionId, cwd, kind, name } }));
+process.stdout.write(JSON.stringify({ home, root, platform, found, workers, session: session && { pid: registered, sessionId, cwd, kind, name, parkedJobId } }));
 `;
 
 const pythonSession = pythonConfig + String.raw`
 import stat
-file = os.path.join(root, 'sessions', sys.argv[1] + '.json')
-st = os.stat(file)
-if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
-    raise ValueError('Invalid registration')
-with open(file, encoding='utf8') as f:
-    doc = json.load(f)
-session = {k:doc.get(k) for k in ('pid','sessionId','cwd','kind','name')}
-sid, cwd = session['sessionId'], session['cwd']
-if not isinstance(cwd, str) or not isinstance(sid, str) or not re.fullmatch('[A-Za-z0-9_-]{1,128}', sid):
-    raise ValueError('Invalid session')
-# projectSlug replaces each non-alphanumeric UTF-16 code unit separately.
-slug = ''.join(c if ord(c) < 128 and c.isalnum() else '--' if ord(c) > 65535 else '-' for c in cwd)
-log = os.path.join(root, 'projects', slug, sid + '.jsonl')
-try:
-    found = stat.S_ISREG(os.stat(log).st_mode)
-    if not found:
+folder = os.path.join(root, 'sessions')
+def read(name):
+    file = os.path.join(folder, name)
+    st = os.lstat(file)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+        raise ValueError('Invalid registration')
+    with open(file, encoding='utf8') as f:
+        doc = json.load(f)
+    return {k:doc.get(k) for k in ('pid','sessionId','cwd','kind','name','parkedJobId','jobId','unwatched')}
+def exists(doc):
+    sid, cwd = doc['sessionId'], doc['cwd']
+    if not isinstance(cwd,str) or not isinstance(sid,str) or not re.fullmatch('[A-Za-z0-9_-]{1,128}',sid):
+        raise ValueError('Invalid session')
+    # projectSlug replaces each non-alphanumeric UTF-16 code unit separately.
+    slug = ''.join(c if ord(c) < 128 and c.isalnum() else '--' if ord(c) > 65535 else '-' for c in cwd)
+    try:
+        st = os.lstat(os.path.join(root, 'projects', slug, sid + '.jsonl'))
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
         raise ValueError('Invalid log')
-except FileNotFoundError:
-    found = False
+    return True
+direct = sys.argv[2] if len(sys.argv)>2 else None
+session = None if direct else read(sys.argv[1]+'.json')
+found = bool(session) and exists(session)
+workers = []
+if direct or session.get('parkedJobId'):
+    for name in os.listdir(folder):
+        if not re.fullmatch(r'[1-9][0-9]*\.json',name):
+            continue
+        try:
+            job = read(name)
+            if job['kind'] != 'bg' or job['unwatched'] or name != str(job['pid'])+'.json':
+                continue
+            if os.path.relpath(job['cwd'], sys.argv[3] if direct else session['cwd']) != '.':
+                continue
+            if direct and direct not in (job['jobId'],job['sessionId']):
+                continue
+            workers.append(dict(job,found=exists(job)))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
 platform = 'windows' if os.name == 'nt' else 'macos' if sys.platform == 'darwin' else 'linux'
-print(json.dumps(dict(home=home, root=root, platform=platform, found=found, session=session)))
+print(json.dumps(dict(home=home, root=root, platform=platform, found=found, workers=workers, session=session)))
 `;
 
 // Resolve on the agent host. No configuration file, model dictionary, path,
@@ -122,8 +161,9 @@ export async function remoteCompact(machine, model, cwd) {
   return r.code === 0 ? JSON.parse(r.stdout) : null;
 }
 
-export async function remoteSession(machine, pid) {
-  const r = await remoteExec(machine, nodeSession, pythonSession, [pid]);
+export async function remoteSession(machine, pid, direct, cwd) {
+  if (direct && !cwd) return null;
+  const r = await remoteExec(machine, nodeSession, pythonSession, direct ? [pid, direct, cwd] : [pid]);
   if (r.code !== 0) return null;
   const info = JSON.parse(r.stdout);
   if (!["windows", "macos", "linux"].includes(info?.platform) || typeof info.found !== "boolean") return null;

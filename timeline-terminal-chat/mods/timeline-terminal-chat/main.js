@@ -7,7 +7,7 @@ import { theme, layout, layoutOptions, shared, setShared, props, terminals, agen
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
-import { menuItems, menuOf, fileItems, modelReceipts, modelChoices, stepAt, MODE_LIST } from "./menus.js";
+import { menuItems, menuOf, fileItems, placeholders, modelReceipts, modelChoices, stepAt, MODE_LIST } from "./menus.js";
 import { contentToMessage, messageToContent, isFileToken } from "./content.js";
 import { claimRows, takenBack, prependDraft, deliveryState, messageStamp } from "./sent.js";
 import { consoleTheme, readingColumn, resolveAppearance, presentPage } from "./appearance.js";
@@ -168,7 +168,7 @@ export default class TimelineTerminalChat extends View {
     this.model = null; this.receipts = null; this.usage = null; this.todos = null; this.pendingTool = null;
     this.screenAt = 0; this.dialog = null; this.dialogAt = 0; this.dialogKind = null; this.line = {}; this.spin = null; this.bg = null;
     this.sendJob = null; this.interrupting = false; this.stopRequest = null; this.lane = null;
-    this.status = null; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
+    this.status = null; this.waitingForPrompt = false; this.pending_sends = []; this.note = null; this.sending = false; this.gone = false; this.readError = null;
     this.rebaseDelivery = false;
     this.open = new Set(); this.selectingCode = new Set(); this.mw = 0; this.diagrams = diagramsOf();
     this.pageAnchor = null; this.seek = "end"; this.tail = null;
@@ -358,10 +358,10 @@ export default class TimelineTerminalChat extends View {
     const machine = this.machine;
     // Don't pair a fresh remote footer with names cached before /resume.
     const verifyTasks = this.activity?.count && now - this.screenAt >= 2000;
-    const reuse = machine && !verifyTasks && !this.sourceIssue && this.sess?.pid === pid && this.sess.path &&
+    const reuse = machine && !this.sess?.workerPid && !verifyTasks && !this.sourceIssue && this.sess?.pid === pid && this.sess.path &&
       this.remoteCwd === cwd && now - this.remoteVerifiedAt < 3000;
     let failure;
-    const s = reuse ? this.sess : await this.p.findSession(pid, this.sess, cwd, machine).catch(e => {
+    const s = reuse ? this.sess : await this.p.findSession(pid, this.sess, cwd, machine, k).catch(e => {
       failure = e; return null;
     });
     if (this.loop !== loop || this.ticking !== tick || this.scope !== scope || this.paused || wanted(this.where) !== addr) return;
@@ -373,7 +373,7 @@ export default class TimelineTerminalChat extends View {
       if (this.sourceIssue !== issue) this.bindSource(addr, null, issue, cx);
       return;
     }
-    if (this.sourceIssue || s.id !== this.sess?.id || s.pid !== this.sess?.pid || s.cwd !== this.sess?.cwd || s.path !== this.sess?.path) {
+    if (this.sourceIssue || s.id !== this.sess?.id || s.pid !== this.sess?.pid || s.workerPid !== this.sess?.workerPid || s.cwd !== this.sess?.cwd || s.path !== this.sess?.path) {
       this.bindSource(addr, s, null, cx);
     }
     if (machine && !reuse) { this.remoteVerifiedAt = now; this.remoteCwd = cwd; }
@@ -408,7 +408,7 @@ export default class TimelineTerminalChat extends View {
     // The screen: the question while it asks, the spinner while it works, the status lines.
     // Until delivery is resolved, keep checking even when the initial hc send is still pending.
     const watchingTasks = this.activity.count > 0 || this.menu?.kind === "activity";
-    const every = checkingModel || this.stopRequest ? 500 : this.activeSend() || this.activity.recheck ? 1000 : raw === "working" ? 2000 :
+    const every = this.waitingForPrompt || checkingModel || this.stopRequest ? 500 : this.activeSend() || this.activity.recheck ? 1000 : raw === "working" ? 2000 :
       status === "blocked" || this.dialog ? 1500 : watchingTasks ? 2000 : 20000;
     if (moved || now - this.screenAt >= every) {
       this.screenAt = now;
@@ -438,6 +438,7 @@ export default class TimelineTerminalChat extends View {
       // A question covers the status lines: keep the last ones read.
       // (its own words, like "Switching to Sonnet 5.5", aren't the status line).
       this.acceptStatusLine(d ? {} : this.p.screen.statusLine(screen));
+      if (this.waitingForPrompt && !this.held() && this.p.screen.promptBody(screen)) this.waitingForPrompt = false;
       if (!this.held()) await this.checkDelivery(screen, cx);
       if (!current()) return;
       if (this.stopRequest) {
@@ -807,7 +808,7 @@ export default class TimelineTerminalChat extends View {
   }
 
   queueIdle() {
-    return !this.awaitingReceipt() && (this.status === "idle" || this.status === "done") && !this.held() && !this.editing &&
+    return !this.waitingForPrompt && !this.awaitingReceipt() && (this.status === "idle" || this.status === "done") && !this.held() && !this.editing &&
       !this.sending && !this.interrupting && !this.loading && !this.takingBack && this.sourceReady();
   }
 
@@ -908,7 +909,9 @@ export default class TimelineTerminalChat extends View {
   // Keep one native editor through ready, sending, working and questions.
   // Replacing it to change a hint can lose focus between Enter and Esc.
   makeInputs() {
-    const s = this.input = TextareaState.new({ placeholder: "" });
+    // Only the native editor sees IME preedit. A separate label over the
+    // editor would stay visible until the first Chinese character is committed.
+    const s = this.input = TextareaState.new({ placeholder: placeholders(this.p.name).idle });
     s.set_auto_grow(1, 8);
     s.on("submit", (e, cx) => this.nativeSubmit(s, e, cx));
     s.on("change", (_e, cx) => {
@@ -1432,7 +1435,9 @@ export default class TimelineTerminalChat extends View {
       .some(c => c.skill && (c.name === name || c.aliases?.includes(name)));
     const job = { ...m, steer, command, skill, fromQueue, fromPicker, decline: !!decline, at: ++this.sendSeq, state: "sending" };
     this.sendJob = job;
-    if (!term) this.pending_sends.push(job);
+    // The queue owns this message until the last check before hc send.
+    // Drawing an optimistic row during each poll makes a ghost You flash.
+    if (!term && !fromQueue) this.pending_sends.push(job);
     this.pinned = true;
     this.busy(cx, async (io, task) => {
       io.cancelled = () => job.cancelled || !current();
@@ -1458,12 +1463,13 @@ export default class TimelineTerminalChat extends View {
         if (fromQueue) {
           if (!this.sameQueued(q[queueIndex], m)) { deferred = true; return false; }
           q.splice(queueIndex, 1);
+          if (!term) this.pending_sends.push(job);
           removed = true;
         }
         // Snapshot immediately before hc send, not on enqueue and not after its promise.
         job.position = (this.log?.records.length ?? 0) - (this.log?.prepended ?? 0);
         job.after = this.rows.findLast(r => r.recordIndex != null)?.key;
-        job.logEnd = this.log?.end;
+        job.logEnd = this.log?.end ?? (job.images.length && !this.sess?.path ? 0 : undefined);
         job.lastRecord = this.log?.lastRecordId;
         job.dispatchedAt = Date.now();
         job.turn = terminal.turn;
@@ -1473,6 +1479,7 @@ export default class TimelineTerminalChat extends View {
           p.retired = true; this.releaseHold(p);
         }
         if (removed || !term) this.setQueue(q, key, term ? null : job);
+        if (removed) task.notify();
         this.screenAt = 0;
       };
       io.followUp = (check) => task.spawn(async (next) => {
@@ -1497,7 +1504,8 @@ export default class TimelineTerminalChat extends View {
         await this.readLog(task);
       }
       if (!r.ok && job.key) r = { ok: true };
-      const waiting = deferred || r.reason === "working" || r.reason === "blocked";
+      const waiting = job.position == null && (deferred || r.reason === "working" || r.reason === "blocked");
+      if (scope === this.scope && waiting && r.promptMissing && !fromPicker) this.waitingForPrompt = true;
       if (!r.ok && fromQueue && !job.key) {
         const q = this.queue(key);
         if (removed) q.splice(Math.min(queueIndex, q.length), 0, m);
@@ -1802,8 +1810,8 @@ export default class TimelineTerminalChat extends View {
         if ((io.stopping || (op === "keys" && args[2] === "ctrl+s")) && status === "blocked") return failed;
         if (op === "keys" && args[2] === "ctrl+c" && (status === "working" || status === "blocked")) return failed;
         const machine = machineOf(addr);
-        const s = await p.findSession(sess.pid, sess, k.foreground?.cwd ?? k.cwd, machine).catch(() => null);
-        if (!current() || s?.id !== sess.id || s.pid !== sess.pid || s.cwd !== sess.cwd ||
+        const s = await p.findSession(sess.pid, sess, k.foreground?.cwd ?? k.cwd, machine, k).catch(() => null);
+        if (!current() || s?.id !== sess.id || s.pid !== sess.pid || s.workerPid !== sess.workerPid || s.cwd !== sess.cwd ||
             (s.machine ?? null) !== machine || s.root !== sess.root) return failed;
         // A remote lookup may take longer than the prompt it is guarding.
         if (machine && ((op === "send" && args[1] !== "--force") || (op === "keys" && args[2] === "ctrl+s"))) {
@@ -3377,6 +3385,9 @@ export default class TimelineTerminalChat extends View {
         .overflow_y_scrollbar().child(tail)))
       .when(!!waiting, v => v.child(div().id("queue-scroll").w(w).max_h(Math.max(72, H * (tail ? 0.16 : 0.32)))
         .overflow_y_scrollbar().child(waiting)))
+      .when(this.waitingForPrompt && !this.held() && !!this.queue().length, v => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted)
+        .child(icon("clock", 12)).child(div().flex_1().min_w(0).child("Waiting for the terminal prompt"))
+        .child(div().id("prompt-terminal").cursor_pointer().underline().on_click((_e, cx) => this.toTerminal(cx)).child("Show terminal"))))
       .when(Boolean(this.readError) && hasRows, (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12))
         .child(div().flex_1().min_w(0).truncate().child(`Can't read new messages: ${this.readError} · trying again`))))
       .when(Boolean(this.note), (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12)).child(div().flex_1().min_w(0).child(this.note))

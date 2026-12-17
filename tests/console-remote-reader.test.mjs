@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, basename, resolve } from "node:path";
+import * as attachment from "../threads/mods/timeline-terminal-chat/providers/claude/attached.js";
 import { projectSlug, parseLines } from "../threads/mods/timeline-terminal-chat/providers/claude/parse.js";
 
 function load(file, env, exports) {
@@ -14,13 +15,13 @@ function load(file, env, exports) {
   return new Function(...Object.keys(env), source + "\nreturn {" + exports + "};")(...Object.values(env));
 }
 
-function reader(exec, machines = () => []) {
+function reader(exec, machines = () => [], hc) {
   const { remoteExec } = load("remote-exec.js", { exec, machines }, "remoteExec");
   const remote = load("providers/claude/remote.js", { remoteExec }, "remoteSession,remoteRange,remoteCompact");
   const local = [];
   const forbidden = () => { local.push("local"); throw Error("unexpected host file access"); };
   const api = load("providers/claude/reader.js", {
-    ...remote, parseLines, projectSlug, exec: forbidden, appHome: forbidden, home: forbidden,
+    ...remote, ...attachment, hc, parseLines, projectSlug, exec: forbidden, appHome: forbidden, home: forbidden,
     readTextFile: forbidden, window: forbidden, readdir: forbidden,
   }, "findSession,Log");
   const compact = load("providers/claude/compact.js", {
@@ -111,7 +112,7 @@ test("Windows and POSIX registrations stay separate even with identical PID and 
 const python = process.platform === "win32" ? "python" : "python3";
 const noPython = spawnSync(python, ["-I", "-c", "pass"], { windowsHide: true }).status !== 0;
 
-function fixture(t, runtime) {
+function fixture(t, runtime, hc) {
   const parent = resolve(tmpdir()), prefix = "console-reader-";
   const dir = mkdtempSync(join(parent, prefix));
   t.after(() => {
@@ -138,7 +139,7 @@ function fixture(t, runtime) {
     if (r.error) throw r.error;
     transfers.push(r.stdout);
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
-  });
+  }, undefined, hc);
   t.after(() => {
     assert.deepEqual(api.local, []);
     assert.ok(calls.every(c => c.options.on === "target" && !c.options.cwd));
@@ -174,6 +175,40 @@ for (const runtime of ["node", "python3"]) {
     assert.equal(await f.compactWindow(model, session, "target"), null);
     assert.equal(await f.compactWindow(model, session, "other"), null);
     assert.ok(f.transfers.every(s => /^(?:ok|null|\[[0-3],\s*(?:\d+|null)\])$/.test(s.trim())));
+  });
+
+  test(runtime + " follows the visible worker on the remote host without leaking other registrations", { skip }, async t => {
+    let screen = "─".repeat(40) + " Work ─❯\n" + "─".repeat(48);
+    const f = fixture(t, runtime, async args => {
+      assert.deepEqual(args, ["read", "target/t1", "--lines", "0"]);
+      return { code: 0, stdout: screen };
+    });
+    const terminal = { address: "target/t1", foreground: { pid: 42 }, title: "Work" };
+    const sessionId = "12345678-1111-4222-8333-000000000000";
+    const job = { kind: "bg", name: "Work", jobId: "12345678", pid: 43, cwd: f.cwd, sessionId, secret: "NEVER_TRANSFER" };
+    const add = worker => writeFileSync(join(dirname(f.reg), worker.pid + ".json"), JSON.stringify(worker));
+    add({ ...f.registration, parkedJobId: "aaaaaaaa" });
+    add(job);
+    add({ ...job, pid: 41, cwd: f.home, name: "NEVER_TRANSFER" });
+    mkdirSync(dirname(f.log), { recursive: true });
+    writeFileSync(join(dirname(f.log), sessionId + ".jsonl"), '{"id":1}\n');
+    const find = () => f.findSession(42, null, f.cwd, "target", terminal);
+    const active = await find();
+    assert.equal(active?.id, sessionId);
+    assert.equal(await f.findSession(42, null, f.cwd, "target", { ...terminal, address: "t1" }), null);
+    assert.equal(active.workerPid, 43);
+    assert.ok(active.path.endsWith(sessionId + ".jsonl"));
+    add({ ...job, pid: 44, jobId: "bbbbbbbb", sessionId: sessionId.replace("12345678", "bbbbbbbb") });
+    assert.equal(await find(), null, "same title must not decide");
+    screen = "Update installed · claude respawn 12345678 when idle\n" + screen;
+    assert.equal((await find())?.workerPid, 43);
+    add({ ...job, unwatched: true });
+    assert.equal(await find(), null);
+    add(job);
+    unlinkSync(f.reg);
+    terminal.foreground.argv = ["claude", "attach", job.jobId];
+    assert.equal((await find())?.id, sessionId);
+    assert.ok(f.transfers.every(s => !s.includes("NEVER_TRANSFER")));
   });
 
   test(runtime + " discovers only the registered session on the remote machine", { skip }, async t => {

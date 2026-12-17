@@ -67,10 +67,11 @@ test("Only the foreground PID can identify a local session, even with several in
   }
 });
 
-function editor() {
+function editor(options = {}) {
   let value = { text: "", tokens: [] }, range = { start: 0, end: 0 };
   const handlers = new Map();
   return {
+    placeholder: options.placeholder,
     replace_with_token(token) {
       const { start, end } = range, shift = token.text.length - (end - start);
       const tokens = value.tokens.filter(s => s.range.end <= start || s.range.start >= end).map(s =>
@@ -3174,4 +3175,49 @@ test("The floating end button stops both press and click, then scrolls exactly o
   button({goLatest:()=>events.push("latest")}, {}, 600);
   handlers.press({},cx); handlers.click({},cx);
   assert.deepEqual(events, ["stop","stop","latest"]);
+});
+
+test("automatic dequeue draws no speculative You row and resumes on a joined prompt once", async () => {
+  const f=await fixture(), v=f.view;
+  f.status="working"; await f.step();
+  f.submit("wait here"); await f.finish();
+  f.status="done"; f.screen="not a prompt";
+  for(let i=0;i<5;i++){
+    await f.step();
+    assert.equal(v.pending_sends.length,0);
+    await f.finish();
+    assert.equal(v.queue().length,1);
+  }
+  assert.equal(v.waitingForPrompt,true);
+  assert.deepEqual(f.writes,[]);
+  f.screen="─".repeat(30)+" Review ─❯\u00a0\n"+"─".repeat(40)+"  ⏵⏵ auto mode";
+  await f.step(); await f.finish();
+  assert.equal(v.queue().length,0);
+  assert.equal(v.pending_sends.length,1);
+  assert.deepEqual(f.writes,[["send","t1","wait here"]]);
+  f.log.one.push(user("receipt","wait here"));
+  v.dirty=true; await f.step();
+  assert.equal(v.pending_sends.length,0);
+});
+
+test("rechecking a resumed session rejects a different worker before the actual paste",async()=>{
+  const f=await fixture(),v=f.view;
+  f.sessionOverride={workerPid:31}; await f.step();
+  f.beforeGet=()=>{f.sessionOverride={workerPid:32};};
+  f.submit("for 31"); await f.finish();
+  assert.deepEqual(f.writes,[]);
+  assert.equal(v.text(),"for 31");
+});
+
+test("The native editor owns the placeholder while IME composition is still uncommitted", async () => {
+  const f = await fixture(), editor = f.view.input;
+  assert.match(editor.placeholder, /^Ask .+ or press ↑ for history$/);
+  f.status = "working";
+  await f.step();
+  assert.equal(f.view.input, editor);
+  f.view.setText("繁體中文", f.cx);
+  f.status = "idle";
+  await f.step();
+  assert.equal(f.view.input, editor);
+  assert.equal(editor.value(), "繁體中文");
 });

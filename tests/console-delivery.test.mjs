@@ -418,3 +418,28 @@ test("Picture receipts tolerate spacing around the marks only and require the at
     assert.equal(f.events.filter(s => s.startsWith("send ")).length, 1);
   }
 });
+
+test("a single picture with empty lines and a literal reference reconciles live and on reopen", async () => {
+  for (const cold of [false,true]) for (const [text, actual] of [
+    ["第一行\n\n\n結尾[Image 1]", "[Image #7] 第一行\n結尾[Image 1]"],
+    ["[Image 1]\n9 行\n\n中間\n\n最後", '[Image #7] \n\n<pasted_content id="9">\n[Image 1]\n9 行\n中間\n最後\n</pasted_content id="9">\n'],
+    ["[Image 1] 前一張 [Image #12] 呢？", "[Image #7] [Image 1] 前一張 [Image #12] 呢？"],
+    ["[Image 1]", "[Image #7]"],
+  ]) {
+    const f = fixture(), v = f.view;
+    v.sendNow({ text, images:["C:/demo/picture.png"] }, f.cx, false);
+    await f.finish();
+    if (cold) { v.pending_sends = []; v.restoreHolds(); }
+    const row = (uuid, value) => ({ ...user(uuid,[{type:"text",text:value},{type:"image"}]), imagePasteIds:[7] });
+    await f.step("working","",row("other",actual+"x"));
+    assert.equal(v.pending_sends.length,1);
+    v.dirty = true;
+    await f.step("working","",row("ok",actual));
+    assert.equal(v.pending_sends.length,0, JSON.stringify({cold,text}));
+    assert.equal(v.lastSent.key,"u:ok");
+    await f.step("done","",reply);
+    assert.deepEqual(v.sharedHolds(), []);
+    assert.equal(f.events.filter(s=>s.startsWith("send ")).length,1);
+  }
+  assert.equal(send.matchesReceipt({text:"one\n\ntwo",images:[]},{text:"one\ntwo",images:[]}),false);
+});
