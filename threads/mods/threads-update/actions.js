@@ -331,7 +331,8 @@ function chatRoute(tab) {
   const claude = app => !app || app === "claude-code";
   const live = k => k?.state === "live" && (k.machine == null || k.machine === machine) &&
     claude(k.report?.app) && claude(k.status?.app) && claude(k.app) &&
-    (!k.foreground?.name || /(^|[\\/])(claude|node)(\.exe)?$/i.test(k.foreground.name));
+    // Native Claude Code names its process after its version (2.1.351); argv[0] is still claude.
+    (!k.foreground?.name || [k.foreground.name, k.foreground.argv?.[0]].some(n => /(^|[\\/])(claude|node)(\.exe)?$/i.test(n ?? "")));
   const all = agents(), ps = panes();
   const choices = [];
   for (const a of all) {
