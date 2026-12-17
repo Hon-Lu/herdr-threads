@@ -6,7 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { replaceView } from './channel.mjs';
-import { validate } from '../../threads/mods/timeline-terminal-chat/providers/sdk.js';
+import { validate, validatePages } from '../../threads/mods/timeline-terminal-chat/providers/sdk.js';
 
 const idPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const base = home => path.join(home,'data','timeline-terminal-chat','sdk-history');
@@ -29,7 +29,8 @@ function load(file, id, cwd, offline, remoteText) {
 
 // One writer per SDK ID, across terminal and App restarts. The OS releases
 // the pipe on process loss, so a stale on-disk lock never needs to be stolen.
-async function claim(id) {
+export async function claim(id) {
+  check(typeof id === 'string' && idPattern.test(id), 'Use the complete session ID');
   const server = net.createServer(socket=>socket.destroy());
   const name = process.platform === 'win32' ? '\\\\.\\pipe\\herdr-timeline-'+id : '\0herdr-timeline-'+id;
   await new Promise((resolve,reject)=>{
@@ -89,18 +90,25 @@ function cachedView(home,file,id,cwd,data,remoteText,history) {
     end.session_id === id && end.uuid === last.finalId && end.type === 'assistant',
     'Claude history changed or is incomplete. Automatic resume blocked.');
   const view = {turns,omitted:row.omitted};
-  if (row.pages) view.pages=row.pages;
   validate({...data,...view,nativeId:id,state:'idle'},data.address,data.pid);
+  // The host retains immutable pages across remote saves. Only the current
+  // window of turns is sent over SSH. A local reopen reads all saved pages.
+  if (row.pages && !remoteText) {
+    view.pages=row.pages;
+    validatePages(view);
+  }
   const imageDir = path.join(home,'data','timeline-terminal-chat','sdk').replaceAll('\\','/');
   for (const turn of turns) for (const image of turn.images ?? [])
-    check(image.startsWith(imageDir+'/'+id+'-') && path.dirname(image).replaceAll('\\','/'),'Untrusted picture path');
-  for (const page of row.pages ?? [])
+    check(image.startsWith(imageDir+'/'+id+'-') && path.dirname(image).replaceAll('\\','/') === imageDir,'Untrusted picture path');
+  for (const page of view.pages ?? [])
     check(fs.existsSync(path.join(imageDir,id+'-page-'+page.id+'.json')),'Missing cached page');
   return view;
 }
 
 export async function savedConversation({home,cwd,data,resume,getSessionMessages,listSessions}) {
-  const remoteText = data.remoteText === true;
+  // V2 shares Claude's native project history with CLI and local SDK sessions
+  // on the worker machine. Only the legacy text preview needs a strict cache.
+  const remoteText = data.remoteText === true && !data.remoteV2;
   const id = resume ?? randomUUID();
   check(typeof id === 'string' && idPattern.test(id), 'Use the complete saved session ID');
   const folder = base(home);

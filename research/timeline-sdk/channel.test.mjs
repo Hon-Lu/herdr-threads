@@ -231,6 +231,23 @@ test('a read-only native resume pages all 1,042 turns once and cleans up on clos
   assert.deepEqual(fs.readdirSync(path.join(dir,'sdk')),[]);
 });
 
+test('remote views stay bounded while 1,042 complete turns survive reopening on the worker host',async t=>{
+  const {ch,io,view,dir}=fixture(t);
+  Object.assign(ch.data,{remoteText:true,remoteV2:true,nativeId:randomUUID()});
+  ch.data.turns=Array.from({length:1042},(_,i)=>done('turn '+i));
+  ch.publish();
+  const remote=await view();
+  assert.equal(remote.pages,undefined);
+  assert.ok(remote.turns.length<=120 && remote.turns.length+remote.omitted===1042);
+  assert.ok(ch.data.pages.length>0);
+  ch.retainPages();
+  ch.close();
+  const local={...ch.data,remoteText:false,remoteV2:undefined};
+  const first=await earlierSDK(io.read,dir,validate(local,address,pid));
+  assert.deepEqual(projection(local,first).history,Array.from({length:1042},(_,i)=>'turn '+i));
+  assert.equal(local.sequence,0);
+});
+
 test('committing a saved view retains only its own pages',t=>{
   const {ch,dir}=fixture(t);
   ch.data.nativeId=randomUUID();

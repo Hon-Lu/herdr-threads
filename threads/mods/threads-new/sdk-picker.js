@@ -12,7 +12,7 @@ export function sdkPicker(view, t) {
     .child(icon("circle-alert", 14, t.blocked)).child(line(sdk.failure, t.blocked))
     .child(div().flex_1())
     .child(view.chip(t, "sdk-retry", false, "Retry", (_e, cx) => view.openSDK(cx))));
-  if (!sdk.ready) return pane.child(line("Checking the local SDK and saved sessions…"));
+  if (!sdk.ready) return pane.child(line(sdk.machine ? "Checking Timeline on " + sdk.machine + "…" : "Checking Timeline and saved sessions…"));
   if (sdk.history) {
     const select = row => (_e, cx) => { selectSession(sdk, row); cx.notify(); };
     // Bound the number of native controls even for a long-lived project.
@@ -47,6 +47,17 @@ export function sdkPicker(view, t) {
     .child(h_flex().items_center().gap(8).child(icon("bot", 15, t.accent))
       .child(line("Claude  ·  Haiku  ·  Low", t.foreground)).child(div().flex_1())
       .child(line(offline ? "Offline fixture" : "Live  ·  Uses your Claude account", offline ? t.muted : t.working)))
+    .when(sdk.runtime.cli, p => p.child(h_flex().items_center().gap(6)
+      .child(view.chip(t, "sdk-native", !!sdk.cli, "Claude Code", (_e, cx) => {
+        if (!sdk.cli) changeOption(sdk, "cli");
+        cx.notify();
+      }).tooltip("Use the official CLI in Herdr on desktop and mobile"))
+      .child(view.chip(t, "sdk-managed", !sdk.cli, "SDK", (_e, cx) => {
+        if (sdk.cli) changeOption(sdk, "cli");
+        cx.notify();
+      }).tooltip("Review tools and attachments directly in Timeline"))
+      .child(div().flex_1())
+      .child(line(sdk.machine ? "SSH  ·  " + sdk.machine : "Local", t.muted))))
     .child(div().text_size(12).text_color(t.muted).truncate().tooltip(sdk.folder).child(sdk.folder))
     .child(view.opener(t, "sdk-sessions", "Resume a Claude Code or Timeline session in this folder", [
       icon("history", 14, t.muted),
@@ -54,11 +65,14 @@ export function sdkPicker(view, t) {
         .child(sdk.resume ? sdk.resume.title || sessionLabel(sdk.resume) : "New session"),
       line(sdk.resume ? sessionLabel(sdk.resume) : "Resume · " + sdk.sessions.length, t.accent),
     ], (_e, cx) => { sdk.history = true; cx.notify(); }))
-    .child(h_flex().gap(16).flex_wrap()
-      .child(sdk.resume ? line("Resume in Timeline", t.accent) : option("save", "Save locally",
-        "Keep conversation text and pictures on this computer to resume later"))
+    .when(sdk.cli, p => p
+      .child(line("Share the native Claude terminal with Herdr Mobile.", t.foreground))
+      .child(line("Claude manages history, project settings, tools and approvals. Only use trusted projects.")))
+    .when(!sdk.cli, p => p.child(h_flex().gap(16).flex_wrap()
+      .child(sdk.resume ? line("Resume in Timeline", t.accent) : option("save", sdk.machine ? "Save on host" : "Save locally",
+        "Keep conversation history on the computer running Claude"))
       .child(option("develop", "Tools", "Review file operations and shell commands in Timeline"))
-      .child(option("peers", "HC messages", "Terminal input from other agents can send prompts and use your plan")))
+      .child(option("peers", "HC messages", "Terminal input from other agents can send prompts and use your plan"))))
     .when(sdk.develop, p => p.child(h_flex().gap(16).flex_wrap()
       .child(option("trusted", "Project settings", "Trust the project settings and skills in this folder"))
       .when(sdk.trusted, r => r.child(option("mcp", "MCP servers", "Use only servers from sources you trust")))))

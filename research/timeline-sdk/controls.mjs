@@ -89,7 +89,8 @@ export function localControls(data) {
     c.tasks=[...c.tasks.filter(q=>q.id!==t.id),t].slice(-32);
   }
   async function apply(query,change) {
-    if (!change || typeof change!=='object' || Object.keys(change).length!==1 || data.remoteText || data.locked) return false;
+    if (!change || typeof change!=='object' || Object.keys(change).length!==1 || data.harness != null ||
+        (data.remoteText && data.remoteV2 !== true) || data.locked) return false;
     const [[key,value]]=Object.entries(change);
     if (!id(value)) return false;
     if (key==='stopTask') {

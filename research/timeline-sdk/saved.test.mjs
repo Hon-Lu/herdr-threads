@@ -99,6 +99,47 @@ test('a matching cache can decorate native history but a stale or corrupt cache 
   }
 });
 
+test('a remote save retains local archive pages and rejects malformed page or image paths',async t=>{
+  const {open,fresh,turn,data,folder,home}=lab(t);
+  const history=path.join(home,'data','timeline-terminal-chat','sdk');
+  const page={id:randomUUID(),offset:0,count:2,bytes:10};
+  fs.mkdirSync(history,{recursive:true});
+  const owner=await open();
+  const resume=owner.id;
+  const file=path.join(history,resume+'-page-'+page.id+'.json');
+  const snapshot=path.join(folder,resume+'.json');
+  try {
+    fs.writeFileSync(file,'{}');
+    Object.assign(data,{pages:[page],omitted:2,turns:[turn]});
+    assert.ok(owner.finish());
+    owner.close();
+    const opts={resume,listSessions:catalog(resume),getSessionMessages:async()=>[
+      message(resume,'user','native history',turn.uuid),message(resume,'assistant','OK',turn.finalId)
+    ]};
+    const remote={...fresh(),remoteText:true,remoteV2:true,pictures:true};
+    const next=await open({...opts,data:remote});
+    assert.deepEqual(remote.pages,[page]);
+    assert.ok(next.finish());
+    next.close();
+    const local=fresh();
+    (await open({...opts,data:local})).close();
+    assert.deepEqual(local.pages,[page]);
+    assert.equal(local.turns[0].text,turn.text);
+    const row=JSON.parse(fs.readFileSync(snapshot,'utf8'));
+    const image=history.replaceAll('\\','/')+'/'+resume+'-file/../../sdk/'+resume+'-'+randomUUID()+'-0.png';
+    for (const bad of [{pages:[{...page,id:'../wrong'}]},{turns:[{...turn,text:'[Image 1]',images:[image]}]}]) {
+      fs.writeFileSync(snapshot,JSON.stringify({...row,...bad}));
+      const safe={...fresh(),remoteText:true,remoteV2:true,pictures:true};
+      (await open({...opts,data:safe})).close();
+      assert.equal(safe.turns[0].text,'native history');
+      assert.equal(safe.pages,undefined);
+    }
+  } finally {
+    fs.unlinkSync(file);
+    fs.rmdirSync(history);
+  }
+});
+
 test('a local interrupted session is historical only, remote text still needs a checkpoint',async t=>{
   const {open,fresh,turn,data,home,cwd} = lab(t);
   const resume=randomUUID();

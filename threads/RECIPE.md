@@ -463,23 +463,31 @@ same thing on an Agents card, a details-card row, a Mentions row and a Go to res
 
 ### Conversation view
 
-Threads uses Timeline for dedicated SDK workers. Leave every ordinary CLI tab in Herdr's
+Threads uses Timeline for dedicated Claude Code or SDK launches. Leave every ordinary CLI tab in Herdr's
 native terminal, even if saved layout preferences or a previous selection name a chat view.
 The header and Ctrl+Shift+K (`threads-header.chat`) toggle a supported worker between
-Timeline and its diagnostic terminal. Peek and the panel keep showing the terminal.
+Timeline and its terminal. Peek and the panel keep showing the terminal.
 The two standalone conversation mods below keep their own CLI support.
 
 - **Header.** Use the switch dimensions from `timeline-terminal-chat/look.js`, copied to
   `threads-header` by `install.ps1`. Hide the switch for an ordinary CLI.
 - **Stack.** `view` holds `main` and `timeline`. The header guards the `threads.chat` mapping.
   F11 hides the stack while Files is expanded. The details card floats over the stack.
+- **Native Claude Code.** From **New tab → Timeline → Claude Code**, launch a native
+  terminal with a private per-launch Mod. Match the terminal labels, host, PID and session
+  heartbeat. The actual foreground still belongs to Claude and its tools. Only the Mod
+  projects messages, streaming text and tool events into this view. Only the native terminal
+  accepts permissions, interactive questions and model changes. Offer **Open terminal** on
+  the same tab. A phone attached to the original Herdr terminal can operate it independently.
+  If the stream is lost, disable submissions, keep the terminal available and never retry an
+  uncertain message. Leave normal Claude tabs and the user's plugin settings alone.
 - **SDK experiment.** A local `timeline-sdk` worker opts into Timeline only. Verify the
   foreground Node PID, terminal address and worker session. Read its local projection and
   send one request at a time through the session mailbox. Never infer user input from the
   terminal screen, run CLI commands or use the CLI queue here. Keep search and reading
   settings. The footer identifies the SDK and marks an offline fixture explicitly.
-  With the runtime configured, offer **Timeline SDK** in **New tab** for an existing
-  local space. Offer Claude's native sessions for that folder with a title, time and short ID.
+  With the runtime configured, offer **Timeline** in **New tab** for an existing
+  local or configured SSH space. Default to **SDK**. Offer Claude's native sessions for that folder with a title, time and short ID.
   Close the previous client before resuming. Reset permissions when the selection changes.
   Keep project settings under Tools and MCP under project
   settings. A foreground launch opens Timeline. A background launch keeps focus.
@@ -487,7 +495,7 @@ The two standalone conversation mods below keep their own CLI support.
   blocks. Only turn file references verified by successful file tools into links.
   Load older pages for scrolling and search without sending them to the model.
   While the worker is busy, Enter queues a message. The pencil returns it to the draft.
-  For a local user turn, Ctrl+Enter can steer with plain text. Match the SDK's own
+  For a user turn, Ctrl+Enter can steer with plain text. Match the SDK's own
   turn IDs, including when an interruption arrives before the next response.
   Keep dynamic model, effort, mode, command, task and usage information local to the
   selected worker. Only expose the capabilities it publishes. In development mode
@@ -509,11 +517,14 @@ The two standalone conversation mods below keep their own CLI support.
   the view from SDK messages. Keep unfinished exchanges historical. Never restore old
   grants or send old prompts, commands or queued drafts.
 - **Remote SDK experiment.** Require a dedicated `timeline-sdk-remote` worker and a local
-  machine entry. Read its state on that host, check the PID and session, and send text
-  through Herdr Core. Treat a matching worker receipt as confirmation. Preserve the
+  machine entry. Read its state on that host, check the PID and session, and deliver
+  commands through Herdr Core. Scope approval cards and pictures to that host and session.
+  Allow explicit PNG/JPEG upload only in SDK mode. Keep non-image paths on their original
+  machine. Remote views show at most 120 recent turns. Keep older SDK pages on the host.
+  A legacy text worker cannot acquire these permissions. Treat a matching worker receipt as confirmation. Preserve the
   selected address through a temporary disconnect and never replay uncertain sends.
   Show incoming terminal reports as peer rows when the operator enabled peer input.
-  Reopen saved text sessions on the same host with new command credentials and no pending work.
+  Reopen saved sessions on the same host with new command credentials and no pending work.
   See [the lab](../research/timeline-sdk/#timeline-alpha) for limitations.
 
 ### Standalone conversation mods

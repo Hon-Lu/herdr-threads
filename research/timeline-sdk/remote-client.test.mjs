@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { remoteInbox } from './remote-inbox.mjs';
 import { command, queueCommand } from '../../threads/mods/timeline-terminal-chat/providers/sdk.js';
-import { remoteTarget, remoteRoute, readRemoteSDK, postRemoteSDK } from '../../threads/mods/timeline-terminal-chat/providers/sdk-remote.js';
+import { remoteTarget, remoteRoute, remoteCommand, readRemoteSDK, postRemoteSDK } from '../../threads/mods/timeline-terminal-chat/providers/sdk-remote.js';
 import { accessLocal, sealCommand } from '../../threads/mods/timeline-terminal-chat/providers/sdk-relay.mjs';
 
 const local = 'C:/test/app/data/timeline-terminal-chat';
@@ -268,6 +268,85 @@ test('the worker accepts only intact packets encrypted for this session and comm
   assert.equal(decode(other),null);
   state.sequence++;
   assert.equal(decode(packet),null);
+});
+
+test('V2 pins mode and capabilities. A stale route or profile cannot move an attachment',async()=>{
+  for (const patch of [{remoteV2:false},{pictures:false},{develop:false},{files:false},{shell:false},{harness:'cli'},
+                       {harness:'unknown'},{cwd:'D:/other'},{projectSettings:true},{mcpEnabled:true}]) {
+    const f=client();
+    Object.assign(f.state,{remoteV2:true,pictures:true,develop:true,files:true,shell:true});
+    const data=await f.read();
+    const request={...command(data,false,'[Image 1]'),formats:['png']};
+    Object.assign(f.state,patch);
+    f.state.revision++;
+    await assert.rejects(f.read(data));
+    await assert.rejects(f.post(data,request));
+    assert.ok(!f.calls.includes('ticket'));
+  }
+});
+
+test('V2 protects the complete attachment bundle and rejects manifests on text and native workers',()=>{
+  const {state,decode}=newWorker();
+  Object.assign(state,{remoteV2:true,pictures:true});
+  const media=[Buffer.from('private picture bundle').toString('base64')];
+  const req={...command(state,false,'[Image 1]'),formats:['png']};
+  for (const profile of [{},{remoteV2:true},{...state,harness:'cli'}])
+    assert.throws(()=>remoteCommand(req,profile));
+  for (const patch of [{type:['send']},{text:'[Image 2]'},{formats:['webp']},{formats:['png','png']},
+    {formats:'png'},{images:['file.png']},{paths:['file.png']},{media}])
+    assert.throws(()=>remoteCommand({...req,...patch},state));
+  for (const files of [undefined,[],[...media,...media]]) assert.throws(()=>sealCommand(req,state.remoteKey,state,files));
+  const packet=sealCommand(req,state.remoteKey,state,media);
+  assert.ok(!JSON.stringify(packet).includes(media[0]));
+  state.sequence=req.sequence;
+  assert.deepEqual(decode(packet),{...req,media});
+  state.pictures=false;
+  assert.equal(decode(packet),null);
+});
+
+test('V2 encrypts pending decisions and limits native CLI commands to native capabilities',()=>{
+  const {state,decode}=newWorker();
+  const turn={uuid:randomUUID()};
+  Object.assign(state,{remoteV2:true,develop:true,turns:[turn],state:'blocked',
+    approval:{turn:turn.uuid,id:randomUUID(),toolId:'toolu_123',expires:Date.now()+60000}});
+  const req={...command(state,false,undefined,state.approval,true),answers:{question:'delivery'}};
+  const {toolId,approval,allow,answers,...base}=req;
+  const config={...base,type:'configure',change:{mode:'plan'}};
+  delete config.uuid;
+  const cli={...state,harness:'cli'};
+  for (const op of [req,config]) {
+    assert.throws(()=>remoteCommand(op,cli));
+    assert.throws(()=>remoteCommand(op,{}));
+    const packet=sealCommand(op,state.remoteKey,state);
+    assert.ok(!JSON.stringify(packet).includes(approval) && !JSON.stringify(packet).includes('delivery'));
+    state.sequence=op.sequence;
+    assert.deepEqual(decode(packet),op);
+    state.harness='cli';
+    assert.equal(decode(packet),null);
+    delete state.harness;
+  }
+  for (const patch of [{allow:'yes'},{allow:false},{toolId:''},{answers:['value']},{answers:{q:55}},{answers:{q:'x'.repeat(8193)}}])
+    assert.throws(()=>remoteCommand({...req,...patch},state));
+  for (const change of [{},{mode:'plan',effort:'low'},{no:'unknown'},{model:5}])
+    assert.throws(()=>remoteCommand({...config,change},state));
+  remoteCommand({...base,type:'steer',text:draft},cli);
+  assert.throws(()=>remoteCommand({...base,type:'steer',text:draft},{}));
+});
+
+test('V2 restores remote tool output and media only under the pinned home',async()=>{
+  const f=restoredClient();
+  Object.assign(f.state,{remoteV2:true,pictures:true});
+  const file=route.home+'/data/timeline-terminal-chat/sdk/'+f.state.nativeId+'-'+randomUUID()+'-0.png';
+  Object.assign(f.state.turns[0],{text:'[Image 1]',images:[file],
+    tools:[{id:'old-tool',name:'Read',status:'ok',offset:0,input:{},output:'old contents'}]});
+  const data=await f.read();
+  assert.equal(data.turns[0].tools[0].output,'old contents');
+  for (const path of [file.replace(route.home,'D:/elsewhere'),file.replace(f.state.nativeId,randomUUID()),
+          file.replace('/sdk/','/sdk/../sdk/')]) {
+    f.state.turns[0].images=[path];
+    f.state.revision++;
+    await assert.rejects(f.read(data));
+  }
 });
 
 test('queue targets and stop UUIDs are part of each protected command',()=>{

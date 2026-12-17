@@ -7,7 +7,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {project,workerArgs,verifyRuntime,versions} from './launcher.mjs';
-import {changeOption,inspect,runtime,followTab,sdkTab,selectSession,sessionLabel,target} from '../../threads/mods/threads-new/sdk-launch.js';
+import {changeOption,inspect,loadRuntime,runtime,followTab,sdkTab,selectSession,sessionLabel,target} from '../../threads/mods/threads-new/sdk-launch.js';
 
 const home = 'C:/User Name/Herdr';
 const node = 'C:\\Program Files\\nodejs\\node.exe';
@@ -19,7 +19,7 @@ const space = {id:'sp123'};
 const place = target('thread',space,'D:\\My workspace\\$safe & test');
 const setup = () => ({...place,runtime:env,ready:true,key,sessions:[session]});
 
-test('an SDK tab must be local, in a known project, installed with a shell-safe executable', () => {
+test('local SDK tabs require a known project and a shell-safe executable', () => {
   assert.deepEqual(place,{space:'sp123',folder:'D:\\My workspace\\$safe & test'});
   for (const mode of ['delegate','space']) assert.equal(target(mode,space,place.folder),null);
   for (const row of [null,{}, {id:'sp1',machine:'devbox'}, {id:'cloud/sp1'}])
@@ -132,4 +132,60 @@ test('a failed upgrade preserves the installed pointer and does not run Claude',
     {cwd:folder,timeout:10000,windowsHide:true});
   assert.equal(result.status,1);
   assert.deepEqual(JSON.parse(fs.readFileSync(active,'utf8')),marker);
+});
+
+test('native launch resets SDK authority and shares no SDK opt-ins',()=>{
+  const cfg={cli:true,fixture:true};
+  const sdk={...setup(),runtime:{...env,cli:true}};
+  for(const flag of ['develop','trusted','mcp','save','peers']) changeOption(sdk,flag);
+  changeOption(sdk,'cli');
+  assert.equal(sdk.cli,true);
+  const tab=sdkTab(sdk,place,false);
+  assert.deepEqual(tab.argv.slice(2),['--run',key,'--cli']);
+  for(const flag of ['develop','trusted','mcp','save','peers']) {
+    assert.equal(sdk[flag],false);
+    assert.equal(sdkTab({...sdk,[flag]:true},place,false),null);
+  }
+  selectSession(sdk,session);
+  assert.deepEqual(sdkTab(sdk,place,false).argv.slice(-2),['--resume',session.id]);
+  for(const flag of ['develop','project-settings','mcp','save','allow-peers'])
+    assert.throws(()=>workerArgs(cfg,home,{run:key,cli:true,[flag]:true},key));
+  assert.throws(()=>workerArgs({...cfg,cli:false},home,{run:key,cli:true},key));
+  changeOption(sdk,'cli');
+  assert.equal(sdk.cli,false);
+  assert.ok(!sdkTab(sdk,place,true).argv.includes('--cli'));
+});
+
+test('remote preflight and launch never fall back to a local runtime or another alias',async()=>{
+  const machine='home-pc';
+  const folder='C:/Documents/Workspace';
+  const route={home:'D:/Remote',node,receiver:'D:/Remote/runtime/ssh-deliver.mjs'};
+  const reads=[];
+  const read=async(p,opt)=>{
+    reads.push([p,opt?.on]);
+    return JSON.stringify(opt?.on ? {...marker,cli:true} : {[machine]:route});
+  };
+  const installed=await loadRuntime(home,machine,read);
+  assert.deepEqual(reads,[
+    [home+'/data/timeline-terminal-chat/sdk-remotes.json',undefined],
+    [route.home+'/data/timeline-terminal-chat/runtime/current.json',machine]]);
+  const space={machine,id:machine+'/sp1'};
+  const current=target('thread',space,folder,machine);
+  const sdk={...current,runtime:installed,ready:true,key,sessions:[session]};
+  await inspect(sdk,async(exe,args,options)=>{
+    assert.equal(options.on,machine);
+    assert.equal(options.cwd,folder);
+    assert.equal(exe,node);
+    assert.deepEqual(args,[installed.script,'--probe','--remote']);
+    return {code:0,stdout:JSON.stringify({key,fixture:false,release:installed.release,sessions:[session]})};
+  });
+  assert.equal(target('thread',space,folder,'other'),null);
+  assert.equal(sdkTab(sdk,place,false),null);
+  changeOption(sdk,'cli');
+  assert.deepEqual(sdkTab(sdk,current,true).argv.slice(2),['--run',key,'--remote','--cli']);
+  assert.equal(await loadRuntime(home,'not-present',read),undefined);
+  assert.equal(await loadRuntime(home,'../no',read),undefined);
+  for(const bad of [{node:'node'},{home:'./bad'},{receiver:'C:/any.js'}]) {
+    await assert.rejects(()=>loadRuntime(home,machine,async()=>JSON.stringify({[machine]:{...route,...bad}})));
+  }
 });

@@ -21,6 +21,7 @@ DRIVER = """
       if (s?.ready && s.runtime?.fixture && req?.space === this.space && req?.id !== this.labId) {
         this.labId = req.id;
         switch (req.mode) {
+          case "cli": changeOption(s, "cli"); break;
           case "save": changeOption(s, "save"); break;
           case "tools":
             for (const key of ["develop", "trusted", "mcp"]) changeOption(s, key);
@@ -28,8 +29,8 @@ DRIVER = """
           case "history": s.history = true; break;
           case "resume": selectSession(s, s.sessions[0]); break;
           case "start":
-            if (s.develop) changeOption(s, "develop");
-            if (s.save || s.resume) this.start(false, cx);
+            if (s.develop && !req.development) changeOption(s, "develop");
+            if (s.cli || s.save || s.resume) this.start(false, cx);
             return;
         }
         cx.notify();
@@ -43,15 +44,23 @@ DRIVER = """
 
 
 class Launcher:
-    def __init__(self, core, home, read, save, wait):
+    def __init__(self, core, home, read, save, wait, machine=None, cli=False, development=False):
+        self.machine, self.cli, self.development = machine, cli, development
         self.core, self.home, self.save, self.wait = core, home, save, wait
         self.state = lambda: read(home / 'shared.json').get('lab.start', {})
-        assert core.session.startswith('tslab') and core.root.name.startswith(core.session + '-')
-        assert home == core.root / 'HERDR_APP_HOME'
-        subprocess.run([core.node, str(HERE / 'setup-sdk.mjs'), '--app-home', str(home),
-                        '--sdk-root', core.config['sdkRoot'], '--claude', core.config['claude'], '--fixture'],
-                       cwd=core.root, env=core.env, check=True, creationflags=FLAGS, timeout=15)
-        marker = read(home / 'data' / 'timeline-terminal-chat' / 'runtime' / 'current.json')
+        assert core.session.startswith('tslab') and home.name == 'HERDR_APP_HOME'
+        assert home.parent.name.startswith(core.session + '-')
+        if machine:
+            assert machine=='rtpeer' and core.root.name.startswith('tslab')
+        else:
+            assert home == core.root / 'HERDR_APP_HOME'
+            if cli:
+                from cli_proof import seed
+                seed(core)
+            subprocess.run([core.node, str(HERE / 'setup-sdk.mjs'), '--app-home', str(home),
+                            '--sdk-root', core.config['sdkRoot'], '--claude', core.config['claude'], '--fixture'],
+                           cwd=core.root, env=core.env, check=True, creationflags=FLAGS, timeout=15)
+        marker = read(core.root / 'HERDR_APP_HOME' / 'data' / 'timeline-terminal-chat' / 'runtime' / 'current.json')
         assert marker['fixture']
         script = home / 'mods' / 'threads-new' / 'main.js'
         source = script.read_text(encoding='utf8')
@@ -62,7 +71,8 @@ class Launcher:
 
     def start(self, do, run, snap, extra):
         previous = self.state().get('instance')
-        initial = do('space.new', folder=str(self.core.root), name='Workspace', tab='Terminal', focus=True)
+        initial = do('space.new', folder=str(self.core.root), name='Workspace', tab='Terminal', focus=True,
+                     **({'machine':self.machine} if self.machine else {}))
         space = initial['space']
 
         def ready():
@@ -73,7 +83,7 @@ class Launcher:
             return state.get('ready') and state.get('fixture')
 
         def act(mode):
-            req = dict(space=space, id=str(time.monotonic_ns()), mode=mode)
+            req = dict(space=space, id=str(time.monotonic_ns()), mode=mode, development=self.development)
             self.save(self.home / 'lab-sdk-start.json', req)
             if mode != 'start':
                 self.wait(lambda: self.state().get('action') == req['id'], 'New tab ' + mode)
@@ -83,7 +93,7 @@ class Launcher:
             if not spaces or spaces[0]['id'] != space or len(spaces[0]['tabs']) != 2:
                 return None
             tab = spaces[0]['tabs'][-1]
-            assert tab['active'] and tab['name'] == 'Claude SDK'
+            assert tab['active'] and tab['name'] == ('Claude Timeline' if self.cli else 'Claude SDK')
             return dict(space=space, tab=tab['id'], terminal=tab['terminals'][0]['terminal'])
 
         try:
@@ -94,17 +104,24 @@ class Launcher:
             # Also let Herdr populate its native agent chips and dismiss
             # the previous tab's completion toast before capturing this modal.
             time.sleep(8)
+            if self.cli:
+                act('cli')
+                snap('ssh-cli-launch' if self.machine else 'cli-launch')
             if '--resume' in extra:
                 act('history')
                 snap('launcher-sessions')
                 act('resume')
                 assert self.state()['selected'] == extra[-1]
                 snap('launcher-resume')
-            else:
+            elif not self.cli:
                 act('save')
                 snap('launcher-ready')
-                act('tools')
-                snap('launcher-tools')
+                if self.development:
+                    act('tools')
+                    snap('ssh-tools')
+                elif not self.machine:
+                    act('tools')
+                    snap('launcher-tools')
             act('start')
             return self.wait(opened, 'SDK tab start')
         except Exception:

@@ -184,11 +184,14 @@ function detailsPanel(request, t, pad) {
 
 export function sdkApproval(view, t, w) {
   const request = view.sdkData?.approval;
-  if (!request) return null;
+  if (!request || view.sdkData.harness === "cli") return null;
   const { name, input, path, expires } = request;
-  const develop = view.sdkData.develop === true && !view.sdkData.remoteText && !view.machine;
-  const known = reviewable(request, develop) && (!request.server || view.sdkData.mcpEnabled === true);
-  const active = () => request === view.sdkData?.approval && !view.sdkData.locked &&
+  const remote = view.machine && view.machine === view.sdkData.remoteMachine &&
+    view.sdkData.remoteText === true && view.sdkData.remoteV2 === true;
+  const routed = remote || (!view.sdkData.remoteText && !view.machine && !view.sdkData.remoteMachine);
+  const develop = view.sdkData.develop === true;
+  const known = routed && reviewable(request, develop) && (!request.server || view.sdkData.mcpEnabled === true);
+  const active = () => routed && request === view.sdkData?.approval && !view.sdkData.locked &&
     !view.sending && view.sourceReady() && Date.now() < request.expires;
   const file = known && (name === "Edit" || name === "Write");
   const compact = w < (file ? 345 : 330), pad = compact ? 8 : 12;
@@ -216,7 +219,7 @@ export function sdkApproval(view, t, w) {
       .child(label);
   };
   const verb = request.previous !== undefined ? "Replace file" : labels[name] || name;
-  const title = known ? verb : "Unrecognized request";
+  const title = (remote ? view.machine + " · " : "") + (known ? verb : "Unrecognized request");
   const scope = Date.now() >= expires ? "Request expired" : known ? summary(view, name, input) : "";
   const frame = v_flex().w(w).flex_none().pr(6).pt(3).pb(10);
   const footer = h_flex().w_full().flex_none().items_center().flex_wrap()

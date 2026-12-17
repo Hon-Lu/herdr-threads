@@ -17,7 +17,7 @@ import { pendingTurns } from './pending.mjs';
 
 const {values:args} = parseArgs({options:{
   develop:{type:'boolean'}, 'project-settings':{type:'boolean'}, mcp:{type:'boolean'},
-  save:{type:'boolean'}, resume:{type:'string'}, list:{type:'boolean'}, 'remote-text':{type:'boolean'},
+  save:{type:'boolean'}, resume:{type:'string'}, list:{type:'boolean'}, remote:{type:'boolean'}, 'remote-text':{type:'boolean'},
   shell:{type:'boolean'}, files:{type:'boolean'}, offline:{type:'boolean'}, live:{type:'boolean'}, 'app-home':{type:'string'},
   'allow-peers':{type:'boolean'}, claude:{type:'string'}, 'sdk-root':{type:'string'},
 }});
@@ -26,7 +26,7 @@ const address = process.env.HC_TERMINAL_ID;
 const remember = Boolean(args.save || args.resume !== undefined);
 if ((args.mcp && !args['project-settings']) || (args['project-settings'] && !args.develop))
   throw Error('MCP requires --project-settings, which requires --develop');
-if (args['remote-text'] && (args.files || args.shell || args.develop))
+if (args['remote-text'] && (args.remote || args.files || args.shell || args.develop))
   throw Error('Remote transport requires a separate text-only worker');
 if (args.save && args.resume !== undefined) throw Error('Use --save or --resume');
 const home = args['app-home'] || process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
@@ -59,9 +59,12 @@ const {data} = channel;
 const pending = pendingTurns(data);
 const media = pictures(home,data.session);
 const queuedMedia = new WeakMap();
-data.remoteText = Boolean(args['remote-text']);
+// Preserve the legacy, opt-in text preview. Only --remote advertises the
+// extended command policy, and only --develop/--files/--shell grant tools.
+data.remoteText = Boolean(args.remote || args['remote-text']);
+if (args.remote) data.remoteV2 = true;
 const decodeRemote = data.remoteText ? (await import('./remote-inbox.mjs')).remoteInbox(data) : null;
-data.pictures = !data.remoteText;
+data.pictures = !args['remote-text'];
 const cwd = lab?.work ?? process.cwd();
 data.develop = Boolean(args.develop);
 if (data.develop) data.cwd=cwd.replaceAll('\\','/');
@@ -69,7 +72,7 @@ data.projectSettings = Boolean(args['project-settings']);
 data.mcpEnabled = Boolean(args.mcp);
 data.files = data.develop || Boolean(args.files);
 data.shell = data.develop || Boolean(args.shell);
-const controls = data.remoteText ? null : localControls(data);
+const controls = args['remote-text'] ? null : localControls(data);
 const saved = remember ? await savedConversation({home,cwd,data,resume:args.resume,getSessionMessages,listSessions}) : null;
 const nativeId = saved?.id ?? data.session;
 const files = data.files || data.shell ? fileTools({cwd,data,active:()=>active,state,publish:channel.publish,log:(...args)=>log(...args)}) : null;
@@ -220,7 +223,7 @@ function poll() {
   if (r?.type==='steer' && steer(r)) return;
   let picture;
   if (r && Object.hasOwn(r,'formats')) {
-    if (!data.pictures || !['send','queue'].includes(r.type)) { channel.publish(); return; }
+    if (!data.pictures || Boolean(data.remoteV2) !== Object.hasOwn(r,'media') || !['send','queue'].includes(r.type)) { channel.publish(); return; }
     try { picture = media.receive(r); }
     catch { channel.publish(); return; }
   }
@@ -428,7 +431,7 @@ try {
   }
   state('idle');
   if (saved) log('Saved session',nativeId);
-  log('Timeline SDK',address+' · '+(offline?'offline':'live')+(data.files?' · file review':'')+(data.shell?' · shell review':'')+(data.remoteText?' · remote text':'')+' · READY');
+  log('Timeline SDK',address+' · '+(offline?'offline':'live')+(data.files?' · file review':'')+(data.shell?' · shell review':'')+(data.remoteV2?' · remote':data.remoteText?' · remote text':'')+' · READY');
   setInterval(poll,150);
   setInterval(channel.heartbeat,4000);
   for await (const m of runner) {

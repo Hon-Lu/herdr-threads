@@ -8,7 +8,7 @@ export const PROVIDERS = [claude];
 
 /** The provider for a terminal or agent (the first that owns any given), or null. */
 export const providerOf = (...xs) => {
-  if (xs.some(x => [x?.app, x?.report?.app, x?.status?.app].some(app => app === sdk.id || app === "timeline-sdk-remote"))) {
+  if (xs[0]?.labels?.["timeline.harness"] != null || xs.some(x => [x?.app, x?.report?.app, x?.status?.app].some(app => app === sdk.id || app === "timeline-sdk-remote"))) {
     const k = xs[0];
     return (k?.state ? sdkProcess(k) : sdk.owns(k)) ? sdk : null;
   }

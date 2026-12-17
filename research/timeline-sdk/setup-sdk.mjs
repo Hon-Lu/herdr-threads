@@ -8,6 +8,7 @@ import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import {verifyRuntime, versions} from './launcher.mjs';
+import {pluginFiles} from './cli-worker.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const json = file => JSON.parse(fs.readFileSync(file,'utf8'));
@@ -30,6 +31,11 @@ function copySources(folder,target,pattern) {
 
 async function smoke(config, release) {
   verifyRuntime(config);
+  if (config.hc) {
+    if (!path.isAbsolute(config.hc) || !fs.statSync(config.hc).isFile()) throw Error('Missing Herdr Core executable');
+    for (const part of pluginFiles) if (!fs.statSync(path.join(release,'research','timeline-sdk','claude-mod',part)).isFile())
+      throw Error('Missing Claude Code Mod files');
+  }
   const require = createRequire(path.join(config.sdkRoot,'package.json'));
   const sdk = await import(pathToFileURL(require.resolve('@anthropic-ai/claude-agent-sdk')).href);
   if (typeof sdk.query !== 'function' || typeof sdk.getSessionMessages !== 'function' || typeof sdk.listSessions !== 'function')
@@ -65,8 +71,11 @@ async function setup() {
     await smoke(config,release);
   } else {
     const id = randomUUID();
-    selected = {version:1,release:id,node:process.execPath,fixture:!!args.fixture};
-    const config = {...selected,home,sdkRoot:location(args['sdk-root']),claude:location(args.claude)};
+    const hc=(process.env.PATH||'').split(path.delimiter).filter(path.isAbsolute)
+      .map(dir=>path.join(dir,process.platform==='win32'?'hc.exe':'hc')).find(file=>fs.existsSync(file));
+    if (!hc) throw Error('Install Herdr Core on PATH before setup');
+    selected = {version:1,release:id,node:process.execPath,fixture:!!args.fixture,cli:true};
+    const config = {...selected,home,hc,sdkRoot:location(args['sdk-root']),claude:location(args.claude)};
     verifyRuntime(config);
     if (config.fixture && !/^tslab[a-f0-9]{11}$/.test(process.env.HC_SESSION)) throw Error('Use a disposable Core for fixtures');
     const release = path.join(runtime,id);
@@ -74,6 +83,11 @@ async function setup() {
     fs.mkdirSync(release,{mode:0o700});
     // Keep the original import tree. No source checkout is needed after setup.
     copySources(source,path.join(release,'research','timeline-sdk'),/\.mjs$/);
+    for (const part of pluginFiles) {
+      const dest=path.join(release,'research','timeline-sdk','claude-mod',part);
+      dir(path.dirname(dest));
+      fs.copyFileSync(path.join(source,'claude-mod',part),dest,fs.constants.COPYFILE_EXCL);
+    }
     const relative = path.join('threads','mods',name);
     for (const sub of ['','providers']) {
       copySources(path.join(source,'..','..',relative,sub),path.join(release,relative,sub),/\.m?js$/);

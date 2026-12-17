@@ -25,7 +25,7 @@ import { threads, currentThread, icon, programIcon, badge, watch, iconsFrom, mac
 import { isWindows, peekSoon, peek, inThreads, chatAgents, showChat } from "./actions.js";
 import { norm, here, place, listDirs, folderIndex, searchFolders } from "./folders.js";
 
-import { sdkHome, runtime, target, inspect, sdkTab, selectSession, followTab } from "./sdk-launch.js";
+import { loadRuntime, target, inspect, sdkTab, selectSession, followTab } from "./sdk-launch.js";
 import { sdkPicker } from "./sdk-picker.js";
 
 // The space and folder lists' height: they scroll inside it.
@@ -107,14 +107,7 @@ export default class NewThread extends View {
     this.focusInput();
     cx.timer.after(200, () => this.focusInput());
     if (checking()) return;
-    if (this.mode === "thread" && isWindows()) cx.spawn(async (cx) => {
-      const dir = appHome();
-      const text = await readTextFile(sdkHome(dir) + "/current.json").catch(() => null);
-      if (!text) return;
-      try { this.runtime = runtime(dir, text); }
-      catch { this.runtimeError = true; }
-      cx.notify();
-    });
+    this.loadTimeline(cx);
     if (this.mode === "space") this.addProject(cx);
     cx.spawn(async () => { this.fullscreen = await wantsFullscreen(); });
     this.loadAgents(cx);
@@ -169,10 +162,27 @@ export default class NewThread extends View {
     return name ? ["--settings", settingsFile(name)] : [];
   }
 
+  loadTimeline(cx) {
+    const revision = this.runtimeReview = (this.runtimeReview ?? 0) + 1;
+    this.runtime = null;
+    this.runtimeError = false;
+    if (this.mode !== "thread" || !isWindows()) return;
+    const on = this.on();
+    cx.spawn(async task => {
+      let env, failed = false;
+      try { env = await loadRuntime(appHome(), on, readTextFile); }
+      catch { failed = true; }
+      if (revision !== this.runtimeReview || on !== this.on()) return;
+      this.runtime = env;
+      this.runtimeError = failed;
+      task.notify();
+    });
+  }
+
   sdkTarget() {
     const space = spaces().find(s => s.id === this.space);
-    if (!space || this.on()) return null;
-    return target(this.mode, space, threads().find(x => x.space.id === space.id)?.cwd ?? space.folder);
+    if (!space) return null;
+    return target(this.mode, space, threads().find(x => x.space.id === space.id)?.cwd ?? space.folder, this.on());
   }
 
   openSDK(cx) {
@@ -189,7 +199,7 @@ export default class NewThread extends View {
         Object.assign(sdk, result);
       } catch {
         if (this.sdk !== sdk) return;
-        sdk.failure = "SDK unavailable. Run setup-sdk.ps1 -Check for this profile.";
+        sdk.failure = sdk.machine ? "Check the SSH connection and Timeline setup on " + sdk.machine + "." : "Timeline unavailable. Run setup-sdk.ps1 -Check for this profile.";
       }
       cx.notify();
     });
@@ -199,7 +209,7 @@ export default class NewThread extends View {
     if (this.sdk) {
       if (this.picking || this.busy || !this.sdk.ready || this.sdk.history) return;
       const tab = sdkTab(this.sdk, this.sdkTarget(), stay);
-      if (!tab) { this.error = "Folder changed. Select Timeline SDK again."; cx.notify(); return; }
+      if (!tab) { this.error = "Folder changed. Select Timeline again."; cx.notify(); return; }
       this.busy = true;
       if (stay || !inThreads()) {
         run("tab.new", tab);
@@ -263,6 +273,7 @@ export default class NewThread extends View {
 
   pickSpace(id, cx) {
     this.space = id; this.picking = false; this.error = null; this.sdk = null;
+    this.loadTimeline(cx);
     this.loadAgents(cx);
     this.focusInput();
     cx.notify();
@@ -734,15 +745,15 @@ export default class NewThread extends View {
               cx.notify();
             }).when(this.extra.has(a.key) && !delegate, (el) => el.border_color(t.accent).bg(t.accent + "1c").text_color(t.foreground))))
           .when(!!this.runtime && !!this.sdkTarget(), el => el.child(this.chip(t, "ag-sdk", !!sdk,
-            h_flex().gap(7).items_center().child(icon("bot-message-square", 15)).child("Timeline SDK"),
-            (_e, cx) => this.openSDK(cx)).tooltip("Start a local Claude SDK tab")))
+            h_flex().gap(7).items_center().child(icon("bot-message-square", 15)).child("Timeline"),
+            (_e, cx) => this.openSDK(cx)).tooltip("Open Claude Code with Timeline or start an SDK session")))
           .when(!sdk && !delegate && !term && (this.agents?.length ?? 0) > 1, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(this.extra.size ? `${this.extra.size + 1} tabs, one each` : "Shift+click: several at once"))))
         .when(term, (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
           .child(icon("terminal", 13, t.dim))
           .child(delegate ? "A shell under the main agent, opened in the panel: type into it there."
             : making ? "A shell in the new space: type into it there." : "A shell in the new tab: type into it there.")))
         .when(!!sdk, el => el.child(sdkPicker(this, t)))
-        .when(this.runtimeError && !!this.sdkTarget(), el => el.child(div().text_size(12).text_color(t.blocked).child("Invalid SDK configuration. Run setup-sdk.ps1 again.")))
+        .when(this.runtimeError && !!this.sdkTarget(), el => el.child(div().text_size(12).text_color(t.blocked).child(this.on() ? "Remote Timeline unavailable. Check SSH and the remote profile." : "Check Timeline setup in this profile.")))
         .when(!term && !sdk, (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
             .child(icon("message", 13, t.dim))
             .child(delegate ? "It opens in the panel: tell it what to do there." : "Tell it what to do in the agent itself, once it opens."))

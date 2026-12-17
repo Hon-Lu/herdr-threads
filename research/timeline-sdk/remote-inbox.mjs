@@ -1,4 +1,4 @@
-// Only an explicitly enabled, text-only worker owns a remote decryption key.
+// Only an explicitly enabled worker owns a remote decryption key.
 // Do not write the private key to the mailbox, CLI history or SDK transcript.
 import { createDecipheriv, generateKeyPairSync, privateDecrypt } from 'node:crypto';
 import { remoteCommand } from '../../threads/mods/timeline-terminal-chat/providers/sdk-remote.js';
@@ -8,8 +8,10 @@ export function remoteInbox(data) {
   data.remoteKey = publicKey.export({type:'spki',format:'der'}).toString('base64url');
   return outer => {
     try {
-      if (outer?.type!=='remote' || typeof outer.box!=='string' || outer.box.length>60000 ||
-          data.remoteText!==true || data.files!==false || data.pictures!==false || data.shell!==false ||
+      const extended = data.remoteV2 === true;
+      if (outer?.type!=='remote' || typeof outer.box!=='string' ||
+          outer.box.length>(extended && data.pictures ? 7600000 : 60000) ||
+          data.remoteText!==true || (!extended && (data.files!==false || data.pictures!==false || data.shell!==false)) ||
           outer.session!==data.session || outer.address!==data.address || outer.pid!==data.pid ||
           outer.sequence!==data.sequence) return null;
       const parts = outer.box.split('.');
@@ -24,7 +26,13 @@ export function remoteInbox(data) {
       decoder.setAAD(Buffer.from(parts[0]));
       decoder.setAuthTag(tag);
       const req = JSON.parse(Buffer.concat([decoder.update(body),decoder.final()]).toString('utf8'));
-      remoteCommand(req);
+      const {media} = req;
+      delete req.media;
+      remoteCommand(req,data);
+      if (req.formats) {
+        if (!Array.isArray(media) || media.length !== req.formats.length) return null;
+        req.media = media;
+      } else if (media !== undefined) return null;
       if (req.type!==outer.op ||
           !['id','pid','session','address','at','sequence','uuid'].every(k=>req[k]===outer[k])) return null;
       return req;

@@ -1,4 +1,4 @@
-// Local SDK controls use the current worker's own capabilities. No CLI catalog,
+// SDK controls use the current worker's own capabilities. No CLI catalog,
 // terminal command or saved setting is an authority for this session.
 import { EFFORTS, MODE_LIST, menuItems, menuOf } from "./menus.js";
 
@@ -8,23 +8,26 @@ const named = s => typeof s === "string" && /^[\w.:-]{1,160}$/.test(s);
 
 function controls(view) {
   const d = view.sdkData;
-  if (!view.p?.sdk || view.machine || !d?.session || d.remoteText || d.remoteMachine || d.machine) return null;
+  if (!view.p?.sdk || !d?.session || d.machine) return null;
+  if (view.machine || d.remoteMachine || d.remoteText) {
+    if (!view.machine || view.machine !== d.remoteMachine || d.remoteText !== true || d.remoteV2 !== true) return null;
+  }
   return d.controls && typeof d.controls === "object" ? d.controls : null;
 }
 
 function ready(view) {
   return !!controls(view) && !view.readError && view.sourceReady() && !view.sending &&
-    !view.sdkData.locked && !view.sdkData.approval && !view.sdkData.configuring;
+    !view.sdkData.locked && !view.sdkData.approval && !view.sdkData.configuring && !view.sdkData.nativeWait;
 }
 
 export function sdkCanChange(view) {
-  return ready(view) && !view.sdkData.queue?.length && ["idle", "done"].includes(view.status);
+  return ready(view) && view.sdkData.harness !== "cli" && !view.sdkData.queue?.length && ["idle", "done"].includes(view.status);
 }
 
 export function sdkCanSteer(view) {
   const active = view.sdkData?.turns?.at(-1);
   return controls(view)?.steer === true && view.status === "working" && !view.sdkData.queuePaused &&
-    !view.sdkData.steering && active?.role === "user" && !active.stop &&
+    !view.sdkData.steering && active?.role === "user" && !active.stop && !active.stagedAt && (active.followups?.length ?? 0) < 8 &&
     ready(view) && !view.excerpt && !view.images?.length && !!view.text().trim() && !/^[!/]/.test(view.text().trimStart());
 }
 
@@ -53,6 +56,19 @@ function commands(c) {
   }));
 }
 
+// Only the current Claude Mod's whitelisted commands run from Timeline.
+// A CLI shortcut may require a dialog or a real key. Preserve the draft.
+export function cliPrompt(view, text) {
+  const data = view.sdkData;
+  if (data?.harness !== "cli") return null;
+  if (data.nativeWait && data.state !== "working") return data.nativeWait;
+  const first = text.trimStart().split(/\s/, 1)[0];
+  if (first.startsWith("!")) return "Run shell shortcuts in Claude Code.";
+  if (first.startsWith("/") && !rows(controls(view)?.commands).some(c => named(c?.name) && "/" + c.name === first))
+    return "Use this command in Claude Code. Your draft stays here.";
+  return null;
+}
+
 function limits(c) {
   const list = [];
   for (const [type, key] of [["five_hour", "5h"], ["seven_day", "7d"]]) {
@@ -61,6 +77,13 @@ function limits(c) {
     if (item) list.push({ key, pct: Math.min(100, Math.round(item.utilization * 100)), resetsAt: item.resetsAt * 1000 });
   }
   return list;
+}
+
+function nativeLabel(model) {
+  const m = /^(?:claude-)?(opus|sonnet|haiku|fable)(?:-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?)?$/i.exec(model);
+  if (!m) return model;
+  const name = m[1][0].toUpperCase() + m[1].slice(1);
+  return name + (m[2] ? " " + m[2] + (m[3] ? "." + m[3] : "") : "");
 }
 
 export function sdkStatus(view) {
@@ -76,7 +99,7 @@ export function sdkStatus(view) {
   }));
   const running = tasks.filter(x => x.running).length;
   const mcp = rows(c.mcp).filter(x => label(x?.name)).map(x => ({ name: label(x.name), status: label(x.status) || "unknown" }));
-  return { model, effort: label(c.effort), mode: c.mode, hasModel: !!(items.length || efforts.length),
+  return { model: view.sdkData.harness === "cli" ? nativeLabel(model) : model, effort: label(c.effort), mode: c.mode, hasModel: !!(items.length || efforts.length),
     hasMode: modes(c).length > 0, usage, pct, limits: limits(c), tasks, running, mcp };
 }
 
@@ -127,7 +150,7 @@ export function sdkChoose(view, menu, key, index, cx) {
 }
 
 export function sdkStopTask(view, menu, target, cx) {
-  if (menu?.kind !== "sdkTasks" || !current(view, menu) || !ready(view)) return;
+  if (view.sdkData?.harness === "cli" || menu?.kind !== "sdkTasks" || !current(view, menu) || !ready(view)) return;
   if (!sdkStatus(view).tasks.some(task => task.id === target.id && task.run === target.run && task.running)) return;
   view.sdkConfigure({ stopTask: target.id }, cx);
 }

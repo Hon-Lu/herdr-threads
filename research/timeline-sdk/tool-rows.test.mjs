@@ -49,7 +49,7 @@ function card(name, values, width = 226, flags = {}, meta = {}) {
     (box, box, box, box, () => 'mono', x => x, { body: () => 14, ui: () => 13, meta: () => 12, tiny: () => 11 }, { radius: {} }, {}, developmentTool);
   const approval = { id: 'one', name, path: 'C:/test/' + input.file_path, expires: Date.now() + 60000,
     input: ['Edit','Write','Read'].includes(name) ? { file_path: input.file_path, ...values } : values, ...meta };
-  const view = { p:{name:"Claude"}, sdkData: { approval, ...flags }, sourceReady: () => true, sdkDecide: (a, answer, cx, extra) => decisions.push(extra ? [a,answer,extra] : [a,answer]),
+  const view = { p:{name:"Claude"}, machine:flags.remoteMachine, sdkData: { approval, ...flags }, sourceReady: () => true, sdkDecide: (a, answer, cx, extra) => decisions.push(extra ? [a,answer,extra] : [a,answer]),
     stopTurn: () => decisions.push('stop') };
   // Read the rendered order even when footer or header nodes are built in advance.
   const text = node => typeof node === 'string' ? [node] : node.nodes.flatMap(text);
@@ -237,4 +237,17 @@ test('answer choice cards require explicit selections for every question and a s
   c.render();
   c.click('allow');
   assert.equal(c.decisions.length,1);
+});
+
+test('remote reviews identify the target and require an advanced matching transport', () => {
+  for (const [name,input] of [['Bash',{command:'npm test'}],['Write',{content:'new'}]]) {
+    const c = card(name,input,500,{develop:true,remoteMachine:'lab',remoteText:true,remoteV2:true});
+    assert.ok(c.children.some(s=>s.startsWith('lab · ')));
+    c.click('allow');
+    assert.deepEqual(c.decisions,[[c.approval,true]]);
+    c.view.machine = 'elsewhere';
+    c.render();
+    c.click('allow');
+    assert.equal(c.decisions.length,1);
+  }
 });

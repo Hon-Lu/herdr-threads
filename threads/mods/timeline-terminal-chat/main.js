@@ -8,7 +8,7 @@ import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
 import { sdkTyped, sdkPick, sdkChoose, sdkKey, sdkEnter } from "./sdk-controls.js";
-import { sdkProcess } from "./providers/sdk.js";
+import { sdkProcess, cliBinding, remoteSDKPicture } from "./providers/sdk.js";
 import { stepSDK, dispatchSDK } from "./sdk-controller.js";
 import { sdkApproval } from "./sdk-tools.js";
 import { menuItems, menuOf, fileItems, placeholders, modelReceipts, modelChoices, stepAt, MODE_LIST } from "./menus.js";
@@ -31,7 +31,7 @@ import { checkFileBatch, withFileRows } from "./file-links.js";
 import { DraftPictures, clipboardCommand, pastedPath } from "./draft-pictures.js";
 import { localImage, imageSize, fitScale, stepFrom, clampPan, zoomAt, frameBox, pageTo } from "./pics.js";
 import { initReading, preferences, readingKey } from "./reading.js";
-import { composer, preparePanels, endButton, slashMenu, atMenu, askDrawer, approval, planCard, queued, otherDialog } from "./composer.js";
+import { composer, sdkTerminalPrompt, preparePanels, endButton, slashMenu, atMenu, askDrawer, approval, planCard, queued, otherDialog } from "./composer.js";
 
 const QUEUE = "timeline-terminal-chat.queue";
 const SEND_WINDOW = 10000;
@@ -168,6 +168,7 @@ export default class TimelineTerminalChat extends View {
     this.scope = {}; this.sessionKey = null; this.sourceIssue = "Checking the Claude Code session…";
     this.sdkData = null;
     this.sdkPast = null;
+    this.sdkPrompt = this.sdkDismissed = null;
     this.sess = null; this.log = null; this.loading = false; this.filesLoading = false;
     this.askPending = false; this.askSubmitting = false; this.verifiedPid = null;
     this.selection = null; this.excerpt = null; this.folded = new Set(); this.hoverRail = null; this.pageRows = [];
@@ -237,7 +238,8 @@ export default class TimelineTerminalChat extends View {
     if (!k || k.address !== this.addr || !validAddress(k.address) || k.state !== "live") return null;
     if (k.machine != null && k.machine !== this.machine) return null;
     const app = k.report?.app ?? k.status?.app ?? k.app;
-    if (app === "timeline-sdk" || app === "timeline-sdk-remote") return sdkProcess(k) ? providerOf(k) : null;
+    if (k.labels?.["timeline.harness"] != null || app === "timeline-sdk" || app === "timeline-sdk-remote")
+      return sdkProcess(k) ? providerOf(k) : null;
     if (embeddedSDK(this.where) || (app && app !== "claude-code")) return null;
     if (k.foreground?.name && !/(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(k.foreground.name)) return null;
     return providerOf(k, k.report);
@@ -245,7 +247,7 @@ export default class TimelineTerminalChat extends View {
 
   terminalPid(k, confirmed = null) {
     if (!this.terminalProvider(k)) return null;
-    const pid = k.foreground?.pid ?? k.pid ?? confirmed;
+    const pid = k.labels?.["timeline.harness"] != null ? cliBinding(k)?.pid : k.foreground?.pid ?? k.pid ?? confirmed;
     return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
   }
 
@@ -260,6 +262,8 @@ export default class TimelineTerminalChat extends View {
     if (this.paused || this.sourceIssue || this.readError || !this.sess?.id || wanted(this.where) !== this.addr) return false;
     const k = terminals().find((x) => x.address === this.addr);
     if (Boolean(this.sess.sdk) !== Boolean(this.terminalProvider(k)?.sdk)) return false;
+    if (this.sess.sdk && (k.labels?.["timeline.harness"] != null || this.sdkData?.harness === "cli") &&
+        (this.sdkData?.harness !== "cli" || cliBinding(k)?.session !== this.sess.id)) return false;
     return this.terminalPid(k, this.verifiedPid) === this.sess.pid;
   }
 
@@ -342,7 +346,7 @@ export default class TimelineTerminalChat extends View {
     let k = terminals().find((x) => x.address === addr);
     // Some terminal lists omit process details. A live Claude still needs an
     // authoritative PID from hc get before it can be matched to a log.
-    const needDetails = this.terminalProvider(k) && k.foreground?.pid == null && k.pid == null;
+    const needDetails = this.terminalProvider(k) && !k.labels?.["timeline.harness"] && k.foreground?.pid == null && k.pid == null;
     if (needDetails) {
       k = await this.terminalDetails(addr);
       if (this.loop !== loop || this.ticking !== tick || this.scope !== scope || this.paused || wanted(this.where) !== addr) return;
@@ -367,11 +371,13 @@ export default class TimelineTerminalChat extends View {
     }
     this.p = providerOf(k, k.report);
     if (this.p.sdk) {
+      const binding = cliBinding(k);
+      if (this.diagrams.waiting) cx.spawn(async task => { if (await this.diagrams.run()) task.notify(); });
       return stepSDK(this, cx, dataDir(), addr, pid, () => {
         if (this.loop !== loop || this.ticking !== tick || this.scope !== scope || this.paused || wanted(this.where) !== addr) return false;
         const live = terminals().find(x => x.address === addr);
-        return sdkProcess(live) && live.foreground.pid === pid;
-      });
+        return sdkProcess(live) && this.terminalPid(live) === pid && cliBinding(live)?.session === binding?.session;
+      }, binding);
     }
     // /clear and /resume may change sessions without changing the terminal or even the PID.
     const cwd = k.foreground?.cwd ?? k.cwd;
@@ -917,7 +923,7 @@ export default class TimelineTerminalChat extends View {
   /** What the empty box says: what a message does now (queue, decline, answer, keep planning). */
   placeholderNow() {
     if (this.p?.sdk) return this.status === "working"
-      ? (this.sdkData?.controls?.steer && this.mw >= fs(510) ? "working" : "compactWorking") : "idle";
+      ? (this.sdkData?.controls?.steer && !this.sdkData.nativeWait && this.mw >= fs(510) ? "working" : "compactWorking") : "idle";
     const short = this.mw > 0 && this.mw < fs(510);
     if (this.status === "blocked" && this.dialog) {
       if (this.askPending) return short ? "compactAsk" : "ask";
@@ -1002,12 +1008,14 @@ export default class TimelineTerminalChat extends View {
       let draft = contentToMessage(d.content);
       for (const p of typing.reverse()) draft = prependDraft(p, draft);
       drafts.set(this.sessionKey, { ...draft, excerpt: d.excerpt });
-    } else if (d.content.text || d.editing != null || d.excerpt) drafts.set(this.sessionKey, d);
+    } else if (this.sdkPrompt?.restore) drafts.set(this.sessionKey, { ...d, sdkPrompt: this.sdkPrompt });
+    else if (d.content.text || d.editing != null || d.excerpt) drafts.set(this.sessionKey, d);
     else drafts.delete(this.sessionKey);
   }
 
   takeDraft(cx) {
     const d = drafts.get(this.sessionKey);
+    if (d?.sdkPrompt && this.sess?.sdk) this.sdkPrompt = d.sdkPrompt;
     if (d?.content) this.restoreSnapshot(d, cx);
     else { this.excerpt = d?.excerpt ?? null; this.setText(d?.text ?? "", cx, d?.images ?? []); }
   }
@@ -1115,7 +1123,13 @@ export default class TimelineTerminalChat extends View {
     const v = this.slash ? this.single.value() : this.input.value();
     if (this.histAt >= 0 && !this.slash && v === this.histText) return;
     this.endHistory();
-    if (this.p?.sdk) { this.syncImages(); if (this.sdkData?.controls) sdkTyped(this, cx, path); cx.notify(); return; }
+    if (this.p?.sdk) {
+      if (!this.sdkPrompt?.restore) this.sdkPrompt = null;
+      this.syncImages();
+      if (this.sdkData?.controls) sdkTyped(this, cx, path);
+      cx.notify();
+      return;
+    }
     if (!path && !this.answering() && !this.excerpt && !this.slash && !this.input.content().tokens?.length && /^\/[^\s\n]*$/.test(v)) {
       this.slash = true; this.single.set_value(v); this.single.set_selected_range({ start: v.length, end: v.length }); this.input.set_value("");
       const current = this.currentTarget();
@@ -2378,7 +2392,15 @@ export default class TimelineTerminalChat extends View {
     this.note = null;
   }
 
+  cliAttachment(cx) {
+    if (this.sdkData?.harness !== "cli") return false;
+    this.sdkPrompt = { ...this.sdkPrompt, message: "Attach files or paste pictures in Claude Code. Your draft stays here." };
+    cx.notify();
+    return true;
+  }
+
   pasteImage(cx) {
+    if (this.cliAttachment(cx)) return;
     if (this.p?.sdk && (!this.sdkData?.pictures || this.images.length >= 4)) {
       this.note = "This session cannot attach another picture."; cx.notify(); return;
     }
@@ -2393,18 +2415,23 @@ export default class TimelineTerminalChat extends View {
   dropped(paths, cx) {
     if (!paths?.length || this.uploading || !this.sourceReady()) return;
     if (this.p?.sdk) {
+      if (this.cliAttachment(cx)) return;
       const pictures = paths.filter(p => /\.(png|jpe?g)$/i.test(p));
-      if (this.machine || !this.sdkData?.pictures || this.images.length + pictures.length > 4) {
-        this.note = "Attach up to four PNG or JPEG pictures in a local session."; cx.notify(); return;
+      if ((this.machine && !this.sdkData?.remoteV2) || !this.sdkData?.pictures || this.images.length + pictures.length > 4) {
+        this.note = this.sdkData?.pictures ? "Attach up to four PNG or JPEG pictures." : "Pictures are disabled for this session."; cx.notify(); return;
       }
       if (pictures.length !== paths.length) {
+        if (this.machine) {
+          this.note = "Only PNG or JPEG uploads. Mention project files by their path on " + this.machine + ".";
+          cx.notify(); return;
+        }
         if (!this.sdkData.develop) {
           this.note = "Enable Tools in a new SDK tab to mention project files."; cx.notify(); return;
         }
         return this.startAttachment(paths, cx, { sdkFiles: true });
       }
     }
-    if (this.machine) return this.startAttachment(paths, cx);
+    if (this.machine && !this.p?.sdk) return this.startAttachment(paths, cx);
     for (const p of paths) IMAGE_EXT.test(p) ? this.addImage(p, cx) : this.addFile(p, cx);
     this.focusInput(); cx.notify();
   }
@@ -2414,7 +2441,10 @@ export default class TimelineTerminalChat extends View {
   // the pending send. A lost reply must never trigger a second upload.
   startAttachment(paths, cx, { clipboard, replace, sdkFiles } = {}) {
     if (!paths.length || this.uploading || !this.sourceReady() || this.search) return;
-    const { editing, addr, machine, input } = this, target = this.currentTarget();
+    const { editing, addr, input } = this, target = this.currentTarget();
+    // SSH SDK attachments travel only when sending via the authenticated
+    // relay. Keep the draft on this computer until the user submits it.
+    const machine = this.p?.sdk ? null : this.machine;
     const job = this.attachment = { replace, submit: null };
     const current = () => this.attachment === job && target() && this.editing === editing &&
       input === this.input && (!replace || (!this.slash && input.value() === replace.text));
@@ -2490,7 +2520,8 @@ export default class TimelineTerminalChat extends View {
     const current = this.currentTarget(), editing = this.editing;
     if (!current()) return;
     cx.spawn(async (cx) => {
-      const prompt = this.p?.sdk && this.sdkData?.develop ? "Add project path or attach picture"
+      const prompt = this.p?.sdk && this.machine ? "Attach PNG or JPEG to " + this.machine
+        : this.p?.sdk && this.sdkData?.develop ? "Add project path or attach picture"
         : this.machine ? "Upload to " + this.machine : "Attach";
       const ps = await pickFiles({ prompt, multiple: true });
       if (current() && editing === this.editing && ps?.length) this.dropped(ps, cx);
@@ -2500,7 +2531,7 @@ export default class TimelineTerminalChat extends View {
   // GPUI images require an app-relative file. A view owns only the copies it
   // created, even when another window shows the same session and path.
   draftPicture(path, upload) {
-    const machine = this.machine;
+    const machine = this.p?.sdk ? null : this.machine;
     if (this.paused || !this.images.includes(path) ||
         !localImage(path, machine ? this.sess?.platform : window()?.platform, "")) return {};
     if (!this.draftPics) {
@@ -2529,15 +2560,14 @@ export default class TimelineTerminalChat extends View {
     }
     const paths = this.images.filter(path => this.draftPicture(path).rel);
     const at = this.images.slice(0, i).filter(path => this.draftPicture(path).rel).length;
-    this.openPreview(paths, at, cx, null, Object.fromEntries(paths.map(path => [path, this.draftPicture(path).size])));
-    if (this.preview) this.preview.draft = true;
+    this.openPreview(paths, at, cx, null, Object.fromEntries(paths.map(path => [path, this.draftPicture(path).size])), true);
   }
 
   releasePictures() {
     this.cancelAttachment();
     this.draftHover = this.pictureOffer = null;
     const drafts = this.draftPics?.keep([]);
-    this.draftPics = null;
+    this.draftPics = this.sdkUploads = null;
     const old = this.pictureCache;
     this.pictureCache = new Map();
     const work = [drafts];
@@ -2555,12 +2585,15 @@ export default class TimelineTerminalChat extends View {
     if (!this.machine || !this.sess || !localImage(path, this.sess.platform, "")) return null;
     const cache = this.pictureCache, machine = this.machine;
     if (this.paused) return null;
+    if (this.sess.sdk && (this.sdkData?.remoteMachine !== machine || this.sdkData?.session !== this.sess.id ||
+        !remoteSDKPicture(this.sdkData, path))) return null;
     const old = cache.get(path);
     if (old && (!old.retry || Date.now() < old.retry)) return old;
     const pic = { rel: null, size: null };
     cache.set(path, pic);
     pic.ready = (async () => {
-      const bytes = await remotePicture(machine, path, () => cache === this.pictureCache, this.yieldPicture);
+      const submitted = this.sess.sdk ? this.sdkUploads?.get(path) : null;
+      const bytes = submitted ?? await remotePicture(machine, path, () => cache === this.pictureCache, this.yieldPicture);
       if (!bytes || cache !== this.pictureCache) return;
       const size = imageSize(bytes);
       if (!size || size.w * size.h > 64000000) return;
@@ -2571,6 +2604,7 @@ export default class TimelineTerminalChat extends View {
       try {
         await writeFile(file, bytes);
         if (cache !== this.pictureCache) return;
+        if (submitted) this.sdkUploads?.delete(path);
         pic.file = file;
         pic.rel = "data/timeline-terminal-chat/thumbs/" + name;
         pic.size = size; this.redraw = true;
@@ -2578,7 +2612,10 @@ export default class TimelineTerminalChat extends View {
         if (!pic.file) await unlink(file).catch(() => null);
       }
     })().catch(() => null).finally(() => {
-      if (!pic.rel) pic.retry = Date.now() + 30000;
+      if (!pic.rel) {
+        pic.retry = Date.now() + 30000;
+        if (cache === this.pictureCache && this.sess?.sdk) this.redraw = true;
+      }
     });
     return pic;
   }
@@ -2623,15 +2660,16 @@ export default class TimelineTerminalChat extends View {
 
   /** Pictures shown large over the chat (Esc, a click outside or × closes; ‹ › between them;
    *  Ctrl+wheel or − ＋ zoom, a drag or the wheel moves a zoomed one; keys in previewKey). `sizes`: known sizes by path. */
-  openPreview(paths, at, cx, label = null, sizes = null) {
-    const remote = this.machine && label !== "Mermaid";
+  openPreview(paths, at, cx, label = null, sizes = null, draft = false) {
+    const remote = this.machine && label !== "Mermaid" && !(this.p?.sdk && draft);
     const safe = p => remote ? localImage(p, this.sess?.platform, "") : localImage(p, window()?.platform, dataDir());
     if (!safe(paths?.[at])) return;
     const list = paths.filter(safe);
     at = paths.slice(0, at).filter(safe).length;
-    this.preview = { paths: list, at: Math.min(at, list.length - 1), label, scale: null, dx: 0, dy: 0, sizes: new Map(Object.entries(sizes ?? {})), drag: null };
+    this.preview = { draft, paths: list, at: Math.min(at, list.length - 1), label, scale: null, dx: 0, dy: 0, sizes: new Map(Object.entries(sizes ?? {})), drag: null };
     const pv = this.preview;
     for (const p of list) if (!pv.sizes.has(p)) cx.spawn(async (cx) => {
+      if (remote && this.sess?.sdk && this.pictureCache.get(p)?.retry) this.pictureCache.delete(p);
       const pic = remote && this.remotePic(p);
       if (pic) await pic.ready;
       const size = remote ? pic?.size : await readFile(p).then(imageSize).catch(() => null);
@@ -3454,7 +3492,8 @@ export default class TimelineTerminalChat extends View {
       .when(Boolean(this.filePicker), r => r.child(fileChoices(this, t)))
       .when(Boolean(this.preview), r => r.child(this.previewLayer(t)));
     const blocked = this.held() && this.dialog;
-    const tail = this.p?.sdk ? sdkApproval(this, t, w) : blocked
+    const terminalPrompt = this.p?.sdk && sdkTerminalPrompt(this, t, w);
+    const tail = this.p?.sdk ? terminalPrompt ?? sdkApproval(this, t, w) : blocked
       ? (this.askPending ? null : this.dialogKind === "plan" ? planCard(this, t, w) : this.dialogKind === "permission" ? approval(this, t, w) : otherDialog(this, t, w))
       : null;
     // A chip's menu is its card over the chip (composer.js); the / and @ menus are drawers.
@@ -3473,7 +3512,7 @@ export default class TimelineTerminalChat extends View {
       .when(this.waitingForPrompt && !this.held() && !!this.queue().length, v => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted)
         .child(icon("clock", 12)).child(div().flex_1().min_w(0).child("Waiting for the terminal prompt"))
         .child(div().id("prompt-terminal").cursor_pointer().underline().on_click((_e, cx) => this.toTerminal(cx)).child("Show terminal"))))
-      .when(Boolean(this.readError) && hasRows, (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12))
+      .when(Boolean(this.readError) && hasRows && !terminalPrompt, (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12))
         .child(div().flex_1().min_w(0).truncate().child(`Can't read new messages: ${this.readError} · trying again`))))
       .when(Boolean(this.note), (v) => v.child(h_flex().w(w).pb(8).gap(6).items_center().text_size(TS.meta()).text_color(t.muted).child(icon("circle-alert", 12)).child(div().flex_1().min_w(0).child(this.note))
         .child(div().id("note-x").cursor_pointer().text_color(t.dim).on_click((_e, cx) => { this.note = null; cx.notify(); }).child(icon("x", 12)))))

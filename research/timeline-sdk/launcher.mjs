@@ -46,8 +46,11 @@ export function workerArgs(config, home, args, key) {
   requireCondition(!args.save || args.resume === undefined, 'Choose a new or saved session');
   requireCondition(!args['project-settings'] || args.develop, 'Enable development tools first');
   requireCondition(!args.mcp || args['project-settings'], 'Enable trusted project settings first');
+  requireCondition(!args.cli || (config.cli && !args.mcp && !args['project-settings'] && !args.develop &&
+    !args['allow-peers'] && !args.save),'Native Claude Code manages tools, settings and history');
   const flags = config.fixture ? ['--offline'] : ['--live','--sdk-root',config.sdkRoot,'--claude',config.claude];
   flags.push('--app-home',home);
+  if (args.remote) flags.push('--remote');
   if (args.resume !== undefined) {
     // The worker checks native ownership in the selected folder under its lock.
     requireCondition(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(args.resume),'Invalid Claude session ID');
@@ -59,7 +62,7 @@ export function workerArgs(config, home, args, key) {
 
 async function main() {
   const {values:args} = parseArgs({options:{
-    probe:{type:'boolean'},run:{type:'string'},resume:{type:'string'},
+    cli:{type:'boolean'},remote:{type:'boolean'},probe:{type:'boolean'},run:{type:'string'},resume:{type:'string'},
     save:{type:'boolean'},develop:{type:'boolean'},'project-settings':{type:'boolean'},
     mcp:{type:'boolean'},'allow-peers':{type:'boolean'},
   }});
@@ -73,7 +76,7 @@ async function main() {
     same(home,config.home),'Runtime changed. Reopen New tab');
   verifyRuntime(config);
   const cwd = project(home,config,process.cwd());
-  const key = createHash('sha256').update(JSON.stringify([home,config.release,cwd,config.fixture])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([home,config.release,cwd,config.fixture,!!args.remote])).digest('hex');
   if (args.probe) {
     requireCondition(args.run === undefined,'Choose one operation');
     // This short-lived process only lists native session metadata for New tab.
@@ -86,6 +89,10 @@ async function main() {
     return;
   }
   const flags = workerArgs(config,home,args,key);
+  if (args.cli) {
+    const {runCLI}=await import('./cli-worker.mjs');
+    return runCLI(config,args);
+  }
   process.argv = [process.execPath,path.join(here,'alpha.mjs'),...flags];
   await import('./alpha.mjs');
 }

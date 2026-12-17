@@ -74,6 +74,29 @@ test('saved history keeps exactly the submitted blocks if queued sidecars change
   assert.deepEqual(rendered.rows[0].images,files);
 });
 
+test('a remote image bundle never replaces or deletes a collision and rolls back partial staging',t=>{
+  const {req,dir,media}=fixture(t);
+  const encoded=png.toString('base64');
+  Object.assign(req,{formats:['png','png'],text:'[Image 1][Image 2]',media:[encoded,encoded]});
+  const [first,second]=picturePaths(dir,req);
+  fs.writeFileSync(second,'untouched');
+  assert.throws(()=>media.receive(req),{code:'EEXIST'});
+  assert.ok(!fs.existsSync(first));
+  media.close();
+  assert.equal(fs.readFileSync(second,'utf8'),'untouched');
+  fs.unlinkSync(second);
+  for (const bytes of [undefined,'bad',encoded+'!','file.png']) {
+    req.media[1]=bytes;
+    assert.throws(()=>media.receive(req));
+    assert.ok(!fs.existsSync(first) && !fs.existsSync(second));
+  }
+  req.media[1]=encoded;
+  const staged=media.receive(req);
+  assert.deepEqual(fs.readFileSync(second),png);
+  staged.discard();
+  assert.ok(!fs.existsSync(first) && !fs.existsSync(second));
+});
+
 test('history creation never overwrites an existing file or leaves a partial batch',async t=>{
   const {stage,req,dir,media} = fixture(t);
   req.text='[Image 1][Image 2]';

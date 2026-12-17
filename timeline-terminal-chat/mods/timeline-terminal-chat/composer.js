@@ -520,7 +520,7 @@ function sdkActivity(view, t, w, info) {
       .child(h_flex().w_full().gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().tooltip(task.description).child(task.description))
         .child(div().text_color(task.running ? c.live : task.status === "failed" ? c.failed : t.muted).child(task.status))
-        .when(task.running && !view.sending && !view.sdkData.approval && !view.sdkData.locked,
+        .when(task.running && view.sdkData.harness !== "cli" && !view.sending && !view.sdkData.approval && !view.sdkData.locked,
           h => h.child(div().id("sdk-stop-task-" + i).p(4).rounded(R.xs).cursor_pointer().hover(s => s.bg(c.selected))
             .tooltip("Stop this task").on_click((_e, cx) => sdkStopTask(view, menu, task, cx))
             .child(icon("square", 12, t.muted)))))
@@ -530,9 +530,47 @@ function sdkActivity(view, t, w, info) {
   return withCard("sdkTasks", button, card);
 }
 
+// Native dialogs stay in Claude Code. Opening the actual terminal is always
+// an explicit action, including after a failed connection or a declined send.
+export function sdkTerminalPrompt(view, t, w) {
+  const data = view.sdkData, prompt = view.sdkPrompt;
+  const cli = data?.harness === "cli";
+  if (!cli && !(view.machine && view.readError)) return null;
+  const waiting = view.readError || data?.nativeWait || (data?.locked && "Check Claude Code in the terminal.");
+  const message = waiting || prompt?.message || (data?.notice !== view.sdkDismissed && data?.notice);
+  if (!message) return null;
+  const narrow = w < fs(prompt?.restore ? 530 : 396);
+  const tone = waiting ? t.working : t.accent;
+  const active = () => view.sdkData?.session === data?.session;
+  const actions = h_flex().items_center().gap(6).flex_none().flex_wrap().when(narrow, h => h.w_full())
+    .when(!!prompt?.restore && !view.readError, h => h.child(h_flex().id("sdk-restore-draft").px(8).h(26)
+      .rounded(R.sm).border_1().border_color(t.input).items_center().cursor_pointer().hover(s => s.bg(t.hover))
+      .tooltip("Return the unsent message to your draft").on_click((_e, cx) => {
+        if (active() && view.sdkPrompt === prompt && view.sourceReady()) {
+          view.sdkPrompt = null;
+          view.restore({ text: prompt.restore, images: [] }, cx);
+          cx.notify();
+        }
+      }).child("Restore draft")))
+    .child(h_flex().id("sdk-open-terminal").items_center().h(26).px(9).gap(6).rounded(R.sm)
+      .bg("#9bc1ff").text_color("#101823").font_weight(600).cursor_pointer().hover(s => s.opacity(0.88))
+      .tooltip("Continue in " + view.addr).on_click(() => { if (active()) view.toTerminal(); })
+      .child(icon("terminal", 14, "#101823")).child("Open terminal"))
+    .when(!waiting, h => h.child(div().id("sdk-prompt-dismiss").p(4).rounded(R.xs).cursor_pointer()
+      .tooltip("Dismiss").hover(s => s.bg(t.hover)).on_click((_e, cx) => {
+        if (active() && view.sdkPrompt === prompt) { view.sdkPrompt = null; view.sdkDismissed = data.notice; cx.notify(); }
+      }).child(icon("x", 14, t.muted))));
+  const copy = h_flex().items_center().gap(7).min_w(0).when(!narrow, h => h.flex_1()).when(narrow, h => h.w_full())
+    .child(icon(waiting ? "circle-alert" : "terminal", 15, tone))
+    .child(div().flex_1().min_w(0).line_height(lh(19)).child(message));
+  return (narrow ? v_flex() : h_flex().items_center()).w_full().px(10).py(7).gap(8)
+    .border_l_2().border_color(tone).rounded(R.sm).bg(t.messageBubble).text_color(t.foreground)
+    .text_size(TS.meta()).child(copy).child(actions);
+}
+
 /** A single status line under the prompt. Split panes keep a full row for the destination. */
 function statusLine(view, t, w, ready) {
-  const sdk = view.p.sdk;
+  const sdk = view.p.sdk, cli = sdk && view.sdkData?.harness === "cli";
   const info = sdk && view.sdkData?.controls ? sdkStatus(view) : null;
   const activity = info ? info.tasks.length > 0 || view.menu?.kind === "sdkTasks" : view.activity?.visible;
   const selection = Boolean(view.selection?.text?.trim());
@@ -543,7 +581,7 @@ function statusLine(view, t, w, ready) {
   // Split panes put the identity on a separate row. Account for the SDK
   // badge, quota and background task count before collapsing model text.
   const left = 180 + (activity ? 78 : 0) + (selection ? 116 : 0);
-  const right = (view.sdkData?.offline ? 260 : 216) + (chip && ctx ? 54 : 0);
+  const right = (cli ? 256 : view.sdkData?.offline ? 260 : 216) + (chip && ctx ? 54 : 0);
   const narrow = info ? w < fs(left + right) : w < fs(activity ? (selection ? 620 : 525) + extra : 480);
   const line = info || view.modelState();
   const model = line.model || "Model";
@@ -559,7 +597,10 @@ function statusLine(view, t, w, ready) {
   const room = w - (narrow ? 0 : controlsWidth + (selection ? 116 : 0))
     - 150 - Math.min(view.addr.length * 8, 105);
   const status = !ready ? (view.gone ? "Exited" : "Read only")
+    : cli && (view.sdkData.locked || view.sdkData.nativeWait) ? "Needs you"
     : view.editing ? "Editing queue"
+    : cli && view.status === "working" && view.sdkData.turns?.at(-1)?.stop ? "Stopping"
+    : cli && view.status === "working" && view.sdkData.turns?.at(-1)?.stagedAt ? "Sending"
     : view.status === "working" ? "Working"
     : view.status === "blocked" ? "Needs you" : view.status === "error" ? "Error"
     : view.status === "done" ? "Replied" : "Ready";
@@ -570,35 +611,40 @@ function statusLine(view, t, w, ready) {
       .tooltip(view.addr).child(view.addr))
     .child(div().flex_none().text_color(t.dim).child("/"))
     .child(div().id("console-state").when(!activity, d => d.flex_1()).min_w(0).truncate().tooltip(status)
-      .text_color(!ready || view.status === "blocked" ? t.working : view.status === "error" ? t.blocked : t.muted).child(status))
+      .text_color(!ready || status === "Needs you" ? t.working : view.status === "error" ? t.blocked : t.muted).child(status))
     .when(activity, h => h.child(info ? sdkActivity(view, t, w, info) : activityButton(view, t, room)).child(div().flex_1().min_w(0)));
   const button = (id, tip, action, enabled = true) => h_flex().id(id).h(24).px(compact ? 4 : 6).gap(4).flex_none()
     .items_center().rounded(R.xs).text_size(TS.meta()).text_color(t.muted).tooltip(tip)
     .when(enabled, (h) => h.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
       .on_click((_e, cx) => action(cx)))
     .when(!enabled, (h) => h.opacity(0.5));
-  const usageButton = sdk && !info ? null : button(info ? "sdk-usage" : "ctx", info ? "Context, token usage and MCP servers" : "Context and usage limits",
+  const hasUsage = !cli || (info && (info.mcp.length || info.limits.length || Object.values(info.usage).some(Number.isFinite)));
+  const usageButton = (sdk && !info) || !hasUsage ? null : button(info ? "sdk-usage" : "ctx", info ? "Context, token usage and MCP servers" : "Context and usage limits",
     cx => info ? openSDK(view, "sdkUsage", cx) : view.toggleUsage(cx))
     .when(!!ctx && (!chip || w >= fs(280)), h => h.child(div().text_color(usageColor(t, ctx.pct, t.muted)).child(`${ctx.pct}%`)))
     .when(!!ctx && !!chip && w >= fs(280), h => h.child(div().w(1).h(12).mx(3).bg(t.input)))
     .when(!!chip, h => h.child(div().text_color(usageColor(t, chip.pct, t.muted)).child(`${chip.label ?? chip.key} ${chip.pct}%`)))
     .when(!ctx && !chip, h => h.child("Usage"));
   const change = info ? sdkCanChange(view) : ready;
+  const session = view.sdkData?.session;
+  const terminal = () => { if (session && session === view.sdkData?.session) view.toTerminal(); };
   const controls = h_flex().gap(2).items_center().flex_none()
     .when(info && narrow, h => h.max_w(w).flex_wrap())
-    .when(sdk, h => h.child(div().px(5).text_size(TS.meta()).text_color(t.muted)
+    .when(cli, h => h.child(button("sdk-terminal", "Open Claude Code in " + view.addr, terminal)
+      .child(icon("terminal", 14, t.accent)).when(!compact || w >= fs(420), b => b.child("Terminal"))))
+    .when(sdk && !cli, h => h.child(div().px(5).text_size(TS.meta()).text_color(t.muted)
       .child((view.sdkData?.offline ? "SDK · Offline" : "SDK") + (!info && !compact ? " · Haiku · Low" : ""))))
-    .when(!sdk || view.sdkData?.pictures, h => h.child(button("attach", sdk ? "Attach PNG or JPEG pictures (4 MiB total)" : view.machine ? "Upload files or pictures to " + view.machine : "Attach files or pictures", (cx) => view.attach(cx), ready && !view.uploading).child(icon("paperclip", 14))))
-    .when(!sdk || !!info, h => h.child(withCard("model", button(info ? "sdk-model" : "model", `Model and effort · ${modelLabel}`,
-      cx => info ? openSDK(view, "model", cx) : view.openPick("model", cx), change && (!info || info.hasModel))
+    .when(!sdk || view.sdkData?.pictures, h => h.child(button("attach", sdk ? "Attach PNG or JPEG pictures" + (view.machine ? " to " + view.machine : "") + " (4 MiB total)" : view.machine ? "Upload files or pictures to " + view.machine : "Attach files or pictures", (cx) => view.attach(cx), ready && !view.uploading).child(icon("paperclip", 14))))
+    .when(!sdk || !!info, h => h.child(withCard("model", button(info ? "sdk-model" : "model", cli ? modelLabel + " · Change in terminal" : `Model and effort · ${modelLabel}`,
+      cx => cli ? terminal() : info ? openSDK(view, "model", cx) : view.openPick("model", cx), cli || (change && (!info || info.hasModel)))
       .when(compact, (h) => h.child(icon("bot", 14)))
-      .when(!compact, (h) => h.child(div().max_w(fs(140)).truncate().child(modelLabel)).child(icon("chevron-down", 11))),
+      .when(!compact, (h) => h.child(div().max_w(fs(140)).truncate().child(modelLabel)).when(!cli, b => b.child(icon("chevron-down", 11)))),
       ready && view.menu?.kind === "model" ? pickMenu(view, t) : null, !info || !narrow))
-    .child(withCard("mode", button(info ? "sdk-mode" : "mode", `${modeLabel} · Shift+Tab for next mode`,
-      cx => info ? openSDK(view, "mode", cx) : view.openMode(cx), change && (!info || info.hasMode))
+    .child(withCard("mode", button(info ? "sdk-mode" : "mode", cli ? "Manage permissions in Claude Code" : `${modeLabel} · Shift+Tab for next mode`,
+      cx => cli ? terminal() : info ? openSDK(view, "mode", cx) : view.openMode(cx), cli || (change && (!info || info.hasMode)))
       .child(icon(modeIcon, 14, modeColor)).when(!compact && mode !== "default", (h) => h.child(div().text_color(modeColor).child(modeLabel))),
       ready && view.menu?.kind === "mode" ? modeMenu(view, t) : null, !info || !narrow))
-    .child(withCard("ctx", usageButton, (info ? view.menu?.kind === "sdkUsage" : view.usageOpen) ? usageCard(view, t, w, usage) : null, !info || !narrow)))
+    .when(!!usageButton, h => h.child(withCard("ctx", usageButton, (info ? view.menu?.kind === "sdkUsage" : view.usageOpen) ? usageCard(view, t, w, usage) : null, !info || !narrow))))
     .child(button("search", "Search this conversation (Ctrl+F)", cx => view.openSearch(cx), ready).child(icon("search", 14)))
     .when(!sdk || view.sdkData?.files || view.sdkData?.shell || view.sdkData?.develop || view.sdkData?.nativeId, h => h.child(button("quiet", view.quiet ? "Show tools" : "Hide tools", (cx) => view.toggleQuiet(cx))
       .when(view.quiet, (h) => h.bg(t.selected)).child(icon(view.quiet ? "eye-off" : "eye", 14, view.quiet ? t.accent : t.muted))))
@@ -713,9 +759,11 @@ export function composer(view, t, w) {
   const editing = view.editing != null;
   const answering = !editing && view.status === "blocked" && view.askPending;
   const draft = view.text();
-  const sdkQueue = view.p.sdk && view.status === "working" && !view.sdkData?.queuePaused && (view.sdkData?.queue?.length ?? 6) < 6;
-  const enabled = ready && !(view.p.sdk && (view.sending || view.sdkData?.configuring || (working && !sdkQueue) || view.sdkData?.locked || view.sdkData?.queuePaused)) && !view.askSubmitting && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
-  const choices = (!view.p.sdk || (sdkQueue && !view.machine && !view.sdkData?.remoteText && view.sdkData?.controls?.steer === true))
+  const sdkQueue = view.p.sdk && view.status === "working" && !view.sdkData?.turns?.at(-1)?.stop &&
+    !view.sdkData?.queuePaused && (view.sdkData?.queue?.length ?? 6) < 6;
+  const enabled = ready && !(view.p.sdk && (view.sending || view.sdkData?.configuring || ((working || view.sdkData?.nativeWait) && !sdkQueue) || view.sdkData?.locked || view.sdkData?.queuePaused)) && !view.askSubmitting && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
+  const choices = (!view.p.sdk || (sdkQueue && !view.sdkData?.nativeWait && !view.sdkData.turns?.at(-1)?.stagedAt &&
+    (view.sdkData?.remoteV2 || (!view.machine && !view.sdkData?.remoteText)) && view.sdkData?.controls?.steer === true))
     && working && !editing && ready && !view.held();
   const inline = w >= fs(view.p.sdk ? 580 : 680);
   const sendIcon = sdkQueue ? "list-plus" : editing ? "check" : "arrow-up";
@@ -763,7 +811,7 @@ export function composer(view, t, w) {
         .child(editor.w_full().min_h(editorMin).font_family(family).font_weight(weight)
           .text_size(view.reading.size).line_height(`${line}px`).text_color(t.foreground)))
       .child(h_flex().flex_none().h(firstLine).items_center().gap(6)
-        .when(working && ready && !editing, h => h.child(stop))
+        .when(working && ready && !editing && !view.sdkData?.nativeWait && !view.sdkData?.locked && !view.sdkData?.turns?.at(-1)?.stop, h => h.child(stop))
         .when(choices && inline, h => h.child(workingActions(view, t, w, enabled)))
         .when(!choices, h => h.child(send))))
     .when(choices && !inline, v => v.child(h_flex().w_full().pt(6).pr(4).justify_end().child(workingActions(view, t, w, enabled))))
@@ -844,21 +892,22 @@ export function queued(view, t, w, q = view.queue()) {
     .when(primary && w > 300 || !narrow && w >= fs(650), h => h.child(label));
   const row = (m, i) => {
     const promote = view.canSteer(m);
+    const locked = view.sdkData?.harness === "cli" && view.sdkData.locked;
     return h_flex().id("queue-row-" + i).w_full().flex_none().min_h(28).gap(4).text_size(TS.ui())
       .child(div().w(18).flex_none().font_family(MONO()).text_color(t.dim).text_size(TS.meta()).child(String(i + 1)))
       .when(m.role === "peer", h => h.child(div().flex_none().font_weight(600).text_color(t.accent).child("Herdr")))
       .when(m.images.length > 0, h => h.child(icon("image", 13, t.muted)))
       .child(div().id("queued-text-" + i).flex_1().min_w(0).truncate().text_color(t.messageText)
         .tooltip(m.text.slice(0, 400) || "Attached image").child(m.text.trim().replace(/\s+/g, " ") || "Attached image"))
-      .when(!view.editing, h => h
+      .when(!view.editing && !locked, h => h
         .when(promote, d => d.child(action("q-steer-" + i, "Steer now", "corner-up-right", cx => view.steerQueued(i, cx, m), true)))
-        .when(m.role !== "peer", d => d.child(action("q-edit-" + i, view.p?.sdk ? "Return to draft" : "Edit", "pencil", cx => view.editQueued(i, cx, m))))
+        .when(m.role !== "peer" && !(view.p?.sdk && view.machine && m.images.length), d => d.child(action("q-edit-" + i, view.p?.sdk ? "Return to draft" : "Edit", "pencil", cx => view.editQueued(i, cx, m))))
         .child(action("q-remove-" + i, "Remove", "x", cx => view.removeQueued(i, cx, m))));
   };
   return panel(view, "queue", v_flex()).w(w).gap(2).py(5).px(8).rounded(6).bg(t.messageBubble)
     .child(h_flex().w_full().gap(6).h(22).text_size(TS.meta()).text_color(t.muted)
       .child(icon("clock", 13, t.working)).child(div().font_weight(600).child("Queued · " + q.length))
-      .when(view.sdkData?.queuePaused && !view.sdkData.locked && view.status !== "working",
+      .when(view.sdkData?.queuePaused && !view.sdkData.locked && !view.sdkData.nativeWait && view.status !== "working",
         h => h.child(action("sdk-resume-queue", "Resume", "arrow-up", cx => view.sdkResume(cx, q[0]), true)))
       .child(div().flex_1().min_w(0).truncate().child(view.sdkData?.queuePaused ? "Paused" : view.editing ? "Paused while editing"
         : view.held() ? "Waiting for your answer" : view.queueUncertain(q[0]) ? "Not confirmed · Check terminal" : view.queueFailed(q[0]) ? "Not sent · Edit to retry"

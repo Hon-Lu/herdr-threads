@@ -53,9 +53,10 @@ function render(view) {
   };
   const host = { ...menu, ...meter, ...sdk, LOOK, settings: () => ({}), mix: () => '#fff',
     div: box, icon: box, svg: box, v_flex: box, h_flex: box, Popup: { new: box },
-    shortPath: path => path, fs: n => n, MONO: () => 'mono', TS: { tiny: () => 11, meta: () => 12, ui: () => 13, body: () => 14 } };
-  const draw = new Function(...Object.keys(host), source + '\nreturn { statusLine, slashMenu, workingActions };')(...Object.values(host));
+    shortPath: path => path, lh: n => n, fs: n => n, MONO: () => 'mono', TS: { tiny: () => 11, meta: () => 12, ui: () => 13, body: () => 14 } };
+  const draw = new Function(...Object.keys(host), source + '\nreturn { statusLine, slashMenu, workingActions, sdkTerminalPrompt };')(...Object.values(host));
   draw.statusLine(view, {}, view.mw, true);
+  draw.sdkTerminalPrompt(view, {}, view.mw);
   if (view.menu?.kind === 'slash') draw.slashMenu(view, {});
   if (view.status === 'working') draw.workingActions(view, {}, view.mw, true);
   return { buttons, text };
@@ -208,4 +209,80 @@ test('Steer now only targets an active local SDK user turn with plain text', () 
   view.images = [];
   view.sdkData.turns[0].role = 'peer';
   assert.equal(sdk.sdkCanSteer(view), false);
+});
+
+test('native Claude dialogs open the original terminal only on explicit action and never submit a draft', () => {
+  const {view, cx, sends, calls, c} = fixture();
+  let terminals = 0;
+  view.toTerminal = () => { terminals++; };
+  Object.assign(c, { model: 'claude-haiku-4-5-20251001', models: [], modes: [], mcp: [], limits: [] });
+  Object.assign(view.sdkData, { harness:'cli', pictures:false, nativeWait:'Review permissions in Claude Code.' });
+  for (view.mw of [230, 385, 910]) {
+    const {buttons,text} = render(view);
+    assert.ok(text.includes(view.sdkData.nativeWait));
+    assert.ok(text.includes('Needs you'));
+    assert.ok(buttons.get('sdk-terminal').click);
+    assert.ok(buttons.get('sdk-open-terminal').click);
+    assert.ok(!buttons.has('attach') && !buttons.has('sdk-usage'));
+    assert.equal(terminals, 0);
+  }
+  const {buttons,text} = render(view);
+  assert.ok(text.includes('Haiku 4.5 · Low'));
+  buttons.get('sdk-open-terminal').click({},cx);
+  assert.equal(terminals,1);
+  delete view.sdkData.nativeWait;
+  assert.equal(render(view).buttons.has('sdk-open-terminal'),false);
+  buttons.get('sdk-terminal').click({},cx);
+  assert.equal(terminals,2);
+  assert.equal(view.text(),'未送出的草稿');
+  assert.deepEqual([sends,calls],[[],[]]);
+  const stale = buttons.get('sdk-open-terminal');
+  view.sdkData = {...view.sdkData,session:'another-worker'};
+  stale.click({},cx);
+  assert.equal(terminals,2);
+});
+
+test('native decline recovery requires the current prompt, restores once and does not retry', () => {
+  const {view,cx,sends} = fixture();
+  Object.assign(view.sdkData,{harness:'cli', notice:'Command declined'});
+  view.sdkPrompt = {message:'Not sent',restore:'previous'};
+  view.restore = draft => view.setText(draft.text + ' / ' + view.text());
+  const stale = render(view).buttons.get('sdk-restore-draft');
+  view.sdkPrompt = {...view.sdkPrompt,restore:'latest'};
+  stale.click({},cx);
+  assert.equal(view.text(),'未送出的草稿');
+  const current = render(view).buttons.get('sdk-restore-draft');
+  current.click({},cx);
+  current.click({},cx);
+  assert.equal(view.text(),'latest / 未送出的草稿');
+  assert.deepEqual(sends,[]);
+  render(view).buttons.get('sdk-prompt-dismiss').click({},cx);
+  assert.ok(!render(view).buttons.has('sdk-open-terminal'));
+  view.sdkData.locked = true;
+  assert.ok(render(view).buttons.has('sdk-open-terminal'));
+  assert.ok(!render(view).buttons.has('sdk-prompt-dismiss'));
+});
+
+test('only a matching advanced SSH worker exposes its catalog and steer, stale controls never dispatch', () => {
+  const {view,cx,calls} = fixture();
+  Object.assign(view,{machine:'home',addr:'home/t1'});
+  Object.assign(view.sdkData,{remoteText:true,remoteV2:true,remoteMachine:'home'});
+  render(view).buttons.get('sdk-model').click({},cx);
+  render(view).buttons.get('mdl-head').click({},cx);
+  const active = render(view).buttons.get('model-option-1');
+  view.sdkData.remoteMachine = 'elsewhere';
+  active.click({},cx);
+  assert.deepEqual(calls,[]);
+  view.sdkData.remoteMachine = 'home';
+  view.closeMenu();
+  view.sdkData.turns = [{role:'user'}];
+  view.status = 'working';
+  assert.equal(sdk.sdkCanSteer(view),true);
+  view.sdkData.nativeWait = 'Read the terminal.';
+  assert.equal(sdk.sdkCanSteer(view),false);
+  delete view.sdkData.nativeWait;
+  view.sdkData.remoteV2 = false;
+  assert.equal(sdk.sdkCanSteer(view),false);
+  view.readError = 'Cannot reach worker';
+  assert.ok(render(view).buttons.get('sdk-open-terminal').click);
 });

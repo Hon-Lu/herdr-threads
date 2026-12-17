@@ -1,5 +1,6 @@
 // One local worker, one immutable command slot per sequence. The PTY is never this channel.
-// The App and Core must run as the same trusted OS user. Only the local mailbox can carry a scoped decision.
+// The mailbox is private to the trusted OS account. Remote commands must
+// be opened by the worker before processing, including any scoped decision.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -43,7 +44,9 @@ export function publication(home, address, offline, pid = process.pid) {
   }
   const temporary = new Set();
   function archive(turns, omitted) {
-    if (data.remoteText) return;
+    // Keep saved SDK pages on the worker for a later local reopen. Never
+    // ask a remote client to read the unbounded archive during a reconnect.
+    if (data.remoteText && (!data.remoteV2 || !data.nativeId || data.harness==='cli')) return;
     const owner=data.nativeId ?? session;
     const files=data.pages ??= [];
     // Every immutable page fits in one Herdr read, including when a long
@@ -76,6 +79,7 @@ export function publication(home, address, offline, pid = process.pid) {
     for (const page of data.pages ?? [])
       temporary.delete(path.join(dir,data.nativeId+'-page-'+page.id+'.json'));
   }
+  const snapshot = () => JSON.stringify(data.remoteText && data.pages ? {...data,pages:undefined} : data);
   function publish() {
     data.revision++;
     function trim(count) {
@@ -85,10 +89,10 @@ export function publication(home, address, offline, pid = process.pid) {
     // A native resume may bring thousands of turns at once. Move the older
     // turns out before serializing the hot view, then bound the remaining bytes.
     if (data.turns.length>120) trim(Math.ceil((data.turns.length-120)/24)*24);
-    let body = JSON.stringify(data);
+    let body = snapshot();
     while (data.turns.length > 1 && Buffer.byteLength(body) > 800000) {
       trim(Math.min(24,data.turns.length-1));
-      body = JSON.stringify(data);
+      body = snapshot();
     }
     if (Buffer.byteLength(body) > 900000) throw Error('Oversized view');
     write('.json', body);
@@ -100,7 +104,7 @@ export function publication(home, address, offline, pid = process.pid) {
     let request;
     try {
       const st = fs.lstatSync(file);
-      if (st.isFile() && st.size <= 65536) request = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (st.isFile() && st.size <= (data.remoteV2 && data.pictures ? 7600000 : 65536)) request = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch { /* Incomplete or malformed requests fail closed. */ }
     replaceView(() => fs.unlinkSync(file), pause);
     data.sequence++;

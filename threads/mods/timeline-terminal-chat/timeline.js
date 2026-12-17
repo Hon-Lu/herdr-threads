@@ -190,7 +190,11 @@ function prompt(view, it, t, w, geometry, id, source) {
     row = []; used = height = 0;
   };
   const thumb = (i, k) => {
-    const rel = view.thumb(pics[i]), size = view.thumbSize(pics[i]) ?? THUMB;
+    const rel = view.thumb(pics[i]);
+    const remote = !rel && view.machine && view.sdkData?.remoteV2;
+    const pic = remote && view.pictureCache?.get(pics[i]);
+    const failed = remote && (!pic || pic.retry);
+    const size = view.thumbSize(pics[i]) ?? (failed ? { w: THUMB.w, h: 32 } : THUMB);
     const scale = Math.min(1, Math.min(available, THUMB.w) / size.w, THUMB.h / size.h);
     const tw = Math.max(1, Math.round(size.w * scale)), th = Math.max(1, Math.round(size.h * scale));
     if (used + tw > available) flush();
@@ -199,7 +203,9 @@ function prompt(view, it, t, w, geometry, id, source) {
     row.push(div().id(id + "-pic-" + k).relative().w(tw).h(th).flex_none().rounded(R.sm).overflow_hidden()
       .cursor_pointer().on_click((_e, cx) => view.openPreview(pics, i, cx))
       .child(rel ? image(rel).absolute().left(0).top(0).w(tw).h(th)
-        : h_flex().size_full().bg(t.raised).justify_center().child(icon("image", 18, t.dim))));
+        : h_flex().size_full().bg(t.raised).justify_center().gap(6).child(icon("image", 18, t.dim))
+          .when(remote && tw > 110, h => h.child(div().text_size(TS.meta()).text_color(t.muted)
+            .child(failed ? "Retry preview" : "Loading image…")))));
     used += tw + THUMB.gap;
     height = Math.max(height, th);
   };

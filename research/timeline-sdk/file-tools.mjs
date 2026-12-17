@@ -47,13 +47,16 @@ function confirmedDiff(cwd,tool,receipt) {
   return diff.lines.length ? diff : undefined;
 }
 
-// All permission replies travel on the local App channel. Terminal bytes, model text
+// Permission replies come from the App channel. Terminal bytes, model text
 // and the input on a decision command can never replace the SDK's original arguments.
 export function fileTools({cwd, data, active, state, publish, log, ttl=120000}) {
-  const local = () => data.machine == null && data.remoteMachine == null && !data.remoteText && !data.remote;
-  const develop = local() && data.develop === true;
-  const names = develop ? developmentNames.filter(n=>n !== 'Skill' || data.projectSettings === true) : local() && data.files === true ? [...fileNames] : [];
-  if (!develop && local() && data.shell === true) names.push('Bash');
+  // The tool owner runs on the project host, never in the viewing App.
+  // V2 decrypts and verifies scoped decisions on this worker before decide().
+  const owner = () => data.machine == null && data.remoteMachine == null && !data.remote &&
+    data.harness == null && (!data.remoteText || data.remoteV2 === true);
+  const develop = owner() && data.develop === true;
+  const names = develop ? developmentNames.filter(n=>n !== 'Skill' || data.projectSettings === true) : owner() && data.files === true ? [...fileNames] : [];
+  if (!develop && owner() && data.shell === true) names.push('Bash');
   const supported = name => names.includes(name) ||
     (develop && data.mcpEnabled === true && developmentTool(name) && name.startsWith('mcp__'));
   const hooks = new WeakMap();
@@ -61,7 +64,7 @@ export function fileTools({cwd, data, active, state, publish, log, ttl=120000}) 
   // IDs may repeat in later messages. Only the exact tool in the active turn
   // is single-use, and old approvals need not outlive their tool record.
   const issued = new WeakSet();
-  const available = turn => local() && turn && turn === active() && !turn.stop && !data.locked &&
+  const available = turn => owner() && turn && turn === active() && !turn.stop && !data.locked &&
     turn.status === 'running' && turn.role === 'user';
   const find = id => active()?.tools?.find(item => item.id === id);
 

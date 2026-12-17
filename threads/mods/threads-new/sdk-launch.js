@@ -1,5 +1,5 @@
-// Keep the SDK a separate, opt-in choice. Never reuse CLI arguments, saved
-// switches, a terminal prompt or a remote path to construct this invocation.
+// Keep both Timeline launch modes separate from ordinary terminal arguments.
+// A remote launch must bind to the active space and an explicit local route.
 const sessionId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const key = /^[a-f0-9]{64}$/;
@@ -14,10 +14,42 @@ export function runtime(home, text) {
   if (m.version !== 1 || typeof m.fixture !== "boolean" || !valid(uuid, m.release) ||
       !safe(m.node) || !/[\\/]node\.exe$/i.test(m.node) || !safe(home)) throw Error("Invalid launcher");
   const script = sdkHome(home) + "/" + m.release + "/research/timeline-sdk/launcher.mjs";
-  return { node: m.node, script, release: m.release, fixture: m.fixture };
+  return { node: m.node, script, release: m.release, fixture: m.fixture, cli: m.cli === true };
 }
 
-export function target(mode, space, folder) {
+const alias = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const pathKey = p => p.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
+
+export async function loadRuntime(home, machine, read) {
+  let root = home, route;
+  if (machine) {
+    if (!valid(alias, machine)) return;
+    const raw = await read(home + "/data/timeline-terminal-chat/sdk-remotes.json");
+    if (!raw) return;
+    const config = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    if (!config || !Object.hasOwn(config, machine)) return;
+    route = config[machine];
+    if (![route?.home, route?.node, route?.receiver].every(p => safe(p) && !/(^|[\\/])\.{1,2}([\\/]|$)/.test(p)) ||
+        !/[\\/]ssh-deliver\.mjs$/.test(route.receiver)) throw Error("Invalid remote launch settings");
+    root = route.home;
+  }
+  const marker = await read(sdkHome(root) + "/current.json", machine ? { on: machine } : {});
+  if (!marker) return;
+  const env = runtime(root, marker);
+  if (route) {
+    if (!env.cli || pathKey(route.node) !== pathKey(env.node)) throw Error("Different remote runtime");
+    env.machine = machine;
+    env.node = route.node;
+  }
+  return env;
+}
+
+export function target(mode, space, folder, machine) {
+  if (machine) {
+    if (!valid(alias, machine) || space?.machine !== machine || !space.id?.startsWith(machine + "/")) return null;
+    const local = target(mode, { id: space.id.slice(machine.length + 1) }, folder);
+    return local && { space: space.id, folder, machine };
+  }
   if (mode !== "thread" || !space?.id || space.machine || space.id.includes("/") ||
       !/^[a-z]:[\\/]/i.test(folder) || /[\p{Cc}\p{Cf}]/u.test(folder)) return null;
   return { space: space.id, folder };
@@ -39,6 +71,12 @@ export function selectSession(sdk, row) {
 }
 
 export function changeOption(sdk, name) {
+  if (name === "cli" && sdk.runtime.cli) {
+    sdk.cli = !sdk.cli;
+    selectSession(sdk, sdk.resume);
+    return;
+  }
+  if (sdk.cli) return;
   if (name === "save" && !sdk.resume) sdk.save = !sdk.save;
   if (name === "peers") sdk.peers = !sdk.peers;
   if (name === "develop") sdk.develop = !sdk.develop;
@@ -50,7 +88,9 @@ export function changeOption(sdk, name) {
 
 export async function inspect(sdk, exec) {
   const env = sdk.runtime;
-  const result = await exec(env.node, [env.script, "--probe"], { cwd: sdk.folder, timeout: 10000 });
+  if (env.machine !== sdk.machine) throw Error("Different machine");
+  const result = await exec(env.node, [env.script, "--probe", ...(env.machine ? ["--remote"] : [])],
+    { cwd: sdk.folder, timeout: 10000, ...(env.machine ? { on: env.machine } : {}) });
   if (result.code !== 0) throw Error("SDK preflight failed");
   const info = JSON.parse(result.stdout);
   if (!valid(key, info.key) || info.release !== env.release || info.fixture !== env.fixture ||
@@ -64,7 +104,11 @@ export async function inspect(sdk, exec) {
 export function sdkTab(sdk, active, stay) {
   if (!sdk || !active || sdk.space !== active.space || sdk.folder !== active.folder ||
       !sdk.ready || sdk.history || !valid(key, sdk.key)) return null;
+  if (sdk.machine !== active.machine || sdk.runtime.machine !== active.machine ||
+      (sdk.cli && (!sdk.runtime.cli || sdk.save || sdk.develop || sdk.peers || sdk.trusted || sdk.mcp))) return null;
   const argv = [sdk.runtime.node, sdk.runtime.script, "--run", sdk.key];
+  if (sdk.machine) argv.push("--remote");
+  if (sdk.cli) argv.push("--cli");
   if (sdk.resume) {
     if (!sdk.resume.ready || !sdk.sessions.includes(sdk.resume) || !valid(sessionId, sdk.resume.id)) return null;
     argv.push("--resume", sdk.resume.id);
@@ -77,7 +121,7 @@ export function sdkTab(sdk, active, stay) {
     }
   }
   if (sdk.peers) argv.push("--allow-peers");
-  return { space: active.space, folder: active.folder, name: "Claude SDK", argv, focus: !stay };
+  return { space: active.space, folder: active.folder, name: sdk.cli ? "Claude Timeline" : "Claude SDK", argv, focus: !stay };
 }
 
 // tab.new returns no ID. Wait for a unique, newly selected tab in this space,
@@ -89,11 +133,12 @@ export function followTab(tab, spaces, agents, showChat) {
   const previous = spaces().find(s => s.active)?.id;
   let selected;
   return async sleep => {
+    const machine = tab.space.includes("/") ? tab.space.split("/")[0] : null;
     for (let i = 0; i < 80; i++) {
       await sleep(100);
       const all = spaces();
       const space = all.find(s => s.id === tab.space);
-      if (!space || space.machine) return;
+      if (!space || (space.machine || null) !== machine) return;
       const added = space.tabs.filter(t => !known.has(t.id));
       if (!added.length && !selected && all.find(s => s.active)?.id === previous) continue;
       const item = added[0];
@@ -104,7 +149,7 @@ export function followTab(tab, spaces, agents, showChat) {
       if (choices.length > 1) return;
       const agent = choices[0];
       if (agent) {
-        if (agent.app === "timeline-sdk") showChat(agent.address, selected);
+        if (agent.app === (machine ? "timeline-sdk-remote" : "timeline-sdk")) showChat(agent.address, selected);
         return;
       }
     }

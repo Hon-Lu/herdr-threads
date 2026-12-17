@@ -150,11 +150,13 @@ def direct_bridge(session, remote_root, protocol):
     return subprocess.call([binary('hc'),'connect','--session',session],cwd=root,env=env)
 
 
-def pipe_test(run=exercise):
+def pipe_test(run=exercise, *, transport=None, with_server=False):
     import sys
+    from contextlib import nullcontext
     from sandbox import Core, guard_settings
-    with guard_settings(), Core() as client, Core() as server:
-        via = f'"{sys.executable}" -B "{HERE / "alpha_remote.py"}" --bridge {server.session} "{server.root}"'
+    with (guard_settings(), Core() as client, Core() as server,
+          (transport(client, server) if transport else nullcontext()) as connection):
+        via = connection or f'"{sys.executable}" -B "{HERE / "alpha_remote.py"}" --bridge {server.session} "{server.root}"'
         def disconnect():
             client.call('machine','rm','rtpeer')
         def reconnect():
@@ -168,7 +170,7 @@ def pipe_test(run=exercise):
         try:
             # Keep the local env and the remote terminal's project separate.
             client.root=server.root
-            run(client,server.session,disconnect,reconnect)
+            run(client,server.session,disconnect,reconnect,**({'server':server} if with_server else {}))
         finally:
             client.root=local
             client.call('machine','rm','rtpeer',check=False)

@@ -75,7 +75,8 @@ DRIVER = """
       const req = this.labRequest;
       if (ready && req && req.id !== this.labId && req.address === this.addr) {
         this.labId = req.id;
-        if (req.find != null) {
+        if (req.terminal && this.sdkData?.harness === "cli") this.toTerminal();
+        else if (req.find != null) {
           this.keyDown({ keystroke: req.find ? "ctrl-f" : "escape" }, cx);
           if (req.find) { this.searchInput.set_value(req.find); this.updateSearch(cx); }
         } else if (req.approval) {
@@ -146,7 +147,7 @@ def prepare(home, archive=False):
     path.write_text(js.replace(visible, '').replace(init, init + DRIVER), encoding='utf8', newline='\r\n')
 
 
-def exercise(c, server, out, files=False, queue=False, shell=False, machine=None, history=False, remote_stress=False, develop=False, launcher=False, archive=False, interop=False):
+def exercise(c, server, out, files=False, queue=False, shell=False, machine=None, history=False, remote_stress=False, develop=False, launcher=False, archive=False, interop=False, cli=False, full=False):
     # Keep App data under its disposable home, as on a normal Windows installation.
     env = dict(c.env, HOME=str(c.root), USERPROFILE=str(c.root), HOMEDRIVE=c.root.drive, HOMEPATH=str(c.root)[2:], HERDR_TELEMETRY='0', DO_NOT_TRACK='1')
     home = Path(env['HERDR_APP_HOME'])
@@ -155,10 +156,16 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
     prepare(home, archive)
     if launcher:
         from launcher_proof import Launcher
-        picker = Launcher(c, home, read, save, wait)
+        picker = Launcher(c, home, read, save, wait, machine, cli, full)
     worker_home = c.root / 'HERDR_APP_HOME' if machine else home
     if machine:
-        route = dict(home=worker_home.as_posix(), receiver=(HERE/'ssh-deliver.mjs').as_posix(), node=Path(c.node).as_posix())
+        receiver = HERE/'ssh-deliver.mjs'
+        if launcher:
+            runtime = worker_home/'data'/'timeline-terminal-chat'/'runtime'
+            release = read(runtime/'current.json')['release']
+            receiver = runtime/release/'research'/'timeline-sdk'/'ssh-deliver.mjs'
+            assert receiver.is_file()
+        route = dict(home=worker_home.as_posix(), receiver=receiver.as_posix(), node=Path(c.node).as_posix())
         config = home / 'data' / 'timeline-terminal-chat' / 'sdk-remotes.json'
         config.parent.mkdir(parents=True, exist_ok=True)
         save(config, {machine: route})
@@ -227,11 +234,11 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
             return view().get('ready') and view().get('address') == t
         wait(selected, 'selected SDK session')
 
-    def act(message=None, escape=False, *, approval=None, allow=False, remove=None, resume=False, drop=None, inline=None, recall=False, steer=False, answers=None, find=None):
+    def act(message=None, escape=False, *, approval=None, allow=False, remove=None, resume=False, drop=None, inline=None, recall=False, steer=False, answers=None, find=None, terminal=False):
         request = home / 'lab-input.json'
         key = str(time.monotonic_ns())
         stop = message is None and not approval and remove is None and not resume
-        save(request, dict(id=key, address=t, text=message, find=find, stop=stop, remove=remove, resume=resume,
+        save(request, dict(id=key, address=t, text=message, find=find, terminal=terminal, stop=stop, remove=remove, resume=resume,
                            escape=escape, approval=approval, allow=allow, answers=answers, steer=steer, drop=drop, inline=inline, recall=recall))
         wait(lambda: view().get('action') == key, 'Timeline composer action')
         request.unlink()
@@ -648,6 +655,19 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
         do('space.select', id=space)
         do('tab.select', id=tab)
         do('layout.hide', id='panel')
+        if cli:
+            from cli_proof import trust_fixture
+            time.sleep(3)
+            trust_fixture(c,t,getattr(c,'remote_fixture',None))
+            try:
+                pid = wait(lambda:c.get(t).get('labels',{}).get('timeline.pid'),'CLI worker label')
+                snapshot = worker_home / 'data' / 'timeline-terminal-chat' / 'sdk' / f"{t.split('/')[-1]}-{pid}.json"
+                select()
+            except Exception:
+                print('CLI',c.read(t)[-460:],view(),run('status').get('errors'))
+                snap('cli-error')
+                raise
+            return
         c.await_output(t, 'READY')
         bare = t.split('/')[-1]
         def node_terminal():
@@ -669,6 +689,11 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
         assert run('ls').get('spaces') == []
         tab = t = snapshot = pid = None
         transport = ['--remote-text'] if machine else []
+        if cli or full:
+            new_lead([])
+            from cli_desktop import verify
+            verify(c,t,machine,read,view,act,snap,wait,displayed,snapshot,cli,do,lambda:run("shot",out/"sdk-loading.png"),server,chart)
+            return
         if interop:
             from alpha_interop import cli_turn, messages
             first = '請檢查出貨紀錄，整理測試結果。 RESUME_PROOF_SOURCE LAB_STREAM'
@@ -883,7 +908,7 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
             close()
 
 
-def remote_proof(client, remote_session, disconnect, reconnect, *, history=False, remote_stress=False):
+def remote_proof(client, remote_session, disconnect, reconnect, *, history=False, remote_stress=False, cli=False, full=False):
     assert client.env['HC_SESSION'].startswith('tslab') and remote_session.startswith('tslab')
     assert client.env['HC_SESSION'] != remote_session and client.root.name.startswith(remote_session+'-')
     output = Path(os.environ['LAB_PROOF']).resolve()
@@ -891,13 +916,24 @@ def remote_proof(client, remote_session, disconnect, reconnect, *, history=False
     output.mkdir(parents=True, exist_ok=True)
     ct.windll.user32.SetProcessDPIAware()
     with fixture(client) as model:
-        exercise(client, model, output, machine='rtpeer', history=history, remote_stress=remote_stress)
+        if cli or full:
+            from cli_proof import setup
+            from copy import copy
+            client.remote_fixture = remote_session
+            host = copy(client)
+            host.session = remote_session
+            host.env = dict(client.env, HC_SESSION=remote_session, HERDR_APP_HOME=str(client.root/'HERDR_APP_HOME'))
+            setup(host)
+        exercise(client, model, output, machine='rtpeer', history=history, remote_stress=remote_stress,
+                 launcher=cli or full, cli=cli, full=full)
 
 
 if __name__ == '__main__':
     if os.name != 'nt' or not os.getenv('LAB_PROOF') or not __debug__:
         raise SystemExit('Use Windows, enable assertions and point LAB_PROOF outside the checkout')
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cli', action='store_true', help='Start an interactive Claude Code tab via New tab')
+    parser.add_argument('--remote-full', action='store_true', help='Start the remote SDK via New tab and review tools')
     parser.add_argument('--interop', action='store_true', help='Resume a native CLI session through the App twice')
     parser.add_argument('--archive', action='store_true', help='Search a synthetic conversation with 1,042 turns')
     parser.add_argument('--develop', action='store_true', help='Review local tools, questions and immediate steering')
@@ -909,6 +945,13 @@ if __name__ == '__main__':
     parser.add_argument('--launcher', action='store_true', help='Use the local New tab SDK picker for the history test')
     parser.add_argument('--remote-stress', action='store_true', help='Send 15 follow-ups after the remote queue checks')
     args = parser.parse_args()
+    if args.cli or args.remote_full:
+        if sum(vars(args).values()) != 1 + int(args.remote) or (args.remote_full and args.cli):
+            parser.error('Use --cli alone, --cli --remote or --remote-full')
+        if args.remote or args.remote_full:
+            from alpha_remote import pipe_test
+            pipe_test(lambda *pair:remote_proof(*pair,cli=args.cli,full=args.remote_full))
+            raise SystemExit(0)
     if args.interop:
         if sum(vars(args).values()) > 1:
             parser.error('Run --interop separately')
@@ -936,4 +979,4 @@ if __name__ == '__main__':
     output.mkdir(parents=True, exist_ok=True)
     ct.windll.user32.SetProcessDPIAware()
     with guard_settings(), Core() as core, fixture(core) as provider:
-        exercise(core, provider, output, files=args.files or args.shell, queue=args.queue, shell=args.shell, history=args.history, develop=args.develop, launcher=args.launcher, archive=args.archive, interop=args.interop)
+        exercise(core, provider, output, files=args.files or args.shell, queue=args.queue, shell=args.shell, history=args.history, develop=args.develop, launcher=args.launcher or args.cli, archive=args.archive, interop=args.interop, cli=args.cli)

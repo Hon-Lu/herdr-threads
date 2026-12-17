@@ -37,13 +37,13 @@ The diagnostic bridge and the Timeline SDK transport are different tests. See th
 
 ## Timeline alpha
 
-Threads opens Timeline for a dedicated SDK worker. Ordinary CLI tabs stay in Herdr's terminal.
+Threads opens Timeline for two dedicated launches, **SDK** and **Claude Code**. Ordinary CLI tabs stay in Herdr's terminal.
 Installing the layout alone leaves the runtime, Claude settings and account files untouched.
 
 ### Open a local SDK tab
 
 On Windows install this branch of Threads in a dedicated Herdr App profile first.
-Use Node 22.12 or newer, npm and Claude Code on PATH.
+Use Node 22.12 or newer, npm, Herdr Core (`hc.exe`) and Claude Code on PATH.
 From this directory choose the same profile explicitly. This setup downloads
 dependencies and stages a versioned worker inside that profile.
 
@@ -58,7 +58,7 @@ To reuse the pinned dependencies from [Reproduce](#reproduce), replace
 the configured runtime and runs an offline listing without starting a model turn.
 Rerun setup after changing worker sources. An existing worker keeps its loaded version.
 
-In an existing local space, use **New tab → Timeline SDK**.
+In an existing local space, use **New tab → Timeline → SDK**.
 Check the folder and the Live label. Live prompts use the configured Claude account
 and may incur charges. See [the provider notes](#optional-personal-experiment-with-a-real-provider).
 Choose a new session or open **Resume** for that folder. **Save locally** keeps
@@ -66,13 +66,49 @@ text and images on this machine. Enable **Tools**, **Project settings**, **MCP s
 and **HC messages** only as needed. The CLI agent entries remain separate.
 Start opens the foreground tab. Ctrl+Shift+Enter starts a background tab.
 
+### Native Claude Code
+
+Rerun setup when upgrading an earlier SDK-only runtime. Choose **New tab → Timeline →
+Claude Code** in a trusted project. This starts the official interactive CLI with Haiku,
+low effort and default permission mode. Project configuration, hooks, permissions and
+account policy apply. Complete onboarding and project trust in the terminal. After startup
+use the header or Ctrl+Shift+K if the terminal is still selected. Ordinary Claude Code tabs
+are unchanged. An existing process cannot acquire the Mod by toggling a setting.
+
+On mobile, attach to the same Herdr terminal. The terminal and Timeline operate one Claude
+process. Leave it open on the host. You can send a message, select skills, respond to
+questions or review a pending permission in Claude's own UI. A temporary disconnect
+does not require another session. A second terminal opening the same saved history can
+cause concurrent writes. Exit the first process before choosing **Resume**.
+
+Timeline shows streamed text, tool activity, available commands and reported usage.
+Enter queues behind a running turn. Ctrl+Enter submits a plain-text follow-up through
+the Mod. Claude can take it inside the current turn or start the next one. A native
+Stop can require a manual prompt in the terminal before Claude accepts plugin input.
+Use **Open terminal** for approvals, questions, images, model or effort changes and
+CLI-only commands. A path typed in a plugin message is plain text. Claude handles what
+other clients send to its PTY, so grant terminal access only to trusted parties.
+
+The launcher stages an isolated [Claude Code Mod](claude-mod/) with `--plugin-dir`.
+The worker owns the mailbox, Claude owns the PTY. They exchange bounded local files
+under the profile's `data/timeline-terminal-chat/native` directory. Protect this
+directory like your terminal history. Normal shutdown removes the launch copy. A crash
+can leave files behind. Resume imports a recent window of at most 160 native messages
+with a size limit. Earlier pictures use placeholders. If Mods are unavailable, a
+session changes inside the terminal or the event stream stops, stay in the CLI.
+No prompt is automatically replayed and no permission is answered by the Mod.
+
 ### Offline acceptance
 
 Use the dependencies and environment from [Reproduce](#reproduce), with Herdr App available. From the repository root sync the sources with `.\install.ps1 -Sync`, then from this directory run:
 
 ```powershell
 $env:LAB_PROOF = Join-Path $env:LAB_SCRATCH 'shots'
-node --test *.test.mjs
+node --test *.test.mjs claude-mod/*.test.mjs
+python -B cli_proof.py
+python -B alpha_proof.py --cli
+python -B alpha_proof.py --cli --remote
+python -B alpha_proof.py --remote-full
 python -B alpha_proof.py --archive
 python -B alpha_proof.py --launcher
 python -B alpha_proof.py --develop
@@ -100,14 +136,20 @@ The proof drives the actual renderer, composer submit, Escape and Stop in a priv
 
 ### Remote transport probe
 
-See [remote text setup](remote.md). Run `alpha_remote.py` for transport-level checks and `alpha_proof.py --remote` for a real App tab, input, queue, Stop, Resume and terminal peer messages. Both run two private Core sessions through a pipe on Windows. A separate loopback SSH harness was also used for a tunnel outage and recovery. Its test server and disposable keys are not distributed here. Keep clocks aligned. Reconnecting to a running worker preserves the queue. For a new worker use [explicit remote persistence](remote.md#reopen-a-saved-remote-conversation). The App never redirects a missing remote route to the local machine.
+See [remote setup and limits](remote.md) for the host runtime and the machine alias.
+`alpha_remote_full.py` checks SDK operations between two private Core sessions.
+`alpha_ssh.py` runs the same suite over OpenSSH with temporary keys.
+`alpha_ssh.py --cli` covers the shared native terminal. `cli_proof.py` uses a second
+Herdr client at 42 and 38 columns, including detach and reconnect. The tests use
+loopback model responses and do not operate a physical phone. The older
+`alpha_remote.py` and `alpha_proof.py --remote` exercise the legacy text transport.
 
 ### Saving a local session
 
 **New sessions.** Choose **Save locally** or pass `--save` to give the session a persistent
 Claude ID. Use that same ID with Claude Code's `--resume` after closing the SDK worker.
 
-**Continue a session.** Exit Claude in the other client. Open **New tab → Timeline SDK**
+**Continue a session.** Exit Claude in the other client. Open **New tab → Timeline → SDK**
 in the same local project folder. Click the **New session** row, choose a conversation by its
 title, time and short ID, then click **Resume**. This also works for CLI sessions that have
 never been opened in Timeline. The worker uses the SDK's native resume option. It can open
@@ -123,7 +165,7 @@ on process exit. Claude CLI operates independently, so close the first client yo
   `getSessionMessages`. Matching Timeline cache entries preserve richer tool details and
   images. Otherwise the view is rebuilt from the SDK messages with inert tool summaries
   and attachment placeholders. Opening the history never sends prompts to the model.
-- Remote text workers keep a separate listing and still require a confirmed checkpoint
+- Legacy remote text workers keep a separate listing and still require a confirmed checkpoint
   on the same host. See [remote text setup](remote.md).
 - The provider owns the conversation. Timeline stores a bounded plaintext view in `<app-home>/data/timeline-terminal-chat/sdk-history/` with role, tool and attachment metadata. Saved images remain under the sibling `sdk/` folder. Use a private profile. These files can outlive the worker. There is no automatic retention policy. Removing the preview files does not delete the SDK's native session.
 - Each worker starts with fresh permissions and command credentials. Queued requests and

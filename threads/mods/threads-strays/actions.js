@@ -297,7 +297,8 @@ export function mentionText(path, cwd, line = null, endLine = null) {
   return /\s/.test(text) ? `"${text}"` : text;
 }
 
-// Only SDK workers have a second view. CLI tabs stay in their native panes.
+// Only dedicated Timeline workers have a second view. The native launcher
+// labels its original PTY once Claude's per-session mod completes the handshake.
 const CHAT = "threads.chat";
 let viewAsked = { child: null, at: 0 };
 
@@ -325,8 +326,22 @@ function chatRoute(tab) {
     Number.isSafeInteger(k.foreground?.pid) && k.foreground.pid > 0 && /(^|[\\/])node(\.exe)?$/i.test(k.foreground.name);
   const all = agents(), ps = panes();
   const choices = [];
+  // The interactive child owns OSC status and may run tools in the foreground.
+  // Match the explicit launch binding, never a terminal title or CLI app name.
+  for (const p of ps) {
+    if (p.tab !== tab || !owns(p.pane)) continue;
+    const k = terms.get(p.terminal), l = k?.labels;
+    if (k?.state !== "live" || (k.machine != null && k.machine !== machine) ||
+        l?.["timeline.harness"] !== "cli" || l["timeline.worker"] !== app ||
+        !/^[1-9]\d{0,9}$/.test(l["timeline.pid"]) ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(l["timeline.session"])) continue;
+    const agent = all.find(a => a.address === k.address);
+    if (agent && (agent.tab !== tab || agent.space !== space.id || (agent.pane && agent.pane !== p.pane))) continue;
+    choices.push({ ...agent, app, address: k.address, tab, space: space.id, pane: p.pane, focused: p.focused || agent?.focused });
+  }
   for (const a of all) {
-    if (a.tab !== tab || a.space !== space.id || a.app !== app || !liveSDK(terms.get(a.address))) continue;
+    if (a.tab !== tab || a.space !== space.id || a.app !== app || !liveSDK(terms.get(a.address)) ||
+        choices.some(x => x.address === a.address)) continue;
     const p = ps.find(x => x.terminal === a.address);
     if (!p || p.app !== app || p.tab !== tab || !owns(p.pane)) continue;
     if (a.pane && a.pane !== p?.pane) continue;

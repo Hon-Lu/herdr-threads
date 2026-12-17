@@ -1,6 +1,7 @@
-// SDK remote text transport. Routes are local configuration, never taken
+// SDK remote transport. Routes are local configuration, never taken
 // from an agent, its output, a remote snapshot or a terminal title.
 import { postSDK, readSDK } from "./sdk.js";
+import { picturePaths, positioned } from "./sdk-images.js";
 
 function requireTarget(ok) {
   if (!ok) throw Error("Invalid or unavailable remote Timeline SDK target");
@@ -42,7 +43,10 @@ function clientHome(dir) {
 // sufficient authority to forward a draft to a replacement process.
 function sameWorker(a, b) {
   return a.address === b.address && a.pid === b.pid && a.session === b.session &&
-    a.remoteKey === b.remoteKey && a.nativeId === b.nativeId && a.offline === b.offline;
+    a.remoteKey === b.remoteKey && a.nativeId === b.nativeId && a.offline === b.offline &&
+    a.remoteV2 === b.remoteV2 && a.harness === b.harness && a.files === b.files &&
+    a.shell === b.shell && a.develop === b.develop && a.pictures === b.pictures && a.cwd === b.cwd &&
+    a.projectSettings === b.projectSettings && a.mcpEnabled === b.mcpEnabled;
 }
 
 function textOnly(row) {
@@ -56,36 +60,66 @@ export async function readRemoteSDK(io, dir, machine, address, pid, previous) {
   const key = JSON.stringify(route);
   const prior = previous?.remoteMachine === machine && previous.remoteRoute === key ? previous : null;
   const data = await readSDK(p => io.read(p, { on: machine }), route.home + "/data/timeline-terminal-chat", bare, pid, prior);
-  requireTarget(data.remoteText === true && data.files === false && data.pictures === false && data.shell === false &&
-    data.approval == null && typeof data.remoteKey === "string" && /^[A-Za-z0-9_-]{392}$/.test(data.remoteKey));
-  // The shared reader also supports restored tools from a local SDK session.
-  // Remote history must satisfy the same restrictions as a new remote turn.
-  requireTarget(data.turns.every(r => textOnly(r) && (!r.restored || (data.nativeId &&
-    (r.status === "done" || r.status === "interrupted")))) && (data.queue ?? []).every(textOnly));
+  requireTarget(data.remoteText === true && typeof data.remoteKey === "string" && /^[A-Za-z0-9_-]{392}$/.test(data.remoteKey));
+  requireTarget(data.harness === undefined || data.harness === "cli");
+  if (data.remoteV2 !== true) {
+    // The legacy transport cannot silently acquire capabilities from history.
+    requireTarget(data.files === false && data.pictures === false && data.shell === false && data.approval == null);
+    requireTarget(data.turns.every(r => textOnly(r) && (!r.restored || (data.nativeId &&
+      (r.status === "done" || r.status === "interrupted")))) && (data.queue ?? []).every(textOnly));
+  } else if (data.harness === "cli") {
+    requireTarget(data.approval == null && !data.pictures);
+  }
   if (previous?.session === data.session) requireTarget(prior && sameWorker(data, prior));
   return data === prior ? prior : { ...data, remoteMachine: machine, remoteRoute: key };
 }
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-export function remoteCommand(req) {
-  requireTarget(req && ["send", "queue", "stop", "remove", "resume"].includes(req.type) &&
-    Object.keys(req).every(k => ["id", "pid", "address", "session", "at", "sequence", "type", "uuid", "text"].includes(k)));
+const requestFields = {
+  send: ["text", "formats"], queue: ["uuid", "text", "formats"], stop: ["uuid"],
+  remove: ["uuid"], resume: ["uuid"], steer: ["uuid", "text"],
+  configure: ["change"], decide: ["uuid", "approval", "toolId", "allow", "answers"],
+};
+
+// Validate shape before relay and again after opening on the owning host.
+// Only the owning worker's policy and live request determine authority.
+export function remoteCommand(req, profile = {}) {
+  const v2 = profile.remoteV2 === true, advanced = v2 && profile.harness === undefined;
+  requireTarget(profile.harness === undefined || (v2 && profile.harness === "cli"));
+  requireTarget(req && typeof req.type === "string" && Object.hasOwn(requestFields, req.type) &&
+    Object.keys(req).every(k => req[k] === undefined || ["id", "pid", "address", "session", "at", "sequence", "type"].includes(k) ||
+      requestFields[req.type].includes(k)));
   requireTarget(typeof req.id === "string" && /^[a-z0-9-]{12,100}$/.test(req.id) &&
     typeof req.address === "string" && /^t[a-z0-9]+$/.test(req.address) &&
     Number.isSafeInteger(req.pid) && req.pid > 0 && Number.isSafeInteger(req.sequence) && req.sequence > 0 &&
     typeof req.session === "string" && uuid.test(req.session) &&
     Number.isSafeInteger(req.at) && Math.abs(Date.now() - req.at) <= 15000);
-  if (req.type === "send" || req.type === "queue")
+  if (req.type === "steer") requireTarget(v2);
+  if (req.type === "send" || req.type === "queue" || req.type === "steer")
     requireTarget(typeof req.text === "string" && req.text.trim() && req.text.length <= 8192 &&
       !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(req.text));
-  else requireTarget(req.text === undefined);
-  if (req.type === "send") requireTarget(req.uuid === undefined);
-  else requireTarget(typeof req.uuid === "string" && uuid.test(req.uuid));
+  if (requestFields[req.type].includes("uuid")) requireTarget(typeof req.uuid === "string" && uuid.test(req.uuid));
+  if (req.formats !== undefined) {
+    requireTarget(advanced && profile.pictures === true && positioned(req.text, picturePaths("", req).length));
+  }
+  if (req.type === "configure") {
+    requireTarget(advanced && req.change && typeof req.change === "object" && Object.keys(req.change).length === 1);
+    const [[key, value]] = Object.entries(req.change);
+    requireTarget(["model", "mode", "effort", "stopTask"].includes(key) &&
+      typeof value === "string" && /^[\w.:-]{1,160}$/.test(value));
+  }
+  if (req.type === "decide") {
+    requireTarget(advanced && typeof req.approval === "string" && uuid.test(req.approval) &&
+      typeof req.toolId === "string" && /^[\w.:-]{1,160}$/.test(req.toolId) && typeof req.allow === "boolean");
+    if (req.answers !== undefined) requireTarget(req.allow && req.answers && typeof req.answers === "object" &&
+      !Array.isArray(req.answers) && Object.entries(req.answers).every(([q,a]) => q && typeof a === "string") &&
+      JSON.stringify(req.answers).length <= 8192);
+  }
 }
 
 export async function postRemoteSDK(io, dir, machine, address, data, req, current, markWriting) {
-  remoteCommand(req);
+  remoteCommand(req, data);
   const bare = remoteTarget(machine, address);
   requireTarget(bare && bare === req.address && data.address === bare && data.remoteMachine === machine &&
     data.session === req.session && data.pid === req.pid && current());
@@ -98,7 +132,9 @@ export async function postRemoteSDK(io, dir, machine, address, data, req, curren
     // A single-use local handoff keeps the prompt out of command lines. The
     // relay invokes hc only for the operator-pinned machine, with encrypted stdin.
     const path = dir + "/sdk-out-" + req.id + ".json";
-    await io.write(path, JSON.stringify({ machine, address, route, key: data.remoteKey, req }), null);
+    const { remoteV2, harness, pictures } = data;
+    await io.write(path, JSON.stringify({ machine, address, route, key: data.remoteKey,
+      profile: { remoteV2, harness, pictures }, req }), null);
     try {
       requireTarget(current());
       // A restart may have occurred while the App was writing the local file.

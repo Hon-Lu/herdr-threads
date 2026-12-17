@@ -1,4 +1,4 @@
-// Extra SDK surfaces are available only to an explicitly enabled local worker.
+// Only an explicitly enabled SDK worker on the project host may use these tools.
 // The check covers a single tool request. A user-approved shell, skill, agent or
 // MCP tool can run code with the host's privileges. This is not an OS sandbox.
 import path from 'node:path';
@@ -123,7 +123,7 @@ function inspectInteraction(name,input) {
 
 export function inspectDevelopment({cwd,data,turn,name,input,actualCwd,agent,server}) {
   const mode = data.controls?.mode ?? 'default';
-  requireValid(data.develop === true && !data.remoteText && !data.remote && data.machine == null && data.remoteMachine == null &&
+  requireValid(data.develop === true && data.harness == null && (!data.remoteText || data.remoteV2 === true) && !data.remote && data.machine == null && data.remoteMachine == null &&
     turn?.role === 'user' && developmentTool(name) && object(input) &&
     typeof actualCwd === 'string' && path.normalize(cwd) === path.normalize(actualCwd));
   requireValid(['default','acceptEdits','auto','plan'].includes(mode) && !planBlocked(data,mode,name));
