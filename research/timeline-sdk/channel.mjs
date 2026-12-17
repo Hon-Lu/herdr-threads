@@ -48,34 +48,46 @@ export function publication(home, address, offline, pid = process.pid) {
     const files=data.pages ??= [];
     // Every immutable page fits in one Herdr read, including when a long
     // Unicode message accounts for most of the budget. Never archive live work.
-    while (turns.length) {
+    let cursor=0;
+    while (cursor<turns.length) {
       const batch=[];
       let bytes=0;
-      while (turns.length && batch.length<32) {
-        const next=Buffer.byteLength(JSON.stringify(turns[0]))+1;
+      while (cursor<turns.length && batch.length<32) {
+        const next=Buffer.byteLength(JSON.stringify(turns[cursor]))+1;
         if (batch.length && bytes+next>450000) break;
         bytes+=next;
-        batch.push(turns.shift());
+        batch.push(turns[cursor++]);
       }
       const id=randomUUID();
       const file=path.join(dir,owner+'-page-'+id+'.json');
       const body=JSON.stringify({owner,id,offset:omitted,turns:batch});
       if (Buffer.byteLength(body)>950000) throw Error('Oversized history page');
       fs.writeFileSync(file,body,{flag:'wx',mode:0o600});
-      if (!data.nativeId) temporary.add(file);
+      temporary.add(file);
       files.push({id,offset:omitted,count:batch.length,bytes:Buffer.byteLength(body)});
       if (files.length>256) files.shift();
       omitted+=batch.length;
     }
   }
+  // Only pages referenced by a successfully written cache should outlive this
+  // worker. Merely opening a native CLI session must not leave a second copy.
+  function retainPages() {
+    if (!data.nativeId) return;
+    for (const page of data.pages ?? [])
+      temporary.delete(path.join(dir,data.nativeId+'-page-'+page.id+'.json'));
+  }
   function publish() {
     data.revision++;
-    let body = JSON.stringify(data);
-    // Bound reads below Herdr's 1 MiB cap. Never cut a pair in half or send this cache to Claude.
-    while (data.turns.length > 1 && (data.turns.length > 120 || Buffer.byteLength(body) > 800000)) {
-      const count=Math.min(24, data.turns.length-1);
+    function trim(count) {
       archive(data.turns.splice(0,count),data.omitted);
       data.omitted+=count;
+    }
+    // A native resume may bring thousands of turns at once. Move the older
+    // turns out before serializing the hot view, then bound the remaining bytes.
+    if (data.turns.length>120) trim(Math.ceil((data.turns.length-120)/24)*24);
+    let body = JSON.stringify(data);
+    while (data.turns.length > 1 && Buffer.byteLength(body) > 800000) {
+      trim(Math.min(24,data.turns.length-1));
       body = JSON.stringify(data);
     }
     if (Buffer.byteLength(body) > 900000) throw Error('Oversized view');
@@ -107,5 +119,5 @@ export function publication(home, address, offline, pid = process.pid) {
       try { fs.unlinkSync(file); } catch { /* May already be gone. */ }
     }
   }
-  return { data, publish, heartbeat, consume, close };
+  return { data, publish, heartbeat, consume, retainPages, close };
 }

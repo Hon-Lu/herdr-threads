@@ -3,7 +3,7 @@
 // With no target, the palette command opens a pane and closes the launcher.
 import { View, div, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Input, InputState, ScrollHandle, TextView } from "gpui-base";
-import { theme, layout, layoutOptions, shared, setShared, props, terminals, agents, panes, machines, spaces, window, hc, exec, run, appHome, home, watchFolder, readTextFile, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
+import { theme, layout, shared, setShared, props, terminals, agents, panes, machines, spaces, window, hc, exec, run, appHome, home, watchFolder, readTextFile, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
@@ -77,6 +77,9 @@ function belongsToTab(addr, tab) {
     : agents().some(a => a.tab === tab && a.address === addr && (!machine || a.space === space.id) && providerOf(a));
 }
 
+// The Threads stack follows SDK workers only, even if an old CLI address
+// is still in shared state before the header has validated the active tab.
+const embeddedSDK = p => p?.follow === "threads.chat" && p.child === "timeline";
 function wanted(p) {
   if (!p?.terminal && !p?.follow) return null;
   const tab = activeTab();
@@ -97,7 +100,7 @@ function shownNow(p) {
   if (window()?.visible === false) return false;
   if (p?.follow) {
     const v = findNode(layout(), p.stack);
-    return v?.active === p.child && !v.hidden && (p.follow !== "threads.chat" || layoutOptions()?.conversation_view !== "chat");
+    return v?.active === p.child && !v.hidden;
   }
   if (!p?.terminal || paneCovered()) return false;
   const tab = activeTab();
@@ -235,7 +238,7 @@ export default class TimelineTerminalChat extends View {
     if (k.machine != null && k.machine !== this.machine) return null;
     const app = k.report?.app ?? k.status?.app ?? k.app;
     if (app === "timeline-sdk" || app === "timeline-sdk-remote") return sdkProcess(k) ? providerOf(k) : null;
-    if (app && app !== "claude-code") return null;
+    if (embeddedSDK(this.where) || (app && app !== "claude-code")) return null;
     if (k.foreground?.name && !/(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(k.foreground.name)) return null;
     return providerOf(k, k.report);
   }
@@ -1673,7 +1676,7 @@ export default class TimelineTerminalChat extends View {
   localUsageTarget() {
     // An SSH mod pane can initialize with just {terminal: "t1", relative: true}
     // before its first poll. Never use that interval to change client settings.
-    return !(this.machine || machineOf(this.where?.terminal) || machineOf(this.where?.pane) ||
+    return !(embeddedSDK(this.where) || this.machine || machineOf(this.where?.terminal) || machineOf(this.where?.pane) ||
       machineOf(activeTab()) || (this.where?.relative && !this.sess));
   }
 

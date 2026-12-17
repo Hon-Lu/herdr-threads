@@ -34,7 +34,7 @@ def exercise(core, server):
     assert first['session'] != native and len(server.prompts)==1
     print('PASS saved first turn, different SDK and App identities',native)
     view = listing('available')
-    assert native in view and 'complete' in view and 'RESUME_PROOF_SOURCE' not in view
+    assert native in view and 'native' in view and 'RESUME_PROOF_SOURCE' not in view
     assert native not in listing('separate','--remote-text')
     print('PASS local --list returns metadata only and does not expose the session to remote mode')
     rejected('duplicate',native)
@@ -71,10 +71,17 @@ def exercise(core, server):
     card = w.permission()
     assert card['id']!=pending['id']
     kill(w)
-    assert 'active' in listing('unfinished')
-    rejected('refuse',native)
+    assert native in listing('unfinished')
+    # Native history can recover an interrupted conversation. It must never
+    # recover a grant or run the outstanding tool by reopening the tab.
+    w = Worker(core,'reopen','--resume',native)
+    state = w.read()
+    assert state['nativeId'] == native and not state.get('approval') and not state['queue']
+    assert all(t['restored'] and t['status'] != 'running' for t in state['turns'])
+    assert all(op['status'] not in ('pending','running') for t in state['turns'] for op in t.get('tools', []))
+    w.issue('decide',accept=False,**decision(card))
     assert len(server.prompts)==6
-    print('PASS second resume asks again. Loss during permission blocks recovery without replay.')
+    print('PASS process loss while waiting for consent reopens history without replay or grants')
 
 
 if __name__ == '__main__':

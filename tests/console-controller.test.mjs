@@ -176,6 +176,23 @@ async function fixture(store = new Map()) {
   return Object.assign(f, { view, cx });
 }
 
+test("Threads rejects a stale CLI target before the header cleans up, including the status line relay", async () => {
+  const f = await fixture();
+  const v = f.view;
+  f.panes = [{ tab: "local", pane: "p1", terminal: "t1", app: "claude-code" }];
+  f.term.report = { app: "claude-code" };
+  f.store.set("threads.chat", { local: "t1" });
+  v.where = { follow: "threads.chat", stack: "view", child: "timeline", back: "main" };
+  f.requests.length = f.lookups.length = 0;
+  assert.equal(v.localUsageTarget(), false);
+  assert.equal(v.sourceReady(), false);
+  await f.step(); await f.finish();
+  assert.equal(v.sess, null);
+  assert.equal(v.sourceReady(), false);
+  assert.deepEqual(f.lookups, []);
+  assert.deepEqual(f.requests, []);
+});
+
 // The same terminal, pane, PID, project and session IDs exist on both machines.
 // Only Herdr's qualified addresses and the origin of a session distinguish them.
 async function remoteFixture() {

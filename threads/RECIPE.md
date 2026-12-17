@@ -463,27 +463,25 @@ same thing on an Agents card, a details-card row, a Mentions row and a Go to res
 
 ### Conversation view
 
-Settings > Look > **Conversation view** chooses **Timeline** (`timeline`, default) or **Agent Chat**
-(`chat`). The header and Ctrl+Shift+K (`threads-header.chat`) switch the active tab between its
-selected view and Terminal. Changing the preference leaves tabs in Terminal alone. Neither
-view starts a new agent. Peek and the panel keep showing the terminal.
+Threads uses Timeline for dedicated SDK workers. Leave every ordinary CLI tab in Herdr's
+native terminal, even if saved layout preferences or a previous selection name a chat view.
+The header and Ctrl+Shift+K (`threads-header.chat`) toggle a supported worker between
+Timeline and its diagnostic terminal. Peek and the panel keep showing the terminal.
+The two standalone conversation mods below keep their own CLI support.
 
 - **Header.** Use the switch dimensions from `timeline-terminal-chat/look.js`, copied to
-  `threads-header` by `install.ps1`. Two 32 × 24 cells show `bot-message-square` and `terminal`.
-  The active thumb springs across. The tooltips show the selected view name and Ctrl+Shift+K.
-  With several eligible agents, a chevron next to the active conversation opens the picker.
-- **Target.** Follow a verified Claude Code address on the active tab. Timeline supports local
-  and SSH terminals. Agent Chat supports local terminals only. An unsupported agent or connection
-  shows Terminal without a switch. Recheck the target on picker clicks. While SSH reconnects,
-  wait for the same machine, tab and terminal. A deliberate return to Terminal clears the choice.
+  `threads-header` by `install.ps1`. Hide the switch for an ordinary CLI.
+- **Stack.** `view` holds `main` and `timeline`. The header guards the `threads.chat` mapping.
+  F11 hides the stack while Files is expanded. The details card floats over the stack.
 - **SDK experiment.** A local `timeline-sdk` worker opts into Timeline only. Verify the
   foreground Node PID, terminal address and worker session. Read its local projection and
   send one request at a time through the session mailbox. Never infer user input from the
   terminal screen, run CLI commands or use the CLI queue here. Keep search and reading
   settings. The footer identifies the SDK and marks an offline fixture explicitly.
   With the runtime configured, offer **Timeline SDK** in **New tab** for an existing
-  local space with Timeline selected. List saved sessions for that folder. Disable
-  unconfirmed sessions. Keep project settings under Tools and MCP under project
+  local space. Offer Claude's native sessions for that folder with a title, time and short ID.
+  Close the previous client before resuming. Reset permissions when the selection changes.
+  Keep project settings under Tools and MCP under project
   settings. A foreground launch opens Timeline. A background launch keeps focus.
   File attachments insert project-relative references. Pictures are explicit image
   blocks. Only turn file references verified by successful file tools into links.
@@ -506,8 +504,10 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   on the left and Deny and Allow once on the right.
   For `--shell` show the exact command and working directory.
   Only a current card can allow a single operation. Terminal messages never authorize it.
-  With `--save`, a separate local SDK ID survives the worker. Verify its last completed
-  assistant message on explicit resume. Never restore permission grants or queued commands.
+  With `--save`, new sessions persist under Claude's native ID. Resume uses the same ID
+  for CLI and SDK histories. Use a matching display cache when available, otherwise rebuild
+  the view from SDK messages. Keep unfinished exchanges historical. Never restore old
+  grants or send old prompts, commands or queued drafts.
 - **Remote SDK experiment.** Require a dedicated `timeline-sdk-remote` worker and a local
   machine entry. Read its state on that host, check the PID and session, and send text
   through Herdr Core. Treat a matching worker receipt as confirmation. Preserve the
@@ -515,30 +515,13 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   Show incoming terminal reports as peer rows when the operator enabled peer input.
   Reopen saved text sessions on the same host with new command credentials and no pending work.
   See [the lab](../research/timeline-sdk/#timeline-alpha) for limitations.
-- **Attached sessions.** Claude Code can keep the original terminal process alive while
-  `/resume` attaches it to a background session. Match the visible job ID or a unique
-  session name against watched workers in the same folder on the same machine. Keep the
-  foreground PID for terminal writes. The parked job belongs to the conversation left behind.
-  If identification is ambiguous, pause delivery. Both standalone packages get this helper
-  from `threads/claude-session/attached.js` during sync.
-- **Prompt and log.** Recover prompt borders that the terminal wraps onto adjacent lines.
-  While the prompt is missing, show a single queued item and a link to the terminal. Move the
-  item into the conversation only at dispatch. Preserve incomplete log records for the next
-  read. Allow up to 32 MiB of raw input per read and strip picture data before returning it.
-- **Stack.** `view` holds `main`, `timeline` and `chat`. The conversation blocks use [6, 8] padding
-  and `{follow: "threads.chat", stack: "view", child: "timeline" | "chat", back: "main"}`.
-  The header calls `guardChat` every 300 ms. Shared `threads.chat` holds only the tab to terminal
-  mapping. Each mod owns its reading preferences, search, drafts, queue and attachment cache.
-  F11 hides the whole stack while Files is expanded. The details card floats over the stack.
-  Standalone panes stop polling while the stack covers them. Their headers use the pane's
-  custom name or the view name so two panes in the same tab can be distinguished.
-- **Usage.** Settings > Look offers separate `timeline_usage_limits` and `usage_limits` switches.
-  A standalone pane uses its own `data/<id>/options.json`. Both mods use the same local
-  status line protocol from `threads/claude-usage/`, copied into each package by `install.ps1`.
-  Check the exact installed relay path and data directory. Keep a working relay while either
-  switch is on. Back up the original setting in `data/threads-claude-usage/relay.json`.
-  When both are off, restore only a matching status line and preserve unrelated changes.
-  Keep legacy reports and relay scripts reachable. SSH reads only the agent host’s existing reports.
+
+### Standalone conversation mods
+
+The remaining CLI behavior applies to standalone mods and layouts that embed them.
+Both use `threads/claude-session/attached.js` for attached Claude Code sessions and
+`threads/claude-usage/` for the optional status line relay. Keep the relay and its
+backup reachable while enabled. The SDK worker receives its own usage events.
 
 ### Timeline - Terminal Chat
 
@@ -1446,8 +1429,8 @@ projects. It leans on what Claude Code does itself instead of doing it again.
 - `themes/threads.json`: the dark theme and its panel colors.
 - `keys.json` (`layout:threads`): Ctrl+Shift+T New tab, Ctrl+Shift+G Go to, Ctrl+Shift+M
   Mentions (`threads-header.mentions`), Ctrl+Shift+D details card, Ctrl+Shift+J side panel, Ctrl+Shift+Up/Down tabs,
-  Ctrl+Shift+[ / ] panel tabs, F11 expand Files (`threads-header.expand`), Ctrl+Shift+K chat or
-  terminals (`threads-header.chat`).
+  Ctrl+Shift+[ / ] panel tabs, F11 expand Files (`threads-header.expand`), Ctrl+Shift+K Timeline or
+  diagnostic terminal for an SDK worker (`threads-header.chat`).
 - Mods: `threads-sidebar` (list, rail, brand; owns the icons in `icons/`, lucide, ISC),
   `threads-header`, `threads-details`, `threads-panel` (strip and watch bar),
   `threads-agents`, `threads-new`, `threads-menu`, `threads-pane` (clone of `pane`),

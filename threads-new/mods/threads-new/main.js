@@ -22,7 +22,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, theme, props, closeOverlay, openOverlay, spaces, terminals, knownAgents, hc, notify, checking, shared, setShared, home, appHome, exec, readTextFile } from "herdr";
 import { threads, currentThread, icon, programIcon, badge, watch, iconsFrom, machineOf, machineList, machineName } from "./model.js";
-import { isWindows, peekSoon, peek, inThreads, chatAgents, showChat, conversationView } from "./actions.js";
+import { isWindows, peekSoon, peek, inThreads, chatAgents, showChat } from "./actions.js";
 import { norm, here, place, listDirs, folderIndex, searchFolders } from "./folders.js";
 
 import { sdkHome, runtime, target, inspect, sdkTab, selectSession, followTab } from "./sdk-launch.js";
@@ -171,7 +171,7 @@ export default class NewThread extends View {
 
   sdkTarget() {
     const space = spaces().find(s => s.id === this.space);
-    if (!space || this.on() || (inThreads() && conversationView().child !== "timeline")) return null;
+    if (!space || this.on()) return null;
     return target(this.mode, space, threads().find(x => x.space.id === space.id)?.cwd ?? space.folder);
   }
 

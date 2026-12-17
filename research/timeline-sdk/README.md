@@ -37,7 +37,8 @@ The diagnostic bridge and the Timeline SDK transport are different tests. See th
 
 ## Timeline alpha
 
-This branch adds a separate, opt-in SDK provider to Timeline. The layout does not install a runtime, automatically switch existing CLI tabs, create an account, or start a model. Agent Chat continues to use its existing provider.
+Threads opens Timeline for a dedicated SDK worker. Ordinary CLI tabs stay in Herdr's terminal.
+Installing the layout alone leaves the runtime, Claude settings and account files untouched.
 
 ### Open a local SDK tab
 
@@ -57,10 +58,10 @@ To reuse the pinned dependencies from [Reproduce](#reproduce), replace
 the configured runtime and runs an offline listing without starting a model turn.
 Rerun setup after changing worker sources. An existing worker keeps its loaded version.
 
-In an existing local space with Timeline selected, use **New tab → Timeline SDK**.
+In an existing local space, use **New tab → Timeline SDK**.
 Check the folder and the Live label. Live prompts use the configured Claude account
 and may incur charges. See [the provider notes](#optional-personal-experiment-with-a-real-provider).
-Choose a new session or a completed one from that folder. **Save locally** keeps
+Choose a new session or open **Resume** for that folder. **Save locally** keeps
 text and images on this machine. Enable **Tools**, **Project settings**, **MCP servers**
 and **HC messages** only as needed. The CLI agent entries remain separate.
 Start opens the foreground tab. Ctrl+Shift+Enter starts a background tab.
@@ -86,6 +87,8 @@ python -B alpha_proof.py --remote
 python -B alpha_proof.py --remote --history
 python -B alpha_shell.py
 python -B alpha_resume.py
+python -B alpha_interop.py
+python -B alpha_proof.py --interop
 python -B alpha_stress.py
 python -B alpha_failover.py
 python -B alpha_remote.py
@@ -101,12 +104,33 @@ See [remote text setup](remote.md). Run `alpha_remote.py` for transport-level ch
 
 ### Saving a local session
 
-Append `--save` to the local foreground command below to opt into SDK persistence. The worker prints its native session ID. In the same project, use `node <path-to-alpha.mjs> --list --app-home <profile>` to list the IDs, timestamps, turn counts and checkpoint states. To continue a completed session, start a new worker as below with `--resume <full-id>` in place of `--save`. Only re-enable tools you intend to use.
+**New sessions.** Choose **Save locally** or pass `--save` to give the session a persistent
+Claude ID. Use that same ID with Claude Code's `--resume` after closing the SDK worker.
 
-- Local and remote text sessions have separate listings. Remote history must be resumed on the remote host with the same transport. One lab worker may hold a given ID. The OS releases the lock on process exit. SDK history must end at the recorded assistant message. A changed or missing history, incomplete turn or loss while awaiting approval blocks resume. This lock coordinates lab workers only. Other clients must not edit the session concurrently.
+**Continue a session.** Exit Claude in the other client. Open **New tab → Timeline SDK**
+in the same local project folder. Click the **New session** row, choose a conversation by its
+title, time and short ID, then click **Resume**. This also works for CLI sessions that have
+never been opened in Timeline. The worker uses the SDK's native resume option. It can open
+an interrupted history without repeating the last request. Confirm the state of the project
+before retrying work that might have run.
+
+For manual launches, run `node <path-to-alpha.mjs> --list --sdk-root <sdk-root> --app-home <profile>`
+from the project to list local IDs and times. Start a worker with `--resume <full-id>` in
+place of `--save`. One Timeline worker can hold an ID at a time. The OS releases this lock
+on process exit. Claude CLI operates independently, so close the first client yourself.
+
+- The picker calls `listSessions` for this project. The worker rechecks that list and reads
+  `getSessionMessages`. Matching Timeline cache entries preserve richer tool details and
+  images. Otherwise the view is rebuilt from the SDK messages with inert tool summaries
+  and attachment placeholders. Opening the history never sends prompts to the model.
+- Remote text workers keep a separate listing and still require a confirmed checkpoint
+  on the same host. See [remote text setup](remote.md).
 - The provider owns the conversation. Timeline stores a bounded plaintext view in `<app-home>/data/timeline-terminal-chat/sdk-history/` with role, tool and attachment metadata. Saved images remain under the sibling `sdk/` folder. Use a private profile. These files can outlive the worker. There is no automatic retention policy. Removing the preview files does not delete the SDK's native session.
-- The new worker receives a fresh command identity. Reopening never replays the visible rows, releases queued work, or grants tools. Unsent drafts and queued requests do not survive worker loss. This does not import arbitrary CLI transcripts.
-- `alpha_resume.py` checks concurrent ownership, real process loss, terminal messages, stale approvals, history continuity and the refusal to replay an unfinished operation. `alpha_proof.py --history` reopens an illustrated turn in a fresh tab, checks image bytes and sends one explicit follow-up.
+- Each worker starts with fresh permissions and command credentials. Queued requests and
+  unsent drafts are never replayed. Re-enable only the options you intend to use.
+- `alpha_resume.py` covers worker loss and competing writers. `alpha_interop.py` and
+  `alpha_proof.py --interop` exercise CLI and SDK turns in both directions using a loopback
+  model fixture. `alpha_proof.py --history` reopens a saved image in a fresh tab.
 
 ### Optional personal experiment with a real provider
 

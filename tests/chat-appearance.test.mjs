@@ -7,13 +7,10 @@ const installed = new Set(["Segoe UI", "Noto Sans TC", "Microsoft JhengHei UI", 
 const terminal = { font_family: "Other", font_size: 21, font_weight: 650 };
 const resolve = (mode, s = terminal) => resolveAppearance(s, mode, installed);
 
-test("Threads offers two reading modes and leaves usage limits alone", () => {
+test("Threads does not offer standalone Agent Chat preferences", () => {
   const layout = JSON.parse(readFileSync(new URL("../threads/layouts/threads.json", import.meta.url), "utf8"));
-  const option = layout.options.chat_appearance;
-  assert.equal(option.kind, "choice");
-  assert.equal(option.default, "default");
-  assert.deepEqual(option.choices, [{ value: "default", label: "Default" }, { value: "terminal", label: "Follow terminal" }]);
-  assert.equal(layout.options.usage_limits.default, false);
+  assert.equal(layout.options?.chat_appearance, undefined);
+  assert.equal(layout.options?.usage_limits, undefined);
 });
 
 test("Message typography is independent of terminal preferences in Default", () => {

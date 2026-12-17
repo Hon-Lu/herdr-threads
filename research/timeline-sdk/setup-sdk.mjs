@@ -32,11 +32,11 @@ async function smoke(config, release) {
   verifyRuntime(config);
   const require = createRequire(path.join(config.sdkRoot,'package.json'));
   const sdk = await import(pathToFileURL(require.resolve('@anthropic-ai/claude-agent-sdk')).href);
-  if (typeof sdk.query !== 'function' || typeof sdk.getSessionMessages !== 'function')
+  if (typeof sdk.query !== 'function' || typeof sdk.getSessionMessages !== 'function' || typeof sdk.listSessions !== 'function')
     throw Error('Missing Agent SDK entry points');
   const worker = path.join(release,'research','timeline-sdk','alpha.mjs');
   // --list exits before SDK startup, without an account or model request.
-  execFileSync(config.node,[worker,'--list','--app-home',config.home],{
+  execFileSync(config.node,[worker,'--list','--app-home',config.home,'--sdk-root',config.sdkRoot],{
     cwd:release,windowsHide:true,stdio:['ignore','ignore','pipe'],timeout:10000,
   });
 }

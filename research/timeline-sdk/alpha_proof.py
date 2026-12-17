@@ -146,7 +146,7 @@ def prepare(home, archive=False):
     path.write_text(js.replace(visible, '').replace(init, init + DRIVER), encoding='utf8', newline='\r\n')
 
 
-def exercise(c, server, out, files=False, queue=False, shell=False, machine=None, history=False, remote_stress=False, develop=False, launcher=False, archive=False):
+def exercise(c, server, out, files=False, queue=False, shell=False, machine=None, history=False, remote_stress=False, develop=False, launcher=False, archive=False, interop=False):
     # Keep App data under its disposable home, as on a normal Windows installation.
     env = dict(c.env, HOME=str(c.root), USERPROFILE=str(c.root), HOMEDRIVE=c.root.drive, HOMEPATH=str(c.root)[2:], HERDR_TELEMETRY='0', DO_NOT_TRACK='1')
     home = Path(env['HERDR_APP_HOME'])
@@ -201,7 +201,7 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
     def snap(name):
         if name in ('conversation', 'streamed', 'permission', 'stop-approval', 'paused', 'remote', 'remote-paused', 'remote-resumed', 'remote-peer', 'restored', 'remote-restored'):
             time.sleep(6)
-        if name.startswith('review-') or name in ('developed', 'file-mention', 'edit-request', 'picture-pair', 'shell-request'):
+        if name.startswith(('review-', 'native-')) or name in ('developed', 'file-mention', 'edit-request', 'picture-pair', 'shell-request'):
             time.sleep(11)
         for _ in range(3):
             if not hidden(proc.pid):
@@ -669,6 +669,40 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
         assert run('ls').get('spaces') == []
         tab = t = snapshot = pid = None
         transport = ['--remote-text'] if machine else []
+        if interop:
+            from alpha_interop import cli_turn, messages
+            first = '請檢查出貨紀錄，整理測試結果。 RESUME_PROOF_SOURCE LAB_STREAM'
+            native = cli_turn(c, first)
+            assert server.context_checks == [1]
+            assert not (home / 'data/timeline-terminal-chat/sdk-history' / (native + '.json')).exists()
+            new_lead(['--resume', native])
+            displayed(['user'], 'idle')
+            start = read(snapshot)
+            assert start['nativeId'] == native and start['turns'][0]['restored']
+            assert first in start['turns'][0]['text'] and '訂單只建立一次' in start['turns'][0]['answer']
+            assert not start['queue'] and not start.get('approval') and server.context_checks == [1]
+            snap('native-history')
+            followup = '接續終端的工作，確認這一筆。 LAB_FOLLOWUP'
+            act(followup)
+            expect(['user','user'])
+            displayed(['user','user'])
+            assert server.context_checks == [1, 1]
+            snap('native-followup')
+            do('space.close', id=space, confirmed=True)
+            space = None
+            wait(lambda: not run('ls').get('spaces'), 'old space closed')
+            third = '另一個分頁已驗收完成。 LAB_THIRD'
+            cli_turn(c, third, native)
+            new_lead(['--resume', native])
+            displayed(['user','user','user'], 'idle')
+            latest = read(snapshot)
+            assert latest['nativeId'] == native and latest['session'] != start['session']
+            assert [r['text'] for r in latest['turns']] == [first, followup, third]
+            assert server.context_checks == [1, 1, 1]
+            assert len(messages(c,native)) >= 6
+            snap('native-updated')
+            print('PASS App picker CLI → Timeline → CLI → Timeline without replay or stale cache')
+            return
         if develop:
             new_lead(['--develop','--save','--project-settings'])
             return development_checks()
@@ -864,6 +898,7 @@ if __name__ == '__main__':
     if os.name != 'nt' or not os.getenv('LAB_PROOF') or not __debug__:
         raise SystemExit('Use Windows, enable assertions and point LAB_PROOF outside the checkout')
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--interop', action='store_true', help='Resume a native CLI session through the App twice')
     parser.add_argument('--archive', action='store_true', help='Search a synthetic conversation with 1,042 turns')
     parser.add_argument('--develop', action='store_true', help='Review local tools, questions and immediate steering')
     parser.add_argument('--shell', action='store_true', help='Include local command review in the file proof')
@@ -874,6 +909,10 @@ if __name__ == '__main__':
     parser.add_argument('--launcher', action='store_true', help='Use the local New tab SDK picker for the history test')
     parser.add_argument('--remote-stress', action='store_true', help='Send 15 follow-ups after the remote queue checks')
     args = parser.parse_args()
+    if args.interop:
+        if sum(vars(args).values()) > 1:
+            parser.error('Run --interop separately')
+        args.launcher = True
     if args.archive and sum(vars(args).values()) > 1:
         parser.error('Run --archive separately')
     if args.launcher:
@@ -897,4 +936,4 @@ if __name__ == '__main__':
     output.mkdir(parents=True, exist_ok=True)
     ct.windll.user32.SetProcessDPIAware()
     with guard_settings(), Core() as core, fixture(core) as provider:
-        exercise(core, provider, output, files=args.files or args.shell, queue=args.queue, shell=args.shell, history=args.history, develop=args.develop, launcher=args.launcher, archive=args.archive)
+        exercise(core, provider, output, files=args.files or args.shell, queue=args.queue, shell=args.shell, history=args.history, develop=args.develop, launcher=args.launcher, archive=args.archive, interop=args.interop)

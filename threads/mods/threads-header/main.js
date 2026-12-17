@@ -9,7 +9,7 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { run, theme, window, shared, setShared, layout, setWindowTitle, nextCommand, checking, openOverlay, closeOverlay, props } from "herdr";
 import { threads, currentThread, icon, programIcon, agentTitle, badge, elapsed, find, ICON, machineOf } from "./model.js";
 import { LOOK } from "./look.js";
-import { togglePanel, toggleFiles, guardFiles, flushPeek, guardChat, toggleChat, showChat, showTerminal, chatOf, chatAgents, conversationView } from "./actions.js";
+import { togglePanel, toggleFiles, guardFiles, flushPeek, guardChat, toggleChat, showChat, showTerminal, chatOf, chatAgents } from "./actions.js";
 
 const stop = (_e, cx) => cx.stop_propagation();
 // Tab dragging: the gap between tabs, how far the pointer moves before a press becomes a drag,
@@ -170,11 +170,12 @@ export default class Header extends View {
         .child(icon("x", 12))));
   }
 
-  /** Switch between a Claude terminal and the selected view in this tab. */
+  /** An SDK tab can also show its worker terminal. CLI tabs have no switch. */
   conversationSwitch(t, th) {
-    const claude = chatAgents(th.id);
-    if (!claude.length) return null;
-    const on = chatOf(th.id);
+    const workers = chatAgents(th.id);
+    if (!workers.length) return null;
+    const selected = chatOf(th.id);
+    const on = workers.some(w => w.address === selected) ? selected : null;
     // The switch uses Timeline's sizes and motion, copied by install.ps1.
     const { radius: R, size: S, space: SP, motion: M } = LOOK;
     const seg = (id, name, tip, active, action) => div().id(id).w(S.cellW).h(S.cellH).flex_none().flex().items_center().justify_center()
@@ -185,12 +186,12 @@ export default class Header extends View {
       .child(h_flex().relative().gap(SP.cellGap).p(SP.cellGap).rounded(R.pill).bg(t.surface).border_1().border_color(t.input)
         .child(div().id("chat-thumb").absolute().top(SP.cellGap).w(S.cellW).h(S.cellH).rounded(R.cell).bg(t.raised)
           .left(on ? SP.cellGap : 2 * SP.cellGap + S.cellW).spring("left", M.thumb))
-        .child(seg("chat-on", "bot-message-square", conversationView().name + " (Ctrl+Shift+K)", Boolean(on), () => showChat(on, th.id)))
+        .child(seg("chat-on", "bot-message-square", "Timeline (Ctrl+Shift+K)", Boolean(on), () => showChat(on, th.id)))
         .child(seg("chat-off", "terminal", "Terminal (Ctrl+Shift+K)", !on, () => showTerminal(th.id))))
-      .when(claude.length > 1 && Boolean(on), (el) => el.child(div().id("chat-pick").size(22).flex_none().flex().items_center().justify_center().rounded(6)
-        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Choose an agent for " + conversationView().name)
+      .when(workers.length > 1 && Boolean(on), (el) => el.child(div().id("chat-pick").size(22).flex_none().flex().items_center().justify_center().rounded(6)
+        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Choose an agent for Timeline")
         .on_mouse_down("left", stop)
-        .on_click(() => openOverlay({ mod: "threads-header", kind: "popup", width: 240, height: 8 + 32 * claude.length, props: { part: "pick", tab: th.id } }))
+        .on_click(() => openOverlay({ mod: "threads-header", kind: "popup", width: 240, height: 8 + 32 * workers.length, props: { part: "pick", tab: th.id } }))
         .child(icon("chevron-down", 14))));
   }
 
@@ -200,7 +201,7 @@ export default class Header extends View {
       .on_mouse_down("left", stop).on_click(action).child(svg(ICON(name)).size(16));
   }
 
-  /** Pick another Claude agent without leaving the tab. */
+  /** Pick another SDK worker without leaving the tab. */
   picker() {
     const t = theme();
     const tab = props()?.tab;

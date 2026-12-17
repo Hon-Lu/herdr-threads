@@ -216,3 +216,31 @@ test('earlier Timeline pages preserve 1,042 complete local turns without resendi
   assert.throws(()=>validate({...d,pages:[{...d.pages.at(-1),id:'../other'}]},address,pid));
   assert.throws(()=>validate({...d,remoteText:true},address,pid));
 });
+
+test('a read-only native resume pages all 1,042 turns once and cleans up on close',async t=>{
+  const {ch,io,view,dir}=fixture(t);
+  ch.data.nativeId=randomUUID();
+  ch.data.turns=Array.from({length:1042},(_,i)=>done('turn '+i));
+  ch.publish();
+  const d=await view(), first=await earlierSDK(io.read,dir,d);
+  assert.equal(first.omitted,0);
+  assert.deepEqual(projection(d,first).history,Array.from({length:1042},(_,i)=>'turn '+i));
+  assert.equal(d.sequence,0);
+  assert.ok(d.pages.length>0);
+  ch.close();
+  assert.deepEqual(fs.readdirSync(path.join(dir,'sdk')),[]);
+});
+
+test('committing a saved view retains only its own pages',t=>{
+  const {ch,dir}=fixture(t);
+  ch.data.nativeId=randomUUID();
+  ch.data.turns=Array.from({length:170},()=>done());
+  ch.publish();
+  const committed=ch.data.pages.map(p=>ch.data.nativeId+'-page-'+p.id+'.json');
+  ch.retainPages();
+  ch.data.turns.push(...Array.from({length:50},()=>done()));
+  ch.publish();
+  assert.ok(ch.data.pages.length>committed.length);
+  ch.close();
+  assert.deepEqual(fs.readdirSync(path.join(dir,'sdk')).sort(),committed.sort());
+});

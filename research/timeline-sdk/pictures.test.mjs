@@ -62,6 +62,7 @@ test('saved history keeps exactly the submitted blocks if queued sidecars change
   const files=media.preserve(picture,nativeId,()=>starts++);
   assert.equal(starts,1);
   assert.deepEqual(files,picturePaths(dir,{...req,session:nativeId}));
+  media.retain();
   media.close();
   assert.ok(picture.images.every(file=>!fs.existsSync(file)));
   assert.deepEqual(files.map(file=>fs.readFileSync(file)),[png,second]);
@@ -116,6 +117,17 @@ test('failed turn checkpoint removes history and leaves the queued image availab
   assert.deepEqual(fs.readdirSync(dir+'/sdk'),[path.basename(picture.images[0])]);
   const [file]=media.preserve(picture,nativeId);
   assert.deepEqual(fs.readFileSync(file),png);
+});
+
+test('closing after a failed send drops the uncommitted copy for a native session',async t=>{
+  const {stage,req,dir,media}=fixture(t);
+  await stage([png]);
+  const picture=media.receive(req);
+  const [saved]=media.preserve(picture,randomUUID().toUpperCase());
+  picture.discard();
+  assert.ok(fs.existsSync(saved));
+  media.close();
+  assert.deepEqual(fs.readdirSync(dir+'/sdk'),[]);
 });
 
 test('only a verified picture and a valid saved session can create history',async t=>{

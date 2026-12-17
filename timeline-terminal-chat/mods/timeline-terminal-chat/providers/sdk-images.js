@@ -16,7 +16,7 @@ export function pictureType(bytes, total) {
 
 export function picturePaths(dir, req) {
   const { session, id, formats } = req;
-  if (typeof session !== "string" || !/^[a-f0-9-]{36}$/.test(session) ||
+  if (typeof session !== "string" || !/^[a-f0-9-]{36}$/i.test(session) ||
       typeof id !== "string" || !/^[a-z0-9-]{12,100}$/.test(id) ||
       !Array.isArray(formats) || !formats.length || formats.length > maxPictures ||
       !formats.every(ext => ext === "png" || ext === "jpeg")) throw Error("Invalid picture manifest");

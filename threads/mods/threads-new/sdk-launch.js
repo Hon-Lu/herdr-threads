@@ -1,5 +1,6 @@
 // Keep the SDK a separate, opt-in choice. Never reuse CLI arguments, saved
 // switches, a terminal prompt or a remote path to construct this invocation.
+const sessionId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const key = /^[a-f0-9]{64}$/;
 const valid = (regex, value) => typeof value === "string" && regex.test(value);
@@ -26,8 +27,7 @@ export function sessionLabel(row) {
   const at = new Date(row.at);
   const pad = n => String(n).padStart(2, "0");
   return at.getFullYear() + "-" + pad(at.getMonth() + 1) + "-" + pad(at.getDate()) + "  " +
-    pad(at.getHours()) + ":" + pad(at.getMinutes()) + "   ·   " + row.turns + (row.turns === 1 ? " turn" : " turns") +
-    "   ·   " + row.id.slice(0, 8);
+    pad(at.getHours()) + ":" + pad(at.getMinutes()) + "   ·   " + row.id.slice(0, 8);
 }
 
 export function selectSession(sdk, row) {
@@ -55,8 +55,8 @@ export async function inspect(sdk, exec) {
   const info = JSON.parse(result.stdout);
   if (!valid(key, info.key) || info.release !== env.release || info.fixture !== env.fixture ||
       !Array.isArray(info.sessions)) throw Error("Different installation");
-  const sessions = info.sessions.filter(r => r && valid(uuid, r.id) && Number.isSafeInteger(r.at) &&
-    r.at > 0 && r.at < 8640000000000000 && Number.isSafeInteger(r.turns) && r.turns >= 0 &&
+  const sessions = info.sessions.filter(r => r && valid(sessionId, r.id) && Number.isSafeInteger(r.at) &&
+    r.at > 0 && r.at < 8640000000000000 && typeof r.title === "string" && r.title.length <= 192 &&
     typeof r.ready === "boolean");
   return { key: info.key, sessions, ready: true };
 }
@@ -66,7 +66,7 @@ export function sdkTab(sdk, active, stay) {
       !sdk.ready || sdk.history || !valid(key, sdk.key)) return null;
   const argv = [sdk.runtime.node, sdk.runtime.script, "--run", sdk.key];
   if (sdk.resume) {
-    if (!sdk.resume.ready || !sdk.sessions.includes(sdk.resume) || !valid(uuid, sdk.resume.id)) return null;
+    if (!sdk.resume.ready || !sdk.sessions.includes(sdk.resume) || !valid(sessionId, sdk.resume.id)) return null;
     argv.push("--resume", sdk.resume.id);
   } else if (sdk.save) argv.push("--save");
   if (sdk.develop) {

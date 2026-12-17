@@ -39,46 +39,14 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   Recycle Bin).
 - **Header.** The space and its tabs as Herdr's tab bar (switch, rename, drag to reorder, close,
   +), the shown tab's state and the panel toggles.
-- **Conversation view** (`Ctrl+Shift+K`). Choose **Timeline** (default) or **Agent Chat** in
-  **Settings > Look**. The header button and shortcut alternate between that view and the
-  running terminal. Switching views keeps the same agent. A tab left in Terminal stays there.
-  After `/resume`, both views follow the session open in the terminal, including a background
-  session. If they cannot identify it or see its prompt, queued messages wait. Check the
-  terminal before retrying. Unsupported agents stay in Terminal with the switch hidden.
-  Both views can run as standalone mods.
-- **Timeline** groups your prompt, the work and Claude's replies into a single foldable turn.
-  Click the left rail to fold, press `Ctrl+F` in the view to find text and use the gear to
-  adjust reading preferences. Use it for local Claude Code and remote Herdr spaces over SSH.
-  Expand a tool to preview 80 lines. Show more reveals the retained output. Select a passage
-  to copy or quote just that part. Hover over a draft thumbnail to check it before sending.
-  In an SSH space, pasting a local picture path leaves it as text until you choose **Attach**.
-  Click the context percentage for an estimate of the tokens left before auto-compact.
-- **Agent Chat** keeps its centred layout for local Claude Code. You can expand the
-  tool calls between messages. Each card shows ✓ or ✗, elapsed time, and any diffs,
-  highlighted shell commands or output. Click an output to expand past 12 lines or click again to
-  collapse it. The card distinguishes hidden lines from lines it could not keep. Code blocks have
-  a Copy button. Local commands have their own cards, and messages from other agents start folded. Type in the box
-  below: `/` lists Claude Code's commands and skills, `@` the folder's files, the paperclip attaches files
-  or pictures. Click a thumbnail to check a picture before sending or use × to remove it.
-  The chips show and pick the model and effort (one menu) and the permission mode (a menu),
-  and how full the context is. Click for an estimate of the tokens left before auto-compact.
-  The estimate uses available session and settings data. Launch flags and managed settings may differ.
-  Turn on **Usage limits in Agent Chat** in Settings > Look to see the 5-hour and 7-day limits.
-  In **Settings > Look > Agent Chat appearance**, **Default** gives messages their own 14 px type.
-  **Follow terminal** matches the terminal font, size and weight. Both keep the reading column centred.
-  Mermaid diagrams in a reply are drawn as pictures (a click shows one large, Show source its
-  text). Drawing them needs Node.js. When launched from the Mac Dock, Chat can also find Node
-  through your login shell. Math shows as its TeX source. Your own messages show as you typed them.
-  Paste a screenshot on Windows or macOS, or drag in a picture. It appears at the cursor.
-  Click to enlarge it (Ctrl+wheel or − + zoom, drag to move). Each agent keeps its own
-  unsent text when you switch between them; Esc right after sending takes the message back into the box, as in
-  the terminal. Messages sent while Claude works wait in a queue you can
-  edit, steer in now or remove. Permission questions, Claude's multiple-choice questions and plans
-  to approve show as buttons. For a multiple-choice question, select options and press Send or Enter.
-  For a permission request, typing a reply declines with your own words. Commands that draw
-  in the terminal (`/resume`) switch to it. Claude keeps running in its terminal the whole time, so
-  switching back and forth costs nothing, and each tab remembers which it shows. It reads Claude
-  Code's session log (with `node`, Python or PowerShell) and screen only while the chat shows.
+- **Timeline SDK** for Claude on Windows. After [runtime setup](research/timeline-sdk/#open-a-local-sdk-tab),
+  choose **New tab → Timeline SDK** in an existing local space. Pick **New session** or
+  use **Resume** to continue an existing Claude Code or Timeline conversation in that folder.
+  Close the other client first. The header and `Ctrl+Shift+K` switch an SDK tab between
+  Timeline and its diagnostic terminal. Ordinary CLI tabs stay in Herdr's terminal.
+- **Read and work in Timeline.** Click the rail to fold a turn, press `Ctrl+F` to find text
+  and use the gear to adjust reading preferences. Enable **Tools** to review commands and
+  file changes. Enter queues a message while Claude works. Ctrl+Enter steers with plain text.
 - **Details card.** Machine, folder, branch ↑↓, changed lines, the pull request, sub-agents and
   time, with Open in VS Code and × at the top right.
 - **Sub-agents side panel.** The tab's agents as a tree: each sub-agent a two-line card on a
@@ -134,39 +102,31 @@ Copying by hand works too: `threads/mods/*` into `mods/`, `threads/layouts/*` in
 the update dialog gives you, or `git pull` and install again. Each release is tagged (`v0.1.0`)
 and listed under [Releases](https://github.com/Hon-Lu/herdr-threads/releases).
 
-### Usage limits and upgrades
+### Existing conversations
 
-Each view has a separate usage switch in **Settings > Look**. Both start off on a fresh install.
-Enabling either uses a single local relay in Claude Code’s `statusLine` setting. It saves session
-usage and passes the input on to your existing command. The other view can stay off.
-**Turn both switches off before removing either mod** so Claude Code can run your original
-command without the relay. Remote Timeline reads existing reports on the agent host over SSH.
-It never installs a relay on that host.
-
-Existing Agent Chat installs keep the `terminal-chat` folder, appearance and usage switch.
-The installer archives an older `agent-console` preview under `data/threads-install`.
-It leaves previous pictures and data in place. Pending preview messages are never replayed.
+Updating Threads leaves running CLI sessions in Herdr's terminal. The old conversation view,
+appearance and usage switches no longer select a view in this layout. The SDK uses its own
+usage events. This change leaves standalone mods, their data and any existing Claude Code
+status line configuration in place.
 
 ## Timeline - Terminal Chat
 
 ![Timeline - Terminal Chat](timeline-terminal-chat/preview.png)
 
-Follow a running Claude Code session one turn at a time, locally or in a Herdr SSH space.
-Threads uses Timeline by default. Press `Ctrl+Shift+K` to switch between Timeline and the
-terminal without starting another session.
+In Threads, [configure the Windows SDK runtime](research/timeline-sdk/#open-a-local-sdk-tab)
+and open **New tab → Timeline SDK**. The layout alone never starts a model. Live turns use
+your Claude account. New sessions are temporary unless you select **Save locally**.
 
-This research branch also includes an [opt-in Claude SDK experiment](research/timeline-sdk/#timeline-alpha).
-After [setting up a dedicated Windows profile](research/timeline-sdk/#open-a-local-sdk-tab),
-select **Timeline SDK** in **New tab** for a local space. Start a conversation or
-resume a saved session in that folder. With **Tools** enabled you can review commands,
-answer questions and inspect red and green file changes before allowing an edit.
-Use Enter to queue a message during a turn or Ctrl+Enter to steer with plain text.
-The footer shows running tasks and available model controls. Project settings,
-MCP servers and incoming HC messages require separate opt-ins. Use a trusted
-workspace. Live prompts and follow-up requests can consume plan usage.
-A separate [remote text preview](research/timeline-sdk/remote.md) runs on a configured
-Herdr machine. Existing CLI tabs keep their current provider. Installing the layout
-alone never starts the SDK.
+To continue a Claude Code session, exit Claude in the other client, open the same project
+folder, click **New session → Resume** and select the title. Check the time and short ID,
+then click **Resume**. Claude keeps the same session ID. Opening the history never resends
+old prompts or grants permissions. Native history can show placeholders for earlier images
+and summaries of past tool use. Re-enable **Tools**, **Project settings**, **MCP servers**
+and **HC messages** only as needed. A separate [remote text preview](research/timeline-sdk/remote.md)
+requires a configured worker on the Herdr machine.
+
+The standalone Timeline mod still follows a running Claude Code terminal. These features
+apply to that standalone view and layouts that embed it.
 
 - **Find a turn.** Click the numbered rail to fold a prompt and its replies. Press `Ctrl+F` to
   search the conversation, including folded turns. Press `Esc` to return to where you were.
@@ -190,9 +150,8 @@ palette, then pick the agent if the tab has more than one. See the
 ![Agent Chat](terminal-chat/preview.png)
 
 Agent Chat is the centred conversation view previously called Terminal Chat. It keeps the
-`terminal-chat` ID and your existing settings. For local Claude Code tabs in Threads,
-choose **Agent Chat** under **Settings > Look > Conversation view**. The agent stays in
-its terminal when you switch views.
+`terminal-chat` ID and your existing settings. It remains available as a standalone
+mod for local Claude Code terminals outside the Threads view stack.
 
 - **Open it** from the command palette: **Open Agent Chat**. With one Claude Code agent in the
   tab, its chat opens right of its terminal; with several, you pick one. Close it like any pane.
@@ -314,7 +273,7 @@ layout these two mods are already included.
 | `Ctrl+Shift+Up` / `Down` | Previous / next tab in the list |
 | `Ctrl+Shift+D` | Tab details card |
 | `Ctrl+Shift+J` | Side panel |
-| `Ctrl+Shift+K` | Switch between Terminal and the selected conversation view |
+| `Ctrl+Shift+K` | Switch an SDK tab between Timeline and its diagnostic terminal |
 | `Ctrl+Shift+[` / `]` | Side panel tabs |
 | `Ctrl+Enter` in the dialog | Start (`Shift` too: stay where you are) |
 

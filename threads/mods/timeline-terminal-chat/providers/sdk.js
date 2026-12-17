@@ -4,6 +4,7 @@ import { splitMarkdown } from "../text.js";
 import { positioned } from "./sdk-images.js";
 import { sdkToolStep, developmentTool } from "./sdk-tools.js";
 
+const nativeUuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const local = address => /^t[a-z0-9]+$/.test(address);
 export function sdkAddress(k) {
@@ -33,7 +34,7 @@ function ensure(condition) {
 const number = n => Number.isSafeInteger(n) && n >= 0;
 export function validate(d, address, pid) {
   ensure(d?.v === 1 && local(address) && d.address === address && number(pid) && pid > 0 && d.pid === pid &&
-    uuid.test(d.session) && (d.nativeId === undefined || uuid.test(d.nativeId)) && number(d.revision) && number(d.sequence) && typeof d.offline === "boolean" &&
+    uuid.test(d.session) && (d.nativeId === undefined || nativeUuid.test(d.nativeId)) && number(d.revision) && number(d.sequence) && typeof d.offline === "boolean" &&
     ["idle", "working", "blocked", "error", "done"].includes(d.state) && Array.isArray(d.turns) && d.turns.length <= 120);
   if (d.remoteText) ensure(!d.controls && !d.develop && !d.steering);
   if (d.controls) {
@@ -53,7 +54,8 @@ export function validate(d, address, pid) {
   const ids = new Set();
   const busy = d.state === "working" || d.state === "blocked";
   for (const r of d.turns) {
-    ensure(uuid.test(r?.uuid) && !ids.has(r.uuid) && (["user", "peer"].includes(r.role) ||
+    ensure((r?.restored && d.nativeId ? nativeUuid : uuid).test(r?.uuid) && !ids.has(r.uuid) && (["user", "peer"].includes(r.role) ||
+      (r.role === "note" && r.restored === true && d.nativeId && !d.remoteText && !d.remoteMachine) ||
       (r.role === "task" && !d.remoteText && (d.develop || r.restored) && Array.isArray(r.origins) &&
         r.origins.length > 0 && r.origins.every(id => uuid.test(id)))) &&
       typeof r.text === "string" && typeof r.answer === "string" && number(r.at) &&
@@ -143,6 +145,8 @@ export function projection(d, earlier) {
       rows.push({ kind: "user", key, text, images, at,
         ...(marked ? { skillMarks: [{ start: 0, end: skill.length + 1 }] } : {}) });
       history.push(images.length ? { text, images } : text);
+    } else if (role === "note") {
+      rows.push({ kind: "note", key, text, at });
     } else if (role === "task") {
       rows.push({ kind: "note", key, text: "Background task · " + text, at });
     } else {

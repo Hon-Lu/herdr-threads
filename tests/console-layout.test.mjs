@@ -7,14 +7,16 @@ import { LOOK } from "../threads/mods/timeline-terminal-chat/look.js";
 const source = (p) => readFileSync(new URL("../threads/" + p, import.meta.url), "utf8");
 const actions = source("shared/actions.js").replace(/^import .*$/gm, "").replace(/^export /gm, "");
 const layout = () => JSON.parse(source("layouts/threads.json"));
-const agent = (address, tab, focused = false) => ({ address, space: "s", tab, focused, app: "claude-code", pane: "pane-" + address });
+const agent = (address, tab, focused = false) => ({ address, space: "s", tab, focused, app: address.includes("/") ? "timeline-sdk-remote" : "timeline-sdk", pane: "pane-" + address });
+const terminal = a => ({ address: a.address, state: "live", report: { app: a.app }, foreground: { name: "node.exe", pid: 9271 } });
+const pane = a => ({ terminal: a.address, pane: a.pane, tab: a.tab, app: a.app });
 function fixture() {
   const options = {}, state = {}, tree = layout(), calls = [];
   const space = { id: "s", active: true, tabs: [{ id: "a", active: true }, { id: "b", active: false }] };
   const spaces = [space], machines = [];
   const agents = [agent("t1", "a"), agent("t2", "a", true), agent("t3", "b")];
-  const panes = agents.map((a) => ({ terminal: a.address, pane: a.pane, tab: a.tab }));
-  const terminals = agents.map((a) => ({ address: a.address, state: "live" }));
+  const panes = agents.map(pane);
+  const terminals = agents.map(terminal);
   const host = {
     layout: () => tree, layoutOptions: () => options, spaces: () => spaces, machines: () => machines,
     agents: () => agents, panes: () => panes, terminals: () => terminals,
@@ -26,7 +28,7 @@ function fixture() {
       if (name === "tab.select") for (const t of spaces.find(s => s.active).tabs) t.active = t.id === args.id;
     },
   };
-  const api = new Function(...Object.keys(host), actions + "\nreturn { find, conversationView, toggleChat, showChat, showTerminal, chatOf, chatAgents, guardChat, jumpTo };")(...Object.values(host));
+  const api = new Function(...Object.keys(host), actions + "\nreturn { find, toggleChat, showChat, showTerminal, chatOf, chatAgents, guardChat, jumpTo };")(...Object.values(host));
   const view = api.find(tree, "view");
   return { ...api, options, view, calls, state, agents, terminals, panes, spaces, machines,
     selectSpace: (id) => host.run("space.select", { id }), select: (id) => host.run("tab.select", { id }) };
@@ -40,15 +42,15 @@ function remoteFixture() {
   for (const id of ["t1", "t2"]) {
     const a = { ...agent("dev.box/" + id, "dev.box/a", id === "t2"), space: remote.id, pane: "dev.box/pane-" + id };
     w.agents.push(a);
-    w.panes.push({ terminal: a.address, pane: a.pane, tab: a.tab });
-    w.terminals.push({ address: a.address, state: "live", machine: remote.machine });
+    w.panes.push(pane(a));
+    w.terminals.push({ ...terminal(a), machine: remote.machine });
   }
   w.selectSpace(remote.id);
   w.calls.length = 0;
   return w;
 }
 
-test("the shortcut remembers the qualified Claude and returns focus to its SSH pane", () => {
+test("the shortcut remembers the qualified SDK worker and returns focus to its SSH pane", () => {
   const w = remoteFixture();
   w.state["threads.chat"] = { a: "t1" };
   w.toggleChat();
@@ -94,7 +96,7 @@ test("SSH discovery and disconnection never fall through to the same local termi
   assert.deepEqual(w.state["threads.chat"], { a: "t2" });
 });
 
-test("a stale address, conflicting Claude identity or mismatched pane cannot enter Timeline", () => {
+test("a stale address, conflicting SDK identity or mismatched pane cannot enter Timeline", () => {
   for (const mismatch of [
     (a, k, p) => { a.address = k.address = p.terminal = "t2"; },
     (a, k, p) => { a.address = k.address = p.terminal = "other/t2"; },
@@ -124,36 +126,28 @@ test("a stale address, conflicting Claude identity or mismatched pane cannot ent
   }
 });
 
-test("a pane-less agent must identify the SSH space and tab before it is eligible", () => {
+test("a pane-less worker waits for its matching SSH pane before it is eligible", () => {
   const w = remoteFixture(), a = w.agents.at(-1);
-  w.panes.pop(); a.pane = null;
-  delete a.space;
+  const p = w.panes.pop();
+  a.pane = null;
   w.showChat(a.address);
+  w.toggleChat();
   assert.deepEqual(w.calls, []);
-  a.space = "dev.box/s";
+  w.panes.push(p);
   w.toggleChat();
   assert.equal(w.chatOf("dev.box/a"), "dev.box/t2");
-  w.guardChat();
   assert.equal(w.view.active, "timeline");
   w.toggleChat();
   assert.equal(w.view.active, "main");
-  assert.equal(w.calls.some(([action]) => action === "pane.focus"), false);
+  assert.deepEqual(w.calls.at(-1), ["pane.focus", { pane: p.pane }]);
 });
 
-test("Threads has a terminal and Timeline plus the opt-in usage relay", () => {
+test("Threads has a native terminal and an SDK view without the old view selector or CLI relay", () => {
   const { view } = fixture();
   const { options } = layout();
-  assert.equal(options.conversation_view.default, "timeline");
-  assert.deepEqual(options.conversation_view.choices.map(c => c.label), ["Timeline", "Agent Chat"]);
-  assert.equal(options.chat_appearance.default, "default");
-  for (const name of ["usage_limits", "timeline_usage_limits"]) {
-    assert.equal(options[name].kind, "switch");
-    assert.equal(options[name].default, false);
-  }
-  assert.deepEqual(view.children.map(c => c.id), ["main", "timeline", "chat"]);
-  assert.deepEqual(view.children[2].content, {
-    mod: "terminal-chat", props: { follow: "threads.chat", stack: "view", child: "chat", back: "main" },
-  });
+  for (const name of ["conversation_view", "chat_appearance", "usage_limits", "timeline_usage_limits"])
+    assert.equal(options?.[name], undefined);
+  assert.deepEqual(view.children.map(c => c.id), ["main", "timeline"]);
   assert.equal(view.active, "main");
   assert.equal(view.children[0].content.tab, "active");
   assert.deepEqual(view.children[1].content, {
@@ -162,7 +156,7 @@ test("Threads has a terminal and Timeline plus the opt-in usage relay", () => {
   assert.equal(JSON.parse(source("keys.json"))["layout:threads"]["ctrl-shift-k"], "threads-header.chat");
 });
 
-test("the shortcut opens Timeline for the focused Claude and returns to the same pane", () => {
+test("the shortcut opens Timeline for the focused SDK worker and returns to the same pane", () => {
   const w = fixture();
   w.toggleChat();
   assert.equal(w.view.active, "timeline");
@@ -176,7 +170,7 @@ test("the shortcut opens Timeline for the focused Claude and returns to the same
   assert.equal(w.chatOf("a"), null);
 });
 
-test("restoring a saved tab opens Timeline once without changing the selected Claude", () => {
+test("restoring a saved tab opens Timeline once without changing the selected SDK worker", () => {
   const w = fixture();
   w.state["threads.chat"] = { a: "t1", b: "t3" };
   w.guardChat();
@@ -188,7 +182,7 @@ test("restoring a saved tab opens Timeline once without changing the selected Cl
   assert.equal(w.chatOf("a"), "t2");
 });
 
-test("a restored tab follows its own Claude, not the previously shown tab", () => {
+test("a restored tab follows its own SDK worker, not the previously shown tab", () => {
   const w = fixture();
   w.state["threads.chat"] = { a: "t1", b: "t3" };
   w.guardChat();
@@ -208,7 +202,7 @@ test("a restored tab follows its own Claude, not the previously shown tab", () =
   assert.equal(w.calls.length, requests);
 });
 
-test("jumping to a shell leaves the conversation and does not refocus the old Claude", () => {
+test("jumping to a shell leaves the conversation and does not refocus the old SDK worker", () => {
   const w = fixture();
   w.showChat("t2");
   w.panes.push({ tab: "a", pane: "sh", terminal: "t4" });
@@ -267,7 +261,7 @@ function headerFixture(w, tab) {
     icon: element, programIcon: element, agentTitle: a => a.address,
     currentThread, theme: () => ({}), props: () => overlays.at(-1)?.props,
     openOverlay: p => overlays.push(p), closeOverlay: () => overlays.pop(),
-    conversationView: w.conversationView, chatOf: w.chatOf, chatAgents: w.chatAgents, showChat: w.showChat, showTerminal: w.showTerminal,
+    chatOf: w.chatOf, chatAgents: w.chatAgents, showChat: w.showChat, showTerminal: w.showTerminal,
   };
   const code = source("mods/threads-header/main.js").replace(/^import .*$/gm, "").replace("export default class", "class");
   const Header = new Function(...Object.keys(host), code + "\nreturn Header;")(...Object.values(host));
@@ -340,7 +334,7 @@ test("the SSH header and picker use current focus and ignore stale actions acros
   assert.equal(w.view.active, "main");
 });
 
-test("a kept CLI whose foreground is now a shell releases its choice for the next agent", () => {
+test("a kept SDK tab whose foreground is now a shell releases its choice for the next agent", () => {
   const w = fixture();
   w.showChat("t2");
   w.agents.splice(1, 1);
@@ -353,16 +347,13 @@ test("a kept CLI whose foreground is now a shell releases its choice for the nex
   assert.equal(w.chatOf("a"), "t1");
 });
 
-test("a focused Claude program without an OSC app is eligible until a different agent reports", () => {
+test("a focused CLI without an OSC app never opens Timeline, even with an SDK sibling", () => {
   const w = fixture();
   w.agents[1].app = null;
   w.agents[1].program = { key: "claude" };
   w.toggleChat();
-  assert.equal(w.chatOf("a"), "t2");
-  w.agents[1].app = "codex";
-  w.guardChat();
-  assert.equal(w.view.active, "main");
   assert.equal(w.chatOf("a"), null);
+  assert.deepEqual(w.calls, []);
 });
 
 test("switching views leaves the Timeline queue untouched", () => {
@@ -380,7 +371,7 @@ test("switching views leaves the Timeline queue untouched", () => {
   assert.ok(w.calls.every(([name]) => name === "layout.select" || name === "pane.focus"));
 });
 
-test("a live choice change follows the selected target without sending or changing a manual Terminal", () => {
+test("retired Agent Chat settings cannot override an SDK tab or a manual terminal switch", () => {
   const w = fixture();
   w.showChat("t1");
   w.state["terminal-chat.queue"] = { t1: ["old"] };
@@ -388,37 +379,57 @@ test("a live choice change follows the selected target without sending or changi
   const state = structuredClone(w.state);
   w.options.conversation_view = "chat";
   w.guardChat();
-  assert.equal(w.view.active, "chat");
+  assert.equal(w.view.active, "timeline");
   const { header, th, elements } = headerFixture(w, "a");
   header.conversationSwitch({}, th);
-  assert.equal(elements.get("chat-on").tooltip, "Agent Chat (Ctrl+Shift+K)");
+  assert.equal(elements.get("chat-on").tooltip, "Timeline (Ctrl+Shift+K)");
   assert.deepEqual(w.state, state);
   w.toggleChat();
-  w.options.conversation_view = "timeline";
   w.guardChat();
   assert.equal(w.view.active, "main");
-  w.options.conversation_view = "chat";
   w.toggleChat();
-  assert.equal(w.view.active, "chat");
+  assert.equal(w.view.active, "timeline");
   assert.equal(w.chatOf("a"), "t2");
   assert.ok(w.calls.every(([k]) => k === "layout.select" || k === "pane.focus"));
 });
 
-test("Agent Chat never takes an SSH target even via an earlier picker or shortcut", () => {
-  const w = remoteFixture(), tab = "dev.box/a";
-  w.showChat("dev.box/t2");
-  assert.equal(w.view.active, "timeline");
-  const { header, th } = headerFixture(w, tab);
-  w.options.conversation_view = "chat";
-  w.guardChat();
-  assert.equal(header.conversationSwitch({}, th), null);
-  w.showChat("dev.box/t1", tab);
+for (const remote of [false, true]) for (const previous of ["main", "timeline", "chat"])
+  test((remote ? "SSH" : "local") + " Claude CLI stays native after upgrade from " + previous, () => {
+    const w = remote ? remoteFixture() : fixture();
+    const tab = remote ? "dev.box/a" : "a";
+    const address = remote ? "dev.box/t2" : "t2";
+    w.options.conversation_view = previous;
+    w.view.active = previous;
+    const { header, th, elements } = headerFixture(w, tab);
+    header.conversationSwitch({}, th);
+    const staleClick = elements.get("chat-on").on_click;
+    w.state["threads.chat"] = { [tab]: address, b: "t3" };
+    w.state["terminal-chat.queue"] = { [address]: ["untouched"] };
+    for (const a of w.agents.filter(x => x.tab === tab)) {
+      a.app = "claude-code";
+      w.panes.find(p => p.terminal === a.address).app = a.app;
+      const term = w.terminals.find(k => k.address === a.address);
+      term.report.app = a.app;
+      term.foreground.name = "claude.exe";
+    }
+    assert.equal(header.conversationSwitch({}, th), null);
+    w.guardChat();
+    staleClick();
+    w.toggleChat();
+    w.showChat(address, tab);
+    w.guardChat();
+    assert.equal(w.view.active, "main");
+    assert.deepEqual(w.state["threads.chat"], { b: "t3" });
+    assert.deepEqual(w.state["terminal-chat.queue"], { [address]: ["untouched"] });
+    assert.deepEqual(w.calls, previous === "main" ? [] : [["layout.select", { stack: "view", child: "main" }]]);
+  });
+
+test("a focused native pane beats a stale SDK agent focus during discovery", () => {
+  const w = fixture();
+  w.panes.push({ tab: "a", terminal: "t4", pane: "p4", focused: true, app: "claude-code" });
   w.toggleChat();
-  assert.equal(w.view.active, "main");
-  assert.equal(w.chatOf(tab), null);
-  w.options.conversation_view = "timeline";
-  w.toggleChat();
-  assert.equal(w.view.active, "timeline");
+  assert.deepEqual(w.chatAgents("a"), []);
+  assert.deepEqual(w.calls, []);
 });
 
 for (const choice of ["timeline", "chat"]) test(choice + " hides the switch on unsupported programs", () => {
@@ -434,7 +445,7 @@ for (const choice of ["timeline", "chat"]) test(choice + " hides the switch on u
   assert.equal(w.chatOf("a"), null);
 });
 
-test("a focused unsupported agent does not redirect the shortcut to its Claude sibling", () => {
+test("a focused unsupported agent does not redirect the shortcut to its SDK sibling", () => {
   const w = fixture();
   w.agents[1].app = "other-agent";
   w.toggleChat();
@@ -505,7 +516,7 @@ test("SDK tabs require matching transport, Timeline, the worker PID and agreeing
   Object.assign(w.terminals[1], { report: { app: sdk }, foreground: { name: "node.EXE", pid: 200 } });
   assert.ok(w.chatAgents("a").some(a => a.address === "t2"));
   w.options.conversation_view = "chat";
-  assert.equal(w.chatAgents("a").length, 0);
+  assert.ok(w.chatAgents("a").some(a => a.address === "t2"));
   w.options.conversation_view = "timeline";
   w.terminals[1].foreground.pid = null;
   assert.equal(w.chatAgents("a").length, 0);

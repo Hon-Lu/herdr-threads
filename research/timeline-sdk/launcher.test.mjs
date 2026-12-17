@@ -14,7 +14,7 @@ const node = 'C:\\Program Files\\nodejs\\node.exe';
 const marker = {node,version:1,release:randomUUID(),fixture:false};
 const env = runtime(home,JSON.stringify(marker));
 const key = 'a'.repeat(64);
-const session = {id:randomUUID(), at:Date.now(), turns:2, ready:true};
+const session = {id:randomUUID(), at:Date.now(), title:'Shipping SDK', ready:true};
 const space = {id:'sp123'};
 const place = target('thread',space,'D:\\My workspace\\$safe & test');
 const setup = () => ({...place,runtime:env,ready:true,key,sessions:[session]});
@@ -89,20 +89,18 @@ test('opening a saved session clears inherited privileges and rejects stale deci
   selectSession(sdk,{...session,ready:false});
   assert.equal(sdk.resume,undefined);
   selectSession(sdk,session);
-  assert.match(sessionLabel(session),/2 turns/);
+  assert.ok(sessionLabel(session).endsWith(session.id.slice(0,8)));
   assert.deepEqual(sdkTab(sdk,place,true).argv.slice(4),['--resume',session.id]);
   selectSession(sdk,null);
   assert.deepEqual(sdkTab(sdk,place,true).argv.slice(4),[]);
   const cfg = {fixture:false,claude:'C:/bin/claude.exe',sdkRoot:'C:/Program Files/SDK'};
-  const rows = [{...session,phase:'complete'}];
   const args = {run:key,resume:session.id};
-  assert.deepEqual(workerArgs(cfg,home,args,key,rows),['--live','--sdk-root',cfg.sdkRoot,'--claude',cfg.claude,
+  assert.deepEqual(workerArgs(cfg,home,args,key),['--live','--sdk-root',cfg.sdkRoot,'--claude',cfg.claude,
     '--app-home',home,'--resume',session.id]);
   for (const change of [{run:'b'.repeat(64)},{save:true},{probe:true},{resume:'bad-id'},
     {mcp:true},{'project-settings':true},{mcp:true,develop:true}])
-    assert.throws(()=>workerArgs(cfg,home,{...args,...change},key,rows));
-  for (const missing of [[],[{...session,phase:'active'}],[{...session,phase:'complete',turns:0}]])
-    assert.throws(()=>workerArgs(cfg,home,args,key,missing));
+    assert.throws(()=>workerArgs(cfg,home,{...args,...change},key));
+  assert.ok(!sdkTab(sdk,place,true).argv.includes(session.title));
   assert.throws(()=>project(home,{fixture:true},place.folder));
   assert.equal(project(home,cfg,place.folder),place.folder);
 });

@@ -11,7 +11,7 @@ import { decoder, printable, receipts } from './terminal.mjs';
 import { publication, validText } from './channel.mjs';
 import { fileTools } from './file-tools.mjs';
 import { pictures } from './pictures.mjs';
-import { listSaved, savedConversation } from './saved.mjs';
+import { listRemoteSaved, nativeSessions, savedConversation } from './saved.mjs';
 import { localControls } from './controls.mjs';
 import { pendingTurns } from './pending.mjs';
 
@@ -32,9 +32,18 @@ if (args.save && args.resume !== undefined) throw Error('Use --save or --resume'
 const home = args['app-home'] || process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
 if (args.list) {
   if (remember || args.live || args.develop || args.files || args.shell || args['allow-peers']) throw Error('List saved sessions separately');
-  const cwd = offline ? sandbox(true).work : process.cwd();
-  for (const row of listSaved(home,cwd,offline,!!args['remote-text']))
-    console.log(row.id+'  '+new Date(row.at).toISOString()+'  '+row.turns+' turns  '+row.phase);
+  const preview = offline ? sandbox(true) : null;
+  const cwd = preview?.work ?? process.cwd();
+  if (args['remote-text']) {
+    for (const row of listRemoteSaved(home,cwd,offline))
+      console.log(row.id+'  '+new Date(row.at).toISOString()+'  '+row.turns+' turns  '+row.phase);
+  } else {
+    const source = preview?.require ?? (args['sdk-root'] ?
+      createRequire(path.join(args['sdk-root'],'package.json')) : createRequire(import.meta.url));
+    const {listSessions} = await import(pathToFileURL(source.resolve('@anthropic-ai/claude-agent-sdk')).href);
+    for (const row of await nativeSessions(listSessions,cwd))
+      console.log(row.id+'  '+new Date(row.at).toISOString()+'  native');
+  }
   process.exit(0);
 }
 if (offline === !!args.live || !process.stdin.isTTY || !/^t[a-z0-9]+$/.test(address))
@@ -44,7 +53,7 @@ if (!offline && (!path.isAbsolute(args.claude ?? '') || !path.isAbsolute(args['s
 const lab = offline ? sandbox(remember) : null;
 if (offline && path.resolve(home) !== path.join(lab.root, 'HERDR_APP_HOME')) throw Error('Wrong lab home');
 const resolve = lab?.require ?? createRequire(path.join(args['sdk-root'],'package.json'));
-const {query,getSessionMessages} = await import(pathToFileURL(resolve.resolve('@anthropic-ai/claude-agent-sdk')).href);
+const {query,getSessionMessages,listSessions} = await import(pathToFileURL(resolve.resolve('@anthropic-ai/claude-agent-sdk')).href);
 const channel = publication(home, address, offline);
 const {data} = channel;
 const pending = pendingTurns(data);
@@ -61,7 +70,7 @@ data.mcpEnabled = Boolean(args.mcp);
 data.files = data.develop || Boolean(args.files);
 data.shell = data.develop || Boolean(args.shell);
 const controls = data.remoteText ? null : localControls(data);
-const saved = remember ? await savedConversation({home,cwd,data,resume:args.resume,getSessionMessages}) : null;
+const saved = remember ? await savedConversation({home,cwd,data,resume:args.resume,getSessionMessages,listSessions}) : null;
 const nativeId = saved?.id ?? data.session;
 const files = data.files || data.shell ? fileTools({cwd,data,active:()=>active,state,publish:channel.publish,log:(...args)=>log(...args)}) : null;
 let active, deliver, stopped = false, runner, aborting = false, deferred, timer, lastWrite = 0;
@@ -358,8 +367,12 @@ function finish(m) {
   // After a provider error the SDK may merge the failed input into a later user turn.
   // Do not permit an unrelated follow-up to reintroduce an unfulfilled instruction.
   if (next === 'error') return hold('Failed request · start a new session');
-  try { saved?.finish(); }
-  catch { return hold('Could not checkpoint the completed turn'); }
+  try {
+    if (saved?.finish()) {
+      channel.retainPages();
+      media.retain();
+    }
+  } catch { return hold('Could not checkpoint the completed turn'); }
   if (!pump()) state(next);
 }
 

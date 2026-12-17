@@ -7,6 +7,7 @@ import { maxPictureBytes, picturePaths, pictureType, positioned } from '../../th
 export function pictures(home, session) {
   const dir = path.join(home,'data','timeline-terminal-chat').replaceAll('\\','/');
   const owned = new Set();
+  const pending = new Set();
   const verified = new WeakMap();
   const remove = files => {
     for (const file of files) {
@@ -60,16 +61,24 @@ export function pictures(home, session) {
     try {
       for (const [i,file] of saved.entries()) {
         const fd = fs.openSync(file,'wx',0o600);
+        owned.add(file);
         files.push(file); // Also roll back a write that fails partway through.
         try { fs.writeFileSync(fd,Buffer.from(data[i],'base64')); }
         finally { fs.closeSync(fd); }
       }
-      start?.(); // Mark the turn active synchronously before committing its images.
+      start?.();
+      for (const file of files) pending.add(file);
       return files;
     } catch (error) {
       remove(files);
       throw error;
     }
   }
-  return {receive,preserve,close:()=>remove(owned)};
+  // The native ID alone does not guarantee that a view references the copies.
+  // Keep unsent queue entries owned until dispatch or worker exit.
+  function retain() {
+    for (const file of pending) owned.delete(file);
+    pending.clear();
+  }
+  return {receive,preserve,retain,close:()=>remove(owned)};
 }
