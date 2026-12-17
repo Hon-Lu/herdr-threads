@@ -380,6 +380,8 @@ function partial(event) {
 
 const childEnv={...process.env};
 if (!data.projectSettings) childEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY='1';
+// Exercise native memory in the synthetic profile, while respecting real host policy.
+else if (offline) delete childEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
 if (data.shell && !data.develop) childEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS='1';
 if (offline && data.develop) delete childEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS;
 runner = query({prompt:input(),options:{

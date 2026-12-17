@@ -86,6 +86,8 @@ class Handler(BaseHTTPRequestHandler):
             if m['role'] != 'user': break
             tail.append(m['content'])
         last = json.dumps(tail,ensure_ascii=False)
+        if getattr(self.server, 'markers', None):
+            self.server.observed.update(mark for mark in self.server.markers if mark in str(b))
         self.server.prompts.append(last)
         self.server.context_checks.append(json.dumps(b['messages']).count('RESUME_PROOF_SOURCE'))
         if 'Denied by the isolated lab' in last: self.server.denied.set()

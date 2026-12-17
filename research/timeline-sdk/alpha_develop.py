@@ -1,7 +1,29 @@
 """Development-profile acceptance using only a disposable project."""
+import json
 from alpha_controls import Client, wait
 from fixture import fixture
 from sandbox import Core, guard_settings
+
+
+def check_settings(enabled):
+    with guard_settings(), Core() as c, fixture(c) as server:
+        markers = {'TIMELINE_MEMORY_CHECK', 'TIMELINE_RULE_CHECK', 'TIMELINE_CLAUDE_CHECK'}
+        server.markers, server.observed = markers, set()
+        rules = server.project / '.claude' / 'rules'
+        rules.mkdir(parents=True)
+        (rules / 'test.md').write_text('TIMELINE_RULE_CHECK', encoding='utf8')
+        (server.project / 'CLAUDE.md').write_text('TIMELINE_CLAUDE_CHECK', encoding='utf8')
+        profile = c.root / 'profile-saved'
+        memory = profile / 'test-memory'
+        memory.mkdir(parents=True)
+        (memory / 'MEMORY.md').write_text('TIMELINE_MEMORY_CHECK', encoding='utf8')
+        settings = dict(autoMemoryEnabled=True, autoMemoryDirectory=memory.as_posix())
+        (profile / 'settings.json').write_text(json.dumps(settings), encoding='utf8')
+        cl = Client(c, '--develop', '--save', *(['--project-settings'] if enabled else []))
+        cl.send('send', text='LAB_RECOVER')
+        assert cl.done()['turns'][-1]['status'] == 'done'
+        assert server.observed == (markers if enabled else set()), server.observed
+        print('PASS project instructions, rules and memory', 'enabled' if enabled else 'excluded')
 
 
 def exercise(c, server):
@@ -51,5 +73,7 @@ def exercise(c, server):
 
 
 if __name__ == '__main__':
+    check_settings(False)
+    check_settings(True)
     with guard_settings(), Core() as core, fixture(core) as server:
         exercise(core, server)
