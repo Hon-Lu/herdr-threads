@@ -14,7 +14,7 @@ async function sessionFile(address) {
   const r = await hc(["get", address, "--json"]);
   const info = JSON.parse(r?.stdout || "null");
   const pid = info?.foreground?.pid;
-  if (!pid || !/claude/i.test(info.foreground.name ?? "")) return null;
+  if (!pid || ![info.foreground.name, info.foreground.argv?.[0]].some(n => /claude/i.test(n ?? ""))) return null;
   const known = sessions.get(address);
   if (known?.pid === pid) return known.file;
   const root = home().replace(/\\/g, "/") + "/.claude";
