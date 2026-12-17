@@ -228,7 +228,8 @@ export default class TimelineTerminalChat extends View {
     if (k.machine != null && k.machine !== this.machine) return null;
     const app = k.report?.app ?? k.status?.app ?? k.app;
     if (app && app !== "claude-code") return null;
-    if (k.foreground?.name && !/(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(k.foreground.name)) return null;
+    // Native Claude Code names its process after its version (2.1.351); argv[0] is still claude.
+    if (k.foreground?.name && ![k.foreground.name, k.foreground.argv?.[0]].some(n => /(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(n ?? ""))) return null;
     return providerOf(k, k.report);
   }
 
