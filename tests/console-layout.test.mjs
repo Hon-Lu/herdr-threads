@@ -176,6 +176,19 @@ test("the shortcut opens Timeline for the focused Claude and returns to the same
   assert.equal(w.chatOf("a"), null);
 });
 
+test("a terminal named 2.1.351 with argv[0] claude opens in Timeline; one with argv[0] bash does not", () => {
+  const w = fixture();
+  w.terminals.find((k) => k.address === "t2").foreground = { name: "2.1.351", argv: ["claude", "--resume"] };
+  w.toggleChat();
+  assert.equal(w.view.active, "timeline");
+  assert.equal(w.chatOf("a"), "t2");
+  w.toggleChat();
+  w.terminals.find((k) => k.address === "t2").foreground = { name: "2.1.351", argv: ["bash"] };
+  w.toggleChat();
+  assert.equal(w.view.active, "main");
+  assert.equal(w.chatOf("a"), null);
+});
+
 test("restoring a saved tab opens Timeline once without changing the selected Claude", () => {
   const w = fixture();
   w.state["threads.chat"] = { a: "t1", b: "t3" };
