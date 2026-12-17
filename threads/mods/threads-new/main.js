@@ -20,10 +20,13 @@
 // Shift+Ctrl+Enter keeps you here.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, theme, props, closeOverlay, openOverlay, spaces, terminals, knownAgents, hc, notify, checking, shared, setShared, home, readTextFile } from "herdr";
+import { run, theme, props, closeOverlay, openOverlay, spaces, terminals, knownAgents, hc, notify, checking, shared, setShared, home, appHome, exec, readTextFile } from "herdr";
 import { threads, currentThread, icon, programIcon, badge, watch, iconsFrom, machineOf, machineList, machineName } from "./model.js";
-import { isWindows, peekSoon, peek, inThreads } from "./actions.js";
+import { isWindows, peekSoon, peek, inThreads, chatAgents, showChat, conversationView } from "./actions.js";
 import { norm, here, place, listDirs, folderIndex, searchFolders } from "./folders.js";
+
+import { sdkHome, runtime, target, inspect, sdkTab, selectSession, followTab } from "./sdk-launch.js";
+import { sdkPicker } from "./sdk-picker.js";
 
 // The space and folder lists' height: they scroll inside it.
 const LIST_H = 366;
@@ -104,6 +107,14 @@ export default class NewThread extends View {
     this.focusInput();
     cx.timer.after(200, () => this.focusInput());
     if (checking()) return;
+    if (this.mode === "thread" && isWindows()) cx.spawn(async (cx) => {
+      const dir = appHome();
+      const text = await readTextFile(sdkHome(dir) + "/current.json").catch(() => null);
+      if (!text) return;
+      try { this.runtime = runtime(dir, text); }
+      catch { this.runtimeError = true; }
+      cx.notify();
+    });
     if (this.mode === "space") this.addProject(cx);
     cx.spawn(async () => { this.fullscreen = await wantsFullscreen(); });
     this.loadAgents(cx);
@@ -158,7 +169,48 @@ export default class NewThread extends View {
     return name ? ["--settings", settingsFile(name)] : [];
   }
 
+  sdkTarget() {
+    const space = spaces().find(s => s.id === this.space);
+    if (!space || this.on() || (inThreads() && conversationView().child !== "timeline")) return null;
+    return target(this.mode, space, threads().find(x => x.space.id === space.id)?.cwd ?? space.folder);
+  }
+
+  openSDK(cx) {
+    const dest = this.sdkTarget();
+    if (!this.runtime || !dest) return;
+    this.extra.clear(); this.worktree = false; this.error = null;
+    const sdk = this.sdk = { ...dest, runtime: this.runtime };
+    selectSession(sdk, null);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const result = await inspect(sdk, exec);
+        if (this.sdk !== sdk) return;
+        Object.assign(sdk, result);
+      } catch {
+        if (this.sdk !== sdk) return;
+        sdk.failure = "SDK unavailable. Run setup-sdk.ps1 -Check for this profile.";
+      }
+      cx.notify();
+    });
+  }
+
   start(stay, cx) {
+    if (this.sdk) {
+      if (this.picking || this.busy || !this.sdk.ready || this.sdk.history) return;
+      const tab = sdkTab(this.sdk, this.sdkTarget(), stay);
+      if (!tab) { this.error = "Folder changed. Select Timeline SDK again."; cx.notify(); return; }
+      this.busy = true;
+      if (stay || !inThreads()) {
+        run("tab.new", tab);
+        return this.close();
+      }
+      const follow = followTab(tab, spaces, chatAgents, showChat);
+      run("tab.new", tab);
+      cx.notify();
+      cx.spawn(async task => { await follow(ms => task.sleep(ms)); this.close(); });
+      return;
+    }
     const argv = this.argv();
     if (!argv) { this.error = "Pick an agent."; cx.notify(); return; }
     setShared("threads.new.last", { agent: this.agent, codeMode: this.codeMode, notifyLead: this.notifyLead, args: this.args.value() });
@@ -210,7 +262,7 @@ export default class NewThread extends View {
   }
 
   pickSpace(id, cx) {
-    this.space = id; this.picking = false; this.error = null;
+    this.space = id; this.picking = false; this.error = null; this.sdk = null;
     this.loadAgents(cx);
     this.focusInput();
     cx.notify();
@@ -245,7 +297,7 @@ export default class NewThread extends View {
       // The space to start in isn't there: New space on this machine, keeping what was filled in.
       if (!q) out.push(h_flex().id(`sp-new-${m ?? "local"}`).flex_none().h(32).px(10).gap(9).items_center().rounded(7).cursor_pointer()
         .text_size(12.5).text_color(t.dim).hover((el) => el.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => { this.mode = "space"; this.picking = false; this.machine = m; this.newFolder = null; this.worktree = false; this.loadAgents(cx); this.addProject(cx); })
+        .on_click((_e, cx) => { this.mode = "space"; this.sdk = null; this.picking = false; this.machine = m; this.newFolder = null; this.worktree = false; this.loadAgents(cx); this.addProject(cx); })
         .child(icon("folder-plus", 14)).child(names.length ? `New space on ${machineName(m).replace(/^This/, "this")}…` : "New space…"));
     }
     if (q && !out.length) out.push(div().px(10).py(12).text_size(12.5).text_color(t.dim).child("No space matches."));
@@ -597,7 +649,14 @@ export default class NewThread extends View {
     const th = currentThread(threads());
     const delegate = this.mode === "delegate", making = this.mode === "space";
     const agent = (this.agents ?? []).find((a) => a.key === this.agent);
-    const term = this.terminal();
+    const sdk = this.sdk;
+    if (this.busy && sdk) return h_flex().w_full().gap(10).px(16).h(68).items_center()
+      .rounded(12).border_1().border_color(t.input).bg(t.popover)
+      .child(icon("bot", 16, t.accent).loop("opacity", { from: 0.4, to: 1, period: 900 }))
+      .child(div().text_size(13).text_color(t.foreground).child(sdk.resume ? "Resuming in Timeline…" : "Opening Timeline…"))
+      .child(div().flex_1())
+      .child(this.chip(t, "sdk-hide", false, "Dismiss", () => this.close()));
+    const term = !sdk && this.terminal();
     const field = (child) => h_flex().h(34).px(10).items_center().rounded(7).border_1().border_color(t.border).bg(t.surface).child(child);
     // As tall as what it shows (Herdr sizes a dialog with no height to its content): the form
     // grows and shrinks with its fields; the space and folder lists keep LIST_H and scroll.
@@ -618,6 +677,7 @@ export default class NewThread extends View {
           cx.stop_propagation(); cx.notify();
           return;
         }
+        if (e.key === "escape" && sdk?.history) { sdk.history = false; cx.stop_propagation(); cx.notify(); return; }
         if (e.key === "escape") this.close();
         else if (e.key === "enter" && (e.modifiers?.control || e.modifiers?.platform)) this.start(Boolean(e.modifiers?.shift), cx);
       })
@@ -660,24 +720,30 @@ export default class NewThread extends View {
         .child(h_flex().gap(6).flex_wrap()
           // Herdr's terminals come first: a plain one is the default, the agents follow.
           .child(this.chip(t, "ag-terminal", term, h_flex().gap(7).items_center().child(icon("terminal", 14)).child("Terminal"),
-            (_e, cx) => { this.agent = TERMINAL; this.extra.clear(); this.error = null; this.focusInput(); cx.notify(); })
+            (_e, cx) => { this.sdk = null; this.agent = TERMINAL; this.extra.clear(); this.error = null; this.focusInput(); cx.notify(); })
             .tooltip(delegate ? "A shell under the main agent, opened in the panel" : "A shell in this space"))
           .child(div().w(1).h(18).mx(2).flex_none().bg(t.border))
           .when(this.agents === null, (el) => el.children(this.placeholders(t)))
           .when(this.agents?.length === 0, (el) => el.child(div().text_size(12.5).text_color(t.dim).child("No agents found on this machine.")))
-          .children((this.agents ?? []).slice(0, 8).map((a) => this.chip(t, `ag-${a.key}`, a.key === this.agent,
+          .children((this.agents ?? []).slice(0, 8).map((a) => this.chip(t, `ag-${a.key}`, !sdk && a.key === this.agent,
             h_flex().gap(7).items_center().child(programIcon(a, 15, t.muted) ?? div()).child(a.name),
             (e, cx) => {
-              if (e?.modifiers?.shift && !delegate && !term && a.key !== this.agent) { this.extra.has(a.key) ? this.extra.delete(a.key) : this.extra.add(a.key); }
+              this.sdk = null; this.error = null;
+              if (!sdk && e?.modifiers?.shift && !delegate && !term && a.key !== this.agent) { this.extra.has(a.key) ? this.extra.delete(a.key) : this.extra.add(a.key); }
               else { this.agent = a.key; this.extra.clear(); this.focusInput(); }
               cx.notify();
             }).when(this.extra.has(a.key) && !delegate, (el) => el.border_color(t.accent).bg(t.accent + "1c").text_color(t.foreground))))
-          .when(!delegate && !term && (this.agents?.length ?? 0) > 1, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(this.extra.size ? `${this.extra.size + 1} tabs, one each` : "Shift+click: several at once"))))
+          .when(!!this.runtime && !!this.sdkTarget(), el => el.child(this.chip(t, "ag-sdk", !!sdk,
+            h_flex().gap(7).items_center().child(icon("bot-message-square", 15)).child("Timeline SDK"),
+            (_e, cx) => this.openSDK(cx)).tooltip("Start a local Claude SDK tab")))
+          .when(!sdk && !delegate && !term && (this.agents?.length ?? 0) > 1, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(this.extra.size ? `${this.extra.size + 1} tabs, one each` : "Shift+click: several at once"))))
         .when(term, (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
           .child(icon("terminal", 13, t.dim))
           .child(delegate ? "A shell under the main agent, opened in the panel: type into it there."
             : making ? "A shell in the new space: type into it there." : "A shell in the new tab: type into it there.")))
-        .when(!term, (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
+        .when(!!sdk, el => el.child(sdkPicker(this, t)))
+        .when(this.runtimeError && !!this.sdkTarget(), el => el.child(div().text_size(12).text_color(t.blocked).child("Invalid SDK configuration. Run setup-sdk.ps1 again.")))
+        .when(!term && !sdk, (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
             .child(icon("message", 13, t.dim))
             .child(delegate ? "It opens in the panel: tell it what to do there." : "Tell it what to do in the agent itself, once it opens."))
           .child(this.label(t, "ARGUMENTS", "optional"))
@@ -685,15 +751,16 @@ export default class NewThread extends View {
         .when(delegate, (el) => el.child(field(Input.new(this.name).flex_1().h(32).text_size(13).text_color(t.foreground))))
         .when(this.mode === "thread" && this.worktree, (el) => el.child(field(Input.new(this.branch).flex_1().h(32).text_size(13).text_color(t.foreground))))))
       .child(h_flex().h(56).px(16).gap(16).items_center().border_t(1).border_color(t.border)
-        .when(isClaude(agent) && !term && !this.adding && !this.picking, (el) => el.child(this.toggle(t, "codemode", this.codeMode, h_flex().gap(5).items_center().child(icon("zap", 12)).child("Code Mode"),
+        .when(!sdk && isClaude(agent) && !term && !this.adding && !this.picking, (el) => el.child(this.toggle(t, "codemode", this.codeMode, h_flex().gap(5).items_center().child(icon("zap", 12)).child("Code Mode"),
           "Claude writes JavaScript that calls several tools at once (experimental). Not for computer use or Chrome.", (_e, cx) => { this.codeMode = !this.codeMode; cx.notify(); })))
         .when(delegate, (el) => el.child(this.toggle(t, "notify", this.notifyLead, "Tell the main agent when done", "Herdr types a note into the main agent when this finishes", (_e, cx) => { this.notifyLead = !this.notifyLead; cx.notify(); })))
-        .when(this.mode === "thread" && !this.picking, (el) => el.child(this.toggle(t, "wt", this.worktree, "New worktree", "Its own branch and checkout (Herdr's worktree dialog)", (_e, cx) => { this.worktree = !this.worktree; cx.notify(); })))
+        .when(!sdk && this.mode === "thread" && !this.picking, (el) => el.child(this.toggle(t, "wt", this.worktree, "New worktree", "Its own branch and checkout (Herdr's worktree dialog)", (_e, cx) => { this.worktree = !this.worktree; cx.notify(); })))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.blocked).child(this.error ?? ""))
         .child(h_flex().id("go").flex_none().h(32).px(14).gap(7).items_center().rounded(8).bg(t.solid ?? t.foreground).cursor_pointer()
           .text_size(13).font_semibold().text_color(t.solid_foreground ?? t.background).hover((s) => s.opacity(0.9))
           .tooltip(delegate ? "Ctrl+Enter" : "Ctrl+Enter · Shift+Ctrl+Enter starts it in the background")
+          .when(!!sdk && (this.picking || !sdk.ready || sdk.history), b => b.opacity(0.45))
           .on_click((_e, cx) => this.start(false, cx))
-          .child(this.busy ? "Starting…" : "Start").child(icon("arrow-up", 14))));
+          .child(this.busy ? "Starting…" : sdk?.resume ? "Resume" : "Start").child(icon("arrow-up", 14))));
   }
 }

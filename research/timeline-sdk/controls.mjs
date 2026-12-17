@@ -69,7 +69,7 @@ export function localControls(data) {
     }
     if (m.subtype==='background_tasks_changed') {
       const live=items(m.tasks).filter(t=>id(t.task_id));
-      c.tasks=c.tasks.filter(t=>!t.background || live.some(v=>v.task_id===t.id));
+      c.tasks=c.tasks.filter(t=>!t.background || !['running','pending','paused'].includes(t.status) || live.some(v=>v.task_id===t.id));
       for (const t of live.slice(0,32)) task({...t,is_backgrounded:true},'running');
       return true;
     }

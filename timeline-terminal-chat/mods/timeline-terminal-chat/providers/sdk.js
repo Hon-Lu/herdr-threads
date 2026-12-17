@@ -53,7 +53,9 @@ export function validate(d, address, pid) {
   const ids = new Set();
   const busy = d.state === "working" || d.state === "blocked";
   for (const r of d.turns) {
-    ensure(uuid.test(r?.uuid) && !ids.has(r.uuid) && ["user", "peer"].includes(r.role) &&
+    ensure(uuid.test(r?.uuid) && !ids.has(r.uuid) && (["user", "peer"].includes(r.role) ||
+      (r.role === "task" && !d.remoteText && (d.develop || r.restored) && Array.isArray(r.origins) &&
+        r.origins.length > 0 && r.origins.every(id => uuid.test(id)))) &&
       typeof r.text === "string" && typeof r.answer === "string" && number(r.at) &&
       ["running", "done", "error", "interrupted", "unknown"].includes(r.status) &&
       (r.status !== "running" || (r === d.turns.at(-1) && busy)));
@@ -135,10 +137,14 @@ export function projection(d, earlier) {
     rows.push(...entry.rows);
     history.push(...entry.history);
   }
-  for (const { uuid: key, role, at, text, answer, status, ended, tools, images = [] } of d.turns) {
+  for (const { uuid: key, role, at, text, answer, status, ended, tools, skill, images = [] } of d.turns) {
     if (role === "user") {
-      rows.push({ kind: "user", key, text, images, at });
+      const marked = status === "done" && skill && text.split(/\s/, 1)[0] === "/" + skill;
+      rows.push({ kind: "user", key, text, images, at,
+        ...(marked ? { skillMarks: [{ start: 0, end: skill.length + 1 }] } : {}) });
       history.push(images.length ? { text, images } : text);
+    } else if (role === "task") {
+      rows.push({ kind: "note", key, text: "Background task · " + text, at });
     } else {
       rows.push({ kind: "hc", from: { name: "Herdr · terminal" }, key, text, at });
     }

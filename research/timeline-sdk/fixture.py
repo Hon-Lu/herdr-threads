@@ -112,8 +112,11 @@ class Handler(BaseHTTPRequestHandler):
         elif tag == 'LAB_DEV_SKILL': req = ('Skill',dict(skill='offline-skill'))
         elif tag == 'LAB_DEV_ENTER': req = ('EnterPlanMode',{})
         elif tag == 'LAB_DEV_EXIT': req = ('ExitPlanMode',{})
-        elif tag == 'LAB_DEV_NESTED': req = ('Agent',dict(description='Read sample',prompt='Read LAB_FILE_READ'))
-        elif tag == 'LAB_DEV_AGENT': req = ('Agent',dict(description='Review shipping rule',prompt='Confirm LAB_CHILD'))
+        elif tag == 'LAB_DEV_NESTED': req = ('Agent',dict(description='Read sample',prompt='Read LAB_FILE_READ',run_in_background=False))
+        elif tag == 'LAB_DEV_AGENT': req = ('Agent',dict(description='Review shipping rule',prompt='Confirm LAB_CHILD',run_in_background=False))
+        elif tag == 'LAB_DEV_BG_SHELL':
+            req = ('Bash',dict(description='Report private workspace after delay',command='sleep 3 && pwd',
+                               timeout=10000,run_in_background=True))
         elif tag == 'LAB_DEV_BG':
             req = ('Agent',dict(description='Review shipping rule in background',prompt='Confirm LAB_BG_CHILD',
                                 model='haiku',effort='low',run_in_background=True))
