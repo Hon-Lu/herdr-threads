@@ -28,7 +28,7 @@ function detail(name, input) {
   if (name === "Grep" || name === "Glob") return [input.pattern, shortPath(input.path)].filter(Boolean).join(" · ");
   if (name === "Skill") return input.skill && "/" + input.skill;
   if (name === "Agent") return input.description;
-  if (name === "AskUserQuestion") return input.questions?.[0]?.question;
+  if (name === "AskUserQuestion") return input.questions?.[0]?.question || input.description;
   if (name === "EnterPlanMode") return "Start planning";
   if (name === "ExitPlanMode") return "Review plan";
   return shortPath(input.file_path);
@@ -50,7 +50,7 @@ export function sdkToolStep(tool, turnUuid) {
   const lines = tool.output ? tool.output.replace(/\r\n?/g, "\n").split("\n") : [];
   const id = turnUuid + "-" + tool.id;
   return { kind: "tool", key: id, tool: {
-    id, name, kind: kind(name),
+    id, name: name === "AskUserQuestion" ? "Ask" : name, kind: kind(name),
     ...(status === "ok" && tool.diff?.lines?.length ? { diff: tool.diff } : {}),
     target: target || "", input, status, at, end: ended,
     output: { lines, total: lines.length },

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as sdk from '../../threads/mods/timeline-terminal-chat/providers/sdk.js';
 import { prependDraft } from '../../threads/mods/timeline-terminal-chat/sent.js';
+import { waitKey } from '../../threads/mods/timeline-terminal-chat/native-panel.js';
 import { pendingTurns } from './pending.mjs';
 
 // Exercise the real controller and composer recovery with a deterministic App mailbox.
@@ -12,7 +13,7 @@ function load(file, host, result) {
     .replace(/^import .*$/gm, '').replace('export default class', 'class').replace(/^export /gm, '');
   return new Function(...Object.keys(host), src + '\nreturn ' + result)(...Object.values(host));
 }
-const Console = load('main.js', {View:class {}, prependDraft}, 'TimelineTerminalChat');
+const Console = load('main.js', {View:class {}, waitKey, prependDraft}, 'TimelineTerminalChat');
 
 function fixture(remoteError) {
   const data = {v:1, session:randomUUID(), address:'t3', pid:35, offline:true, revision:1, sequence:0,
@@ -211,4 +212,21 @@ test('reopening an unchanged SDK session paints history even when binding invali
   await stepSDK(view,{notify(){}},'dir',data.address,data.pid,()=>generation===1);
   assert.equal(generation,2);
   assert.deepEqual(view.rows.map(r=>r.text),['before restart','still here']);
+});
+
+test('a turn that ends before a queue write restores the input and reports an unsent action',async()=>{
+  const f=fixture(), {data,view}=f;
+  data.state='working';
+  data.turns.push({uuid:randomUUID(),role:'user',text:'current',answer:'',at:0,status:'running'});
+  f.bind();
+  data.turns[0].status=data.state='done';
+  data.revision++;
+  f.submit({text:'earlier'});
+  view.setText('later [Image 1]',null,['image.png']);
+  await f.flush();
+  assert.equal(f.writes.length,0);
+  checkDraft(view);
+  assert.match(view.note,/Not queued/);
+  await f.poll();
+  assert.equal(f.writes.length,0);
 });

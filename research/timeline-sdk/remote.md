@@ -1,14 +1,15 @@
 # Timeline in a Herdr remote space
 
-Claude runs on the remote computer. Opening Timeline reads that worker's current view through Herdr and starts no additional model session. Use **Claude Code** for a terminal you can also operate through Herdr Mobile. Choose **SDK** to review tools and send pictures directly in Timeline.
+Claude Code runs on the remote host. Desktop Timeline and Herdr Mobile use
+the same interactive process. Opening a view starts no additional model session.
 
-| Operation | Claude Code | SDK |
-| --- | --- | --- |
-| Send, queue, remove, resume a held queue, steer and stop | Timeline or native terminal where applicable | Timeline |
-| Skills, tool permissions and questions | Claude Code's own terminal | Timeline, with Tools and any required project trust enabled |
-| Model and effort | Claude Code | Timeline |
-| Pictures from the viewing computer | Use the terminal's own supported input | Up to four PNG/JPEG pictures, 4 MiB total |
-| Return to a conversation later | Claude Code history | Save on host or resume an existing session |
+| Operation | Where to use it |
+| --- | --- |
+| Send, queue, remove, steer and stop | Timeline |
+| Skills, permissions and questions | Timeline's Claude panel or the original mobile terminal |
+| Model, effort and tasks | Controls opens Claude's own dialogs |
+| Pictures from this computer | Explicitly attach up to four PNG/JPEG pictures, 4 MiB total |
+| Continue a saved conversation | Resume in the project folder on the Claude host |
 
 ## Connect a Windows pair
 
@@ -33,21 +34,26 @@ if (!$runtime.healthy -or !$runtime.cli -or !(Test-Path -LiteralPath $receiver -
 
 ## Working on the host
 
-**Claude Code** runs the native terminal and its Mod together. Answer permission prompts and questions in that terminal. If the desktop view loses contact, verify the last action there before continuing. You can close a view without closing the terminal.
+Open **New tab → Timeline** in the remote space. Claude loads the host's configuration,
+skills, hooks and tools. Use trusted projects only. Answer requests in the embedded
+panel or via the same Herdr terminal on mobile. Closing the panel does not answer a
+pending permission. Closing a view leaves the terminal running.
 
-**SDK** enables the extended remote protocol (`--remote`). Tools, project settings, MCP servers and HC messages are separate opt-ins. Settings and hooks in trusted projects can run code. Enabling HC messages allows terminal peers to send prompts and consume usage. Peers cannot approve a tool. Tool reviews run against the host project and the worker checks the current approval, turn, tool and expiry again before acting.
+Explicitly attached pictures travel in the encrypted command. The host stages copies
+and includes their paths in a single prompt requesting Read. Claude can decline or
+ask for permission. Typed paths stay text. Transfer other files separately or ask
+Claude to work with files already on that host.
 
-Paste or choose pictures explicitly. The relay bundles staged picture bytes with the encrypted command when you submit. A text path remains text. For other files use Herdr's remote Files view, transfer them separately, or ask the agent to work with files already on that host. A local path with the same spelling does not supply the remote contents.
-
-**Resume** lists native sessions for the project on the host. Close the previous writer first. An SDK session started with **Save on host** or `--save` retains history there. Launch options must be chosen again on resume. SDK pages remain on the host. A remote reconnect fetches a bounded view of up to 120 recent turns, sometimes fewer for large responses. Timeline indicates omitted turns. A local SDK reopen on the host can read the saved pages. See [session lifetime](README.md#saving-a-local-session) for storage limits.
-
-For the older text-only preview start the worker with `--remote-text`. It only accepts text, queue management and stop. It cannot inherit attachments, controls or tool permission records, and uses its own confirmed text checkpoints. To list them use `node <path-to-alpha.mjs> --remote-text --list --app-home <profile>` from the same directory on the host.
+**Resume** lists the host's saved sessions for this project. Exit the previous writer
+first. A reconnect reads up to 120 recent turns and can load bounded older pages
+from the same verified host. Earlier pictures may be placeholders. See
+[native session limits](README.md#native-claude-code).
 
 ## Delivery and trust
 
 - The local App pins a route, worker address, PID, session, capabilities and public key. A missing heartbeat, changed route or replaced worker blocks the previous request. Reads and commands stay on the selected machine.
 - A local ticket briefly contains plaintext. Pictures are staged under session-specific names. An abrupt shutdown can leave temporary files behind. Protect both profiles, including the remote conversation history and terminal scrollback.
-- The relay invokes `hc exec --on <machine> --stdin` once per attempt. Only the intended worker can open the encrypted prompt, approval answers and images. The command must match the next sequence and arrive within 15 seconds of creation. This layer depends on SSH and both trusted installations for endpoint identity.
+- The relay invokes `hc exec --on <machine> --stdin` once per attempt. Only the intended worker can open the encrypted prompt and images. The command must match the next sequence and arrive within 15 seconds of creation. This layer depends on SSH and both trusted installations for endpoint identity.
 - Staging confirms only creation of a command slot. The worker reports acceptance separately. A confirmed failure before starting Core releases the draft. On disconnect, reconnect and check for a matching receipt before sending again. After 32 newer receipts or a worker restart, check the conversation. A held queue belongs to the running worker.
 
 ## Offline verification
@@ -60,7 +66,7 @@ python -B alpha_remote.py
 python -B alpha_remote_full.py
 ```
 
-The first Python check exercises two disposable Herdr Core sessions over a private pipe, including competing senders, lost acknowledgements, queue recovery and rejected peer messages. The second adds remote approvals, a changed route, file operations, questions, native resume, steering, reconnects and replay attempts. It removes a queued 4 MiB picture before dispatch and sends a separate 1.1 MiB picture. An approved shell command contacts a process-verified HC peer. The test checks that its reply cannot invoke another tool or raise a new approval. All model responses come from a loopback fixture.
+These legacy SDK checks are for the research harness only. The first Python check exercises two disposable Herdr Core sessions over a private pipe, including competing senders, lost acknowledgements, queue recovery and rejected peer messages. The second adds remote approvals, a changed route, file operations, questions, native resume, steering, reconnects and replay attempts. It removes a queued 4 MiB picture before dispatch and sends a separate 1.1 MiB picture. An approved shell command contacts a process-verified HC peer. The test checks that its reply cannot invoke another tool or raise a new approval. All model responses come from a loopback fixture.
 
 For the optional SSH run, use a scratch path without spaces, the Windows OpenSSH client and an isolated Python environment. The fixture starts an ephemeral server on `127.0.0.1`, pins a generated host key and accepts only its fresh client key. It always runs a fixed `hc connect` for the disposable Core. It does not execute a client shell command, use personal keys, enable forwarding or install a service.
 
@@ -72,6 +78,7 @@ try {
     $env:PYTHONPATH = $tools
     python -B alpha_ssh.py
     python -B alpha_ssh.py --cli
+    python -B cli_history_proof.py
     # Optional hidden App checks with the same transport
     $env:LAB_PROOF = Join-Path $env:LAB_SCRATCH 'remote-shots'
     python -B alpha_ssh.py --app --cli

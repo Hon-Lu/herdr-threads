@@ -500,13 +500,37 @@ function activityCard(view, t, w) {
     .child(withCard("activity", div().size(1), div().pb(7).child(card)));
 }
 
+function nativeControls(view, t, w, chip) {
+  const menu = view.menu;
+  if (menu?.kind !== "nativeControls") return chip;
+  const idle = !view.sending && !view.sdkData.nativeWait && !view.sdkData.queue?.length &&
+    ["idle", "done"].includes(view.status);
+  const list = v_flex().id("native-options").w_full().max_h(Math.max(110, Math.min(385, view.H * 0.55)))
+    .overflow_y_scrollbar().gap(1).text_size(TS.meta()).text_color(t.foreground);
+  for (const [index, item] of menu.items.entries()) {
+    const enabled = idle || !item.name;
+    list.child(h_flex().id("native-" + (item.name || "input")).h(30).flex_none().items_center().px(8).rounded(R.sm)
+      .when(menu.at === index, el => el.bg(t.hover))
+      .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => {
+        if (view.menu !== menu || view.sdkData?.session !== menu.session) return;
+        view.closeMenu(cx);
+        view.openClaudePanel(cx, item.name);
+      }))
+      .when(!enabled, el => el.opacity(0.5).tooltip("Available after the current turn"))
+      .child(div().flex_1().min_w(0).truncate().child(item.description))
+      .child(div().text_color(t.muted).child(item.name ? "/" + item.name : "Shift+Tab · mode")));
+  }
+  return withCard("nativeControls", chip, popCard(t, "nativeControls", view.drawerOn === "nativeControls",
+    Math.min(288, w), [list], cx => view.closeMenu(cx, true)), w > fs(540));
+}
+
 function sdkActivity(view, t, w, info) {
   const menu = view.menu, c = taskColors(t);
   const failed = info.tasks.filter(task => task.status === "failed").length;
   const tint = failed ? c.failed : info.running ? c.live : t.muted;
   const caption = info.running ? info.running + " running" : failed ? failed + " failed" : "Tasks";
   const button = h_flex().id("sdk-tasks").items_center().h(23).px(5).gap(5).flex_none().rounded(5).text_size(TS.meta())
-    .text_color(tint).tooltip("Background tasks · " + caption).cursor_pointer().hover(h => h.bg(c.selected))
+    .text_color(tint).tooltip((view.sdkData.harness === "cli" ? "Last reported by Claude · " : "Background tasks · ") + caption).cursor_pointer().hover(h => h.bg(c.selected))
     .on_click((_e, cx) => openSDK(view, "sdkTasks", cx))
     .child(icon(failed ? "circle-alert" : "layers", 14, tint))
     .when(w > fs(260), h => h.child(w < fs(370) && info.running ? String(info.running) : caption));
@@ -526,6 +550,14 @@ function sdkActivity(view, t, w, info) {
             .child(icon("square", 12, t.muted)))))
       .when(!!task.summary, v => v.child(div().text_color(t.muted).child(task.summary))));
   }
+  if (view.sdkData.harness === "cli") list.child(h_flex().id("native-tasks").items_center().gap(6).py(8)
+    .text_color(t.accent).cursor_pointer().hover(s => s.underline())
+    .on_click((_e, cx) => {
+      if (view.menu !== menu || view.sdkData?.session !== menu.session) return;
+      view.closeMenu(cx);
+      view.openClaudePanel(cx, "tasks");
+    })
+    .child(icon("layers", 13)).child("Manage in Claude Code"));
   const card = popCard(t, "sdkTasks", view.drawerOn === "sdkTasks", Math.min(390, w), [list], cx => view.closeMenu(cx, true));
   return withCard("sdkTasks", button, card);
 }
@@ -536,7 +568,7 @@ export function sdkTerminalPrompt(view, t, w) {
   const data = view.sdkData, prompt = view.sdkPrompt;
   const cli = data?.harness === "cli";
   if (!cli && !(view.machine && view.readError)) return null;
-  const waiting = view.readError || data?.nativeWait || (data?.locked && "Check Claude Code in the terminal.");
+  const waiting = view.readError || data?.nativeWait || (data?.nativePanel && "Continue in the Claude panel.") || (data?.locked && "Check Claude Code in the terminal.");
   const message = waiting || prompt?.message || (data?.notice !== view.sdkDismissed && data?.notice);
   if (!message) return null;
   const narrow = w < fs(prompt?.restore ? 530 : 396);
@@ -548,14 +580,18 @@ export function sdkTerminalPrompt(view, t, w) {
       .tooltip("Return the unsent message to your draft").on_click((_e, cx) => {
         if (active() && view.sdkPrompt === prompt && view.sourceReady()) {
           view.sdkPrompt = null;
-          view.restore({ text: prompt.restore, images: [] }, cx);
+          view.restore({ text: prompt.restore, images: prompt.restoreImages ?? [] }, cx);
           cx.notify();
         }
       }).child("Restore draft")))
     .child(h_flex().id("sdk-open-terminal").items_center().h(26).px(9).gap(6).rounded(R.sm)
       .bg("#9bc1ff").text_color("#101823").font_weight(600).cursor_pointer().hover(s => s.opacity(0.88))
-      .tooltip("Continue in " + view.addr).on_click(() => { if (active()) view.toTerminal(); })
-      .child(icon("terminal", 14, "#101823")).child("Open terminal"))
+      .tooltip("Continue in " + view.addr).on_click((_e, cx) => {
+        if (!active()) return;
+        if (cli && (!data.locked || data.starting) && !view.readError) view.openClaudePanel(cx);
+        else view.toTerminal();
+      })
+      .child(icon("terminal", 14, "#101823")).child(cli && (!data.locked || data.starting) && !view.readError ? "Review here" : "Open terminal"))
     .when(!waiting, h => h.child(div().id("sdk-prompt-dismiss").p(4).rounded(R.xs).cursor_pointer()
       .tooltip("Dismiss").hover(s => s.bg(t.hover)).on_click((_e, cx) => {
         if (active() && view.sdkPrompt === prompt) { view.sdkPrompt = null; view.sdkDismissed = data.notice; cx.notify(); }
@@ -627,21 +663,26 @@ function statusLine(view, t, w, ready) {
     .when(!ctx && !chip, h => h.child("Usage"));
   const change = info ? sdkCanChange(view) : ready;
   const session = view.sdkData?.session;
-  const terminal = () => { if (session && session === view.sdkData?.session) view.toTerminal(); };
+  const panel = (cx, kind) => {
+    if (!session || session !== view.sdkData?.session) return;
+    if ((view.sdkData.locked && !view.sdkData.starting) || view.readError) view.toTerminal();
+    else view.openClaudePanel(cx, kind);
+  };
   const controls = h_flex().gap(2).items_center().flex_none()
     .when(info && narrow, h => h.max_w(w).flex_wrap())
-    .when(cli, h => h.child(button("sdk-terminal", "Open Claude Code in " + view.addr, terminal)
-      .child(icon("terminal", 14, t.accent)).when(!compact || w >= fs(420), b => b.child("Terminal"))))
+    .when(cli, h => h.child(nativeControls(view, t, w, button("sdk-terminal", "Claude controls · Live input · Skills", cx =>
+      !ready || view.sdkData.nativeWait || !view.sdkData.controls?.panels?.length ? panel(cx) : openSDK(view, "nativeControls", cx))
+      .child(icon("panel-bottom", 14, t.accent)).when(!compact || w >= fs(420), b => b.child("Controls")))))
     .when(sdk && !cli, h => h.child(div().px(5).text_size(TS.meta()).text_color(t.muted)
       .child((view.sdkData?.offline ? "SDK · Offline" : "SDK") + (!info && !compact ? " · Haiku · Low" : ""))))
-    .when(!sdk || view.sdkData?.pictures, h => h.child(button("attach", sdk ? "Attach PNG or JPEG pictures" + (view.machine ? " to " + view.machine : "") + " (4 MiB total)" : view.machine ? "Upload files or pictures to " + view.machine : "Attach files or pictures", (cx) => view.attach(cx), ready && !view.uploading).child(icon("paperclip", 14))))
-    .when(!sdk || !!info, h => h.child(withCard("model", button(info ? "sdk-model" : "model", cli ? modelLabel + " · Change in terminal" : `Model and effort · ${modelLabel}`,
-      cx => cli ? terminal() : info ? openSDK(view, "model", cx) : view.openPick("model", cx), cli || (change && (!info || info.hasModel)))
+    .when(!sdk || view.sdkData?.pictures, h => h.child(button("attach", sdk ? "Attach PNG or JPEG pictures" + (view.machine ? " to " + view.machine : "") + " (4 MiB total)" + (cli ? ". Claude uses Read for attached images and may ask for permission." : "") : view.machine ? "Upload files or pictures to " + view.machine : "Attach files or pictures", (cx) => view.attach(cx), ready && !view.uploading).child(icon("paperclip", 14))))
+    .when(!sdk || !!info, h => h.child(withCard("model", button(info ? "sdk-model" : "model", cli ? "Model and last reported effort · " + modelLabel : `Model and effort · ${modelLabel}`,
+      cx => cli ? panel(cx, "model") : info ? openSDK(view, "model", cx) : view.openPick("model", cx), cli || (change && (!info || info.hasModel)))
       .when(compact, (h) => h.child(icon("bot", 14)))
-      .when(!compact, (h) => h.child(div().max_w(fs(140)).truncate().child(modelLabel)).when(!cli, b => b.child(icon("chevron-down", 11)))),
+      .when(!compact, (h) => h.child(div().max_w(fs(140)).truncate().child(modelLabel)).child(icon("chevron-down", 11))),
       ready && view.menu?.kind === "model" ? pickMenu(view, t) : null, !info || !narrow))
     .child(withCard("mode", button(info ? "sdk-mode" : "mode", cli ? "Manage permissions in Claude Code" : `${modeLabel} · Shift+Tab for next mode`,
-      cx => cli ? terminal() : info ? openSDK(view, "mode", cx) : view.openMode(cx), cli || (change && (!info || info.hasMode)))
+      cx => cli ? panel(cx, "permissions") : info ? openSDK(view, "mode", cx) : view.openMode(cx), cli || (change && (!info || info.hasMode)))
       .child(icon(modeIcon, 14, modeColor)).when(!compact && mode !== "default", (h) => h.child(div().text_color(modeColor).child(modeLabel))),
       ready && view.menu?.kind === "mode" ? modeMenu(view, t) : null, !info || !narrow))
     .when(!!usageButton, h => h.child(withCard("ctx", usageButton, (info ? view.menu?.kind === "sdkUsage" : view.usageOpen) ? usageCard(view, t, w, usage) : null, !info || !narrow))))
@@ -761,7 +802,7 @@ export function composer(view, t, w) {
   const draft = view.text();
   const sdkQueue = view.p.sdk && view.status === "working" && !view.sdkData?.turns?.at(-1)?.stop &&
     !view.sdkData?.queuePaused && (view.sdkData?.queue?.length ?? 6) < 6;
-  const enabled = ready && !(view.p.sdk && (view.sending || view.sdkData?.configuring || ((working || view.sdkData?.nativeWait) && !sdkQueue) || view.sdkData?.locked || view.sdkData?.queuePaused)) && !view.askSubmitting && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
+  const enabled = ready && !(view.p.sdk && (view.sending || view.sdkData?.configuring || view.sdkData?.nativePanel || ((working || view.sdkData?.nativeWait) && !sdkQueue) || view.sdkData?.locked || view.sdkData?.queuePaused)) && !view.askSubmitting && (answering || !!view.excerpt || Boolean(draft.trim()) || view.images.length > 0);
   const choices = (!view.p.sdk || (sdkQueue && !view.sdkData?.nativeWait && !view.sdkData.turns?.at(-1)?.stagedAt &&
     (view.sdkData?.remoteV2 || (!view.machine && !view.sdkData?.remoteText)) && view.sdkData?.controls?.steer === true))
     && working && !editing && ready && !view.held();
@@ -901,7 +942,7 @@ export function queued(view, t, w, q = view.queue()) {
         .tooltip(m.text.slice(0, 400) || "Attached image").child(m.text.trim().replace(/\s+/g, " ") || "Attached image"))
       .when(!view.editing && !locked, h => h
         .when(promote, d => d.child(action("q-steer-" + i, "Steer now", "corner-up-right", cx => view.steerQueued(i, cx, m), true)))
-        .when(m.role !== "peer" && !(view.p?.sdk && view.machine && m.images.length), d => d.child(action("q-edit-" + i, view.p?.sdk ? "Return to draft" : "Edit", "pencil", cx => view.editQueued(i, cx, m))))
+        .when(m.role !== "peer" && !(view.p?.sdk && m.images.length && !view.sdkImageDrafts?.has(m.uuid)), d => d.child(action("q-edit-" + i, view.p?.sdk ? "Return to draft" : "Edit", "pencil", cx => view.editQueued(i, cx, m))))
         .child(action("q-remove-" + i, "Remove", "x", cx => view.removeQueued(i, cx, m))));
   };
   return panel(view, "queue", v_flex()).w(w).gap(2).py(5).px(8).rounded(6).bg(t.messageBubble)

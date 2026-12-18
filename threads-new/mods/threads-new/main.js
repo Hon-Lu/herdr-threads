@@ -173,8 +173,8 @@ export default class NewThread extends View {
       try { env = await loadRuntime(appHome(), on, readTextFile); }
       catch { failed = true; }
       if (revision !== this.runtimeReview || on !== this.on()) return;
-      this.runtime = env;
-      this.runtimeError = failed;
+      this.runtime = env?.cli ? env : null;
+      this.runtimeError = failed || !!env && !env.cli;
       task.notify();
     });
   }
@@ -189,7 +189,7 @@ export default class NewThread extends View {
     const dest = this.sdkTarget();
     if (!this.runtime || !dest) return;
     this.extra.clear(); this.worktree = false; this.error = null;
-    const sdk = this.sdk = { ...dest, runtime: this.runtime };
+    const sdk = this.sdk = { ...dest, runtime: this.runtime, cli: true };
     selectSession(sdk, null);
     cx.notify();
     cx.spawn(async (cx) => {
@@ -746,7 +746,7 @@ export default class NewThread extends View {
             }).when(this.extra.has(a.key) && !delegate, (el) => el.border_color(t.accent).bg(t.accent + "1c").text_color(t.foreground))))
           .when(!!this.runtime && !!this.sdkTarget(), el => el.child(this.chip(t, "ag-sdk", !!sdk,
             h_flex().gap(7).items_center().child(icon("bot-message-square", 15)).child("Timeline"),
-            (_e, cx) => this.openSDK(cx)).tooltip("Open Claude Code with Timeline or start an SDK session")))
+            (_e, cx) => this.openSDK(cx)).tooltip("Start or resume Claude Code with Timeline and Herdr Mobile")))
           .when(!sdk && !delegate && !term && (this.agents?.length ?? 0) > 1, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(this.extra.size ? `${this.extra.size + 1} tabs, one each` : "Shift+click: several at once"))))
         .when(term, (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
           .child(icon("terminal", 13, t.dim))

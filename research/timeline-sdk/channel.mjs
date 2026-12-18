@@ -46,7 +46,7 @@ export function publication(home, address, offline, pid = process.pid) {
   function archive(turns, omitted) {
     // Keep saved SDK pages on the worker for a later local reopen. Never
     // ask a remote client to read the unbounded archive during a reconnect.
-    if (data.remoteText && (!data.remoteV2 || !data.nativeId || data.harness==='cli')) return;
+    if (data.remoteText && (!data.remoteV2 || !data.nativeId)) return;
     const owner=data.nativeId ?? session;
     const files=data.pages ??= [];
     // Every immutable page fits in one Herdr read, including when a long
@@ -79,7 +79,10 @@ export function publication(home, address, offline, pid = process.pid) {
     for (const page of data.pages ?? [])
       temporary.delete(path.join(dir,data.nativeId+'-page-'+page.id+'.json'));
   }
-  const snapshot = () => JSON.stringify(data.remoteText && data.pages ? {...data,pages:undefined} : data);
+  // Share only a bounded page index. Native Timeline fetches these immutable
+  // files separately, so reopening a long chat never inflates the hot window.
+  const snapshot = () => JSON.stringify(data.remoteText && data.pages && data.harness!=='cli'
+    ? {...data,pages:undefined} : data);
   function publish() {
     data.revision++;
     function trim(count) {

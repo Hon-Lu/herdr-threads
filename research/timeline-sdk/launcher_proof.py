@@ -21,12 +21,12 @@ DRIVER = """
       if (s?.ready && s.runtime?.fixture && req?.space === this.space && req?.id !== this.labId) {
         this.labId = req.id;
         switch (req.mode) {
-          case "cli": changeOption(s, "cli"); break;
-          case "save": changeOption(s, "save"); break;
+          case "cli": if (!s.cli) throw Error("Expected native Timeline by default"); break;
+          case "save": s.cli = false; changeOption(s, "save"); break;
           case "tools":
             for (const key of ["develop", "trusted", "mcp"]) changeOption(s, key);
             break;
-          case "history": s.history = true; break;
+          case "history": if (!req.native) s.cli = false; s.history = true; break;
           case "resume": selectSession(s, s.sessions[0]); break;
           case "start":
             if (s.develop && !req.development) changeOption(s, "develop");
@@ -83,7 +83,7 @@ class Launcher:
             return state.get('ready') and state.get('fixture')
 
         def act(mode):
-            req = dict(space=space, id=str(time.monotonic_ns()), mode=mode, development=self.development)
+            req = dict(space=space, id=str(time.monotonic_ns()), mode=mode, native=self.cli, development=self.development)
             self.save(self.home / 'lab-sdk-start.json', req)
             if mode != 'start':
                 self.wait(lambda: self.state().get('action') == req['id'], 'New tab ' + mode)

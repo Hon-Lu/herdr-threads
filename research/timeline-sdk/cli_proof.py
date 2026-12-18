@@ -77,6 +77,7 @@ class CLI(Worker):
             print('Terminal',c.read(t)[-500:])
             raise
         self.file = Path(c.env['HERDR_APP_HOME'])/'data'/'timeline-terminal-chat'/'sdk'/f'{t}-{pid}.json'
+        await_value(lambda:not self.read().get('starting'),'native startup completed',18)
         data = self.read()
         self.session = data['session']
         assert data['offline'] and data['harness']=='cli' and data['pid']==int(pid)
@@ -228,6 +229,27 @@ def run(c,service):
     native=home/'data'/'timeline-terminal-chat'/'native'
     bridge=next(b for b in native.glob('cli-*/bridge') if json.loads((b/'binding.json').read_text())['session']==w.session)
     assert native.is_relative_to(c.root) and c.root.name.startswith(c.session+'-')
+    # Repeated clears rotate the worker's mailbox even before the first turn.
+    for _ in range(2):
+        old=w.read()
+        c.send(w.address,'/clear',False)
+        def rebound():
+            try:
+                fresh=w.read()
+                return fresh['session']!=old['session'] and c.get(w.address)['labels']['timeline.session']==fresh['session']
+            except (FileNotFoundError,KeyError,PermissionError):
+                return False
+        await_value(rebound,'new binding',15)
+        fresh=w.read()
+        assert fresh['nativeId']!=old['nativeId'] and fresh['pid']==old['pid']
+        assert not fresh['turns'] and not fresh['queue'] and not fresh['receipts'] and not fresh.get('locked')
+        w.session=fresh['session']
+        w.issue('send',text='LAB_WOULD_REPLAY',accept=False,overrides=dict(session=old['session']))
+    w.issue('send',text='LAB_NEXT')
+    w.ready()
+    assert len(w.read()['turns'])==1 and w.read()['turns'][0]['answer']=='ACK_LAB_NEXT'
+    assert not any('LAB_WOULD_REPLAY' in p for p in service.prompts)
+    print('PASS consecutive native clears reject stale submissions and resume without a new process')
     bridge.rename(bridge.with_name('gone'))
     await_value(lambda:w.read().get('locked'),'lost plugin connection',20)
     assert 'terminal' in w.read()['nativeWait']

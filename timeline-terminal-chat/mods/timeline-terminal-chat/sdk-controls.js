@@ -49,11 +49,18 @@ function modes(c) {
       description: x.value === "acceptEdits" ? "Allow eligible edits" : x.description }));
 }
 
-function commands(c) {
-  return rows(c.commands).filter(x => named(x?.name)).map(x => ({
+const panelLabels = {
+  model: "Model and effort", effort: "Effort", permissions: "Permission rules", tasks: "Background tasks",
+  skills: "Skills", mcp: "MCP servers", usage: "Usage limits", config: "Settings", status: "Status", help: "Help",
+};
+
+function commands(c, native) {
+  const panels = native ? Object.keys(panelLabels).filter(name => rows(c.panels).includes(name)) : [];
+  return panels.map(name => ({ name, description: panelLabels[name], hint: "", source: "Claude Code" }))
+    .concat(rows(c.commands).filter(x => named(x?.name) && !panels.includes(x.name)).map(x => ({
     name: x.name, description: label(x.description), hint: label(x.argumentHint),
     skill: !!x.skill, source: x.skill ? "Skill" : x.name.startsWith("mcp__") ? "MCP" : "SDK",
-  }));
+  })));
 }
 
 // Only the current Claude Mod's whitelisted commands run from Timeline.
@@ -129,6 +136,8 @@ export function openSDK(view, kind, cx) {
       menu.at = Math.max(0, menu.items.findIndex(x => x.current));
       if (!menu.items.length) return;
     }
+  } else if (kind === "nativeControls" && view.sdkData.harness === "cli") {
+    menu.items = [{ name: "", description: "Live input" }, ...commands(c, true).filter(item => item.source === "Claude Code")];
   } else if (kind !== "sdkUsage" && kind !== "sdkTasks") return;
   view.menu = menu;
   view.menuJump = kind === "mode";
@@ -160,11 +169,11 @@ export function sdkStopTask(view, menu, target, cx) {
 export function sdkTyped(view, cx, path) {
   const c = controls(view);
   const query = !path && c && !view.images.length && !view.excerpt && menuOf(view.text());
-  if (query?.kind !== "slash" || query.inline || !c.commands?.length) {
+  if (query?.kind !== "slash" || query.inline || !(c.commands?.length || (view.sdkData.harness === "cli" && c.panels?.length))) {
     if (view.menu) view.closeMenu(cx);
     return;
   }
-  const list = commands(c);
+  const list = commands(c, view.sdkData.harness === "cli");
   const items = menuItems({ commands: list }, query.query, list.length);
   view.menu = { ...query, items, session: view.sdkData.session, total: list.length, at: 0 };
   view.menuJump = true;
@@ -175,6 +184,12 @@ export function sdkPick(view, index, cx, run = true) {
   const m = view.menu, c = controls(view);
   if (!m) return;
   const item = m.items[index];
+  if (m.kind === "nativeControls") {
+    if (!current(view, m) || !item || !view.sourceReady()) return;
+    view.closeMenu(cx);
+    view.openClaudePanel(cx, item.name);
+    return;
+  }
   if (m.kind === "model") return sdkChoose(view, m, "model", index, cx);
   if (m.kind === "mode") {
     const known = current(view, m) && sdkCanChange(view) && modes(c).some(x => x.value === item?.value && !x.current);
@@ -193,7 +208,7 @@ function completeCommand(view, m, item, cx, run) {
   view.closeMenu(cx);
   if (!c || !item || m.session !== view.sdkData.session || view.excerpt || view.images.length ||
       view.text() !== "/" + m.query || !view.sourceReady()) return false;
-  const latest = commands(c).find(x => x.name === item.name);
+  const latest = commands(c, view.sdkData.harness === "cli").find(x => x.name === item.name);
   if (!latest) return false;
   const send = run && !latest.hint && !item.hint;
   const value = "/" + item.name + (send ? "" : " ");
@@ -210,7 +225,8 @@ export function sdkEnter(view, cx) {
     if (!m.items.length) { view.closeMenu(cx); return false; }
     return !completeCommand(view, m, m.items[m.at], cx, true);
   }
-  if (m.kind === "model" && m.slider) sdkChoose(view, m, "effort", m.eff, cx);
+  if (m.kind === "nativeControls") sdkPick(view, m.at, cx);
+  else if (m.kind === "model" && m.slider) sdkChoose(view, m, "effort", m.eff, cx);
   else if (m.kind === "mode" || m.kind === "model") sdkPick(view, m.at, cx);
   else view.closeMenu(cx);
   return true;
@@ -221,6 +237,11 @@ export function sdkKey(view, key, cx) {
   const choosingMode = view.menu?.kind === "mode";
   if (view.menu && !choosingMode) return false;
   if (key !== "shift-tab" && !(choosingMode && key === "tab")) return false;
+  if (!view.menu && view.sdkData?.harness === "cli") {
+    cx.stop_propagation();
+    view.openClaudePanel(cx);
+    return true;
+  }
   if (!view.menu) openSDK(view, "mode", cx);
   const m = view.menu;
   if (m?.kind !== "mode") return false;

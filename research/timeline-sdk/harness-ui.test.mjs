@@ -65,7 +65,8 @@ function fixture() {
     await flush();
     await step();
   };
-  return {view,data,sent,writes,event,send,step,engine};
+  const submit=text=>{ view.setText(text,cx,[]); stack.dispatchSDK(view,cx,dir,{text}); };
+  return {view,data,sent,writes,event,send,submit,step,engine,flush};
 }
 
 test('CLI labels bind the designated worker on both hosts, independent of foreground and OSC changes',()=>{
@@ -364,4 +365,176 @@ test('SSH previews reuse only the exact staged bytes, redraw after a final reply
     assert.equal(reads.length,1);
     assert.equal(writes.length,2);
   }
+});
+
+test('Ctrl+V, file picker and drop reach the native image composer without switching panes',async()=>{
+  const {cx,flush}=client(), events=[];
+  const Timeline=timelineClass({View:class{},appHome:()=> 'C:/app',window:()=>({platform:'windows'}),
+    mkdir: async folder=>assert.equal(folder,dir),clipboardCommand:()=>['clipboard-test',[]],
+    exec:async cmd=>{assert.equal(cmd,'clipboard-test');return {code:0,stdout:'ok'};},
+    pickFiles:async()=>['C:/tmp/image.jpg']});
+  for (const machine of [null,'home']) {
+    const v=Object.assign(new Timeline(),{addr:address,machine,p:{sdk:true},sdkData:{harness:'cli',pictures:true,remoteV2:true},
+      sourceReady:()=>true,currentTarget:()=>()=>true,focusInput(){},images:[],
+      addImage(file){this.images.push(file);events.push(file);}});
+    v.pasteImage(cx);
+    await flush();
+    assert.match(v.images[0],/paste-.*\.png$/);
+    v.dropped(['C:/tmp/drop.JPEG'],cx);
+    v.attach(cx);
+    await flush();
+    assert.deepEqual(v.images.slice(1),['C:/tmp/drop.JPEG','C:/tmp/image.jpg']);
+    v.dropped(['a.png','b.png'],cx);
+    assert.match(v.note,/up to four/);
+    assert.equal(v.images.length,3);
+    assert.ok(!v.sdkPrompt);
+  }
+  assert.equal(events.length,6);
+});
+
+test('SSH picture return and rejection restore only the current view’s original client tokens',async()=>{
+  for (const queued of [true,false]) {
+    const {view,cx,flush}=client();
+    const nativeId=randomUUID(), session=randomUUID(), uuid=randomUUID(), original='C:/tmp/local.png';
+    const data={v:1,session,nativeId,harness:'cli',pictureMode:'reference',pictures:true,remoteText:true,
+      remoteV2:true,remoteMachine:'home',remoteRoute:JSON.stringify({home:'D:/host'}),address,pid,offline:true,
+      revision:1,sequence:0,queue:[],queuePaused:false,turns:[],state:queued?'working':'idle'};
+    if (queued) data.turns.push({uuid:randomUUID(),role:'user',text:'work',answer:'',at:100,status:'running'});
+    Object.assign(view,{addr:'home/'+address,machine:'home',sdkData:data,images:[original]});
+    let snapshot=data;
+    const stack=controller({
+      readTextFile(){},exec(){},writeTextFile(){},async mkdir(){},async writeFile(){},async unlink(){},
+      readRemoteSDK:async()=>snapshot,
+      async readFile(file){
+        assert.equal(file,original);
+        return Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJYkAAAAASUVORK5CYII=','base64');
+      },
+      async postRemoteSDK(io,path,machine,destination,d,wire,ready,mark){
+        mark();
+        snapshot=structuredClone(d);
+        snapshot.revision++;
+        snapshot.sequence++;
+        snapshot.receipt={accepted:true,id:wire.id,sequence:wire.sequence};
+        if (wire.type==='remove') { snapshot.queue=[]; return; }
+        const row={text:wire.text,images:['D:/not-a-client-path.png'],role:'user',uuid,at:200};
+        if (queued) {
+          snapshot.queue.push(row);
+          snapshot.receipt.queued=uuid;
+        } else {
+          snapshot.turns.push({...row,status:'rejected',answer:''});
+          snapshot.receipt.uuid=uuid;
+        }
+      },
+    });
+    const submit=async opts=>{
+      stack.dispatchSDK(view,cx,dir,opts);
+      await flush();
+      await stack.stepSDK(view,cx,dir,view.addr,pid,()=>true,{session,pid});
+    };
+    await submit({text:'[Image 1]'});
+    if (queued) {
+      assert.ok(view.sdkImageDrafts.has(uuid));
+      await submit({action:'restore',item:snapshot.queue[0]});
+    }
+    assert.equal(view.text(),'[Image 1]');
+    assert.deepEqual(view.images,[original]);
+  }
+});
+
+import * as sheet from '../../threads/mods/timeline-terminal-chat/native-panel.js';
+
+function panelClient(remote=false) {
+  const opened=[], closed=[], dispatched=[];
+  const layout={active:'timeline'}, host={tab:'tab1',visible:true};
+  const data={harness:'cli',session:randomUUID(),address,pid,turns:[{uuid:'turn1'}],state:'working',
+    nativeWait:'Review permissions in Claude Code.',nativeWaitId:1,...(remote?{remoteMachine:'home'}:{})};
+  const Timeline=timelineClass({...sheet,View:class{},activeTab:()=>host.tab,window:()=>host,
+    layout:()=>layout,findNode:node=>node,openOverlay:spec=>String(opened.push(spec)),closeOverlay:id=>closed.push(id),
+    appHome:()=>'C:/app',dispatchSDK:(_view,_cx,_dir,cmd)=>dispatched.push(cmd)});
+  const view=Object.assign(new Timeline(),{where:{follow:'threads.chat',stack:'view',child:'timeline'},
+    addr:(remote?'home/':'')+address,sess:{id:data.session,pid},sdkData:data,sourceReady:()=>true});
+  const cx={notify(){}};
+  return {opened,closed,dispatched,view,host,data,cx,sync:()=>view.syncClaudePanel(data,cx)};
+}
+
+test('local and SSH reviews wait for search and preview, open once per request and close after a peer responds',()=>{
+  for(const remote of [false,true]){
+    const {view,opened,closed,data,host,sync}=panelClient(remote);
+    view.search={}; sync();
+    view.search=null; view.preview={}; sync();
+    view.preview=null; host.visible=false; sync();
+    assert.equal(opened.length,0);
+    host.visible=true; sync(); sync();
+    assert.equal(opened.length,1);
+    const [bar,body]=opened[0].layout.children;
+    assert.equal(body.content.terminal,view.addr);
+    assert.equal(bar.content.props.panel.session,data.session);
+    assert.equal(bar.content.props.panel.title,'Review permission');
+    view.claudePanel=null; // The user hid the window. This is not a permission decision.
+    sync();
+    assert.equal(opened.length,1);
+    data.nativeWaitId++; sync();
+    assert.equal(opened.length,2);
+    data.nativeWait='Answer Claude in Claude Code.'; data.nativeWaitId++; sync();
+    assert.deepEqual(closed,['2']);
+    assert.equal(opened[2].layout.children[0].content.props.panel.title,'Choose a response');
+    delete data.nativeWait; sync();
+    assert.deepEqual(closed,['2','3']);
+    assert.equal(view.claudePanel,null);
+  }
+});
+
+test('panels are bound to the active tab, full address, PID and session, including during startup',()=>{
+  for(const change of [p=>p.host.tab='other',p=>p.data.pid++,p=>p.data.session=randomUUID(),
+      p=>p.data.remoteMachine='away',p=>p.data.locked=true,p=>p.view.sourceReady=()=>false]){
+    const p=panelClient(true);
+    p.sync(); change(p); p.sync();
+    assert.deepEqual(p.closed,['1']);
+    assert.equal(p.view.claudePanel,null);
+  }
+  const p=panelClient();
+  p.data.starting=p.data.locked=true;
+  p.sync();
+  assert.equal(p.opened[0].layout.children[0].content.props.panel.title,'Connect to Claude');
+  p.data.starting=false; p.sync();
+  assert.deepEqual(p.closed,['1']);
+});
+
+test('live input stays for this turn only, and menu actions never submit drafts or inject keys',()=>{
+  const {view,data,dispatched,cx,opened,closed,sync}=panelClient();
+  delete data.nativeWait;
+  view.openClaudePanel(cx,'model');
+  assert.deepEqual(dispatched,[]);
+  view.openClaudePanel(cx);
+  sync(); sync();
+  assert.equal(opened.length,1);
+  assert.deepEqual(closed,[]);
+  data.turns.push({uuid:'turn2'}); sync();
+  assert.deepEqual(closed,['1']);
+  data.state='idle';
+  view.openClaudePanel(cx,'model');
+  assert.deepEqual(dispatched,[{action:'panel',item:'model'}]);
+  data.nativePanel='model'; sync(); sync();
+  assert.equal(opened.length,2);
+  delete data.nativePanel; sync();
+  assert.deepEqual(closed,['1','2']);
+});
+
+
+test('Enter before a remote receipt keeps the next draft and never guesses a queue target',async()=>{
+  const {view,step,submit,flush,writes}=fixture();
+  await step();
+  submit('first');
+  await flush();
+  assert.ok(view.sending);
+  submit('second');
+  assert.equal(view.text(),'second');
+  assert.match(view.note,/previous receipt/);
+  await step();
+  assert.equal(view.note,null);
+  assert.equal(view.text(),'second');
+  assert.equal(writes.length,1);
+  submit(view.text());
+  await flush();
+  assert.deepEqual(writes.map(r=>r.type),['send','queue']);
 });

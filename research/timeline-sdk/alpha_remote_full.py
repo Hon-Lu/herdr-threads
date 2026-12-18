@@ -87,7 +87,7 @@ class Remote:
 
     def stage(self, r, picture=None):
         ticket = self.local/f"sdk-out-{r['id']}.json"
-        profile = {key:self.data[key] for key in ('remoteV2','pictures','harness') if key in self.data}
+        profile = {key:self.data[key] for key in ('remoteV2','pictures','harness','pictureMode') if key in self.data}
         ticket.write_text(json.dumps(dict(machine=self.machine,address=self.target,route=self.route,
                                           key=self.data['remoteKey'],profile=profile,req=r)),encoding='utf8')
         photo = self.local/'sdk'/f"{r['session']}-{r['id']}-0.png"

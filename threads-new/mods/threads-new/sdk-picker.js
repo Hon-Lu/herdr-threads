@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { icon } from "./model.js";
-import { changeOption, selectSession, sessionLabel } from "./sdk-launch.js";
+import { selectSession, sessionLabel } from "./sdk-launch.js";
 
 export function sdkPicker(view, t) {
   const sdk = view.sdk;
@@ -41,23 +41,10 @@ export function sdkPicker(view, t) {
       .child(line(sdk.sessions.length ? "Close the original Claude session before resuming it here."
         : "No Claude sessions found in this folder.", t.muted));
   }
-  const option = (name, label, tip) => view.toggle(t, "sdk-" + name, sdk[name], label, tip,
-    (_e, cx) => { changeOption(sdk, name); cx.notify(); });
   return pane
     .child(h_flex().items_center().gap(8).child(icon("bot", 15, t.accent))
       .child(line("Claude  ·  Haiku  ·  Low", t.foreground)).child(div().flex_1())
       .child(line(offline ? "Offline fixture" : "Live  ·  Uses your Claude account", offline ? t.muted : t.working)))
-    .when(sdk.runtime.cli, p => p.child(h_flex().items_center().gap(6)
-      .child(view.chip(t, "sdk-native", !!sdk.cli, "Claude Code", (_e, cx) => {
-        if (!sdk.cli) changeOption(sdk, "cli");
-        cx.notify();
-      }).tooltip("Use the official CLI in Herdr on desktop and mobile"))
-      .child(view.chip(t, "sdk-managed", !sdk.cli, "SDK", (_e, cx) => {
-        if (sdk.cli) changeOption(sdk, "cli");
-        cx.notify();
-      }).tooltip("Review tools and attachments directly in Timeline"))
-      .child(div().flex_1())
-      .child(line(sdk.machine ? "SSH  ·  " + sdk.machine : "Local", t.muted))))
     .child(div().text_size(12).text_color(t.muted).truncate().tooltip(sdk.folder).child(sdk.folder))
     .child(view.opener(t, "sdk-sessions", "Resume a Claude Code or Timeline session in this folder", [
       icon("history", 14, t.muted),
@@ -65,19 +52,9 @@ export function sdkPicker(view, t) {
         .child(sdk.resume ? sdk.resume.title || sessionLabel(sdk.resume) : "New session"),
       line(sdk.resume ? sessionLabel(sdk.resume) : "Resume · " + sdk.sessions.length, t.accent),
     ], (_e, cx) => { sdk.history = true; cx.notify(); }))
-    .when(sdk.cli, p => p
-      .child(line("Share the native Claude terminal with Herdr Mobile.", t.foreground))
-      .child(line("Claude manages history, project settings, tools and approvals. Only use trusted projects.")))
-    .when(!sdk.cli, p => p.child(h_flex().gap(16).flex_wrap()
-      .child(sdk.resume ? line("Resume in Timeline", t.accent) : option("save", sdk.machine ? "Save on host" : "Save locally",
-        "Keep conversation history on the computer running Claude"))
-      .child(option("develop", "Tools", "Review file operations and shell commands in Timeline"))
-      .child(option("peers", "HC messages", "Terminal input from other agents can send prompts and use your plan"))))
-    .when(sdk.develop, p => p.child(h_flex().gap(16).flex_wrap()
-      .child(option("trusted", "Project settings", "Trust the project settings and skills in this folder"))
-      .when(sdk.trusted, r => r.child(option("mcp", "MCP servers", "Use only servers from sources you trust")))))
-    .when(sdk.develop, p => p.child(line(sdk.trusted
-      ? "Only open trusted projects. Settings and hooks can run code."
-      : "Tools can edit files and run commands.", t.muted)))
-    .when(sdk.peers, p => p.child(line("Other terminals can send prompts and consume usage.", t.working)));
+    .child(h_flex().gap(7).items_center()
+      .child(icon("terminal", 14, t.accent))
+      .child(line("Claude Code  ·  Desktop + Herdr Mobile", t.foreground))
+      .child(div().flex_1()).child(line(sdk.machine ? "SSH  ·  " + sdk.machine : "Local", t.muted)))
+    .child(line("Only open trusted projects. Claude uses this folder’s settings, hooks and tools."));
 }

@@ -463,7 +463,7 @@ same thing on an Agents card, a details-card row, a Mentions row and a Go to res
 
 ### Conversation view
 
-Threads uses Timeline for dedicated Claude Code or SDK launches. Leave every ordinary CLI tab in Herdr's
+Threads uses Timeline for dedicated Claude Code launches. Leave every ordinary CLI tab in Herdr's
 native terminal, even if saved layout preferences or a previous selection name a chat view.
 The header and Ctrl+Shift+K (`threads-header.chat`) toggle a supported worker between
 Timeline and its terminal. Peek and the panel keep showing the terminal.
@@ -473,66 +473,42 @@ The two standalone conversation mods below keep their own CLI support.
   `threads-header` by `install.ps1`. Hide the switch for an ordinary CLI.
 - **Stack.** `view` holds `main` and `timeline`. The header guards the `threads.chat` mapping.
   F11 hides the stack while Files is expanded. The details card floats over the stack.
-- **Native Claude Code.** From **New tab → Timeline → Claude Code**, launch a native
-  terminal with a private per-launch Mod. Match the terminal labels, host, PID and session
-  heartbeat. The actual foreground still belongs to Claude and its tools. Only the Mod
-  projects messages, streaming text and tool events into this view. Only the native terminal
-  accepts permissions, interactive questions and model changes. Offer **Open terminal** on
-  the same tab. A phone attached to the original Herdr terminal can operate it independently.
-  If the stream is lost, disable submissions, keep the terminal available and never retry an
-  uncertain message. Leave normal Claude tabs and the user's plugin settings alone.
-- **SDK experiment.** A local `timeline-sdk` worker opts into Timeline only. Verify the
-  foreground Node PID, terminal address and worker session. Read its local projection and
-  send one request at a time through the session mailbox. Never infer user input from the
-  terminal screen, run CLI commands or use the CLI queue here. Keep search and reading
-  settings. The footer identifies the SDK and marks an offline fixture explicitly.
-  With the runtime configured, offer **Timeline** in **New tab** for an existing
-  local or configured SSH space. Default to **SDK**. Offer Claude's native sessions for that folder with a title, time and short ID.
-  Close the previous client before resuming. Reset permissions when the selection changes.
-  Keep project settings under Tools and MCP under project
-  settings. A foreground launch opens Timeline. A background launch keeps focus.
-  File attachments insert project-relative references. Pictures are explicit image
-  blocks. Only turn file references verified by successful file tools into links.
-  Load older pages for scrolling and search without sending them to the model.
-  While the worker is busy, Enter queues a message. The pencil returns it to the draft.
-  For a user turn, Ctrl+Enter can steer with plain text. Match the SDK's own
-  turn IDs, including when an interruption arrives before the next response.
-  Keep dynamic model, effort, mode, command, task and usage information local to the
-  selected worker. Only expose the capabilities it publishes. In development mode
-  review file changes, searches, shell commands, sub-agents, questions and MCP requests
-  in Timeline. Never infer consent from a terminal message or from another tab.
-  Show background jobs in the footer. Match completion reports to their originating
-  runs and keep them distinct from user input. A stopped job can still report back.
-  Stop pauses queued work until Resume. A failed provider call locks new sends but
-  queued drafts can still be retrieved. Pictures come from explicit composer tokens.
-  With `--files`, show the full path and the requested read range or file changes above
-  the composer. Mark Edit and Create with a gold left rule. Put removed lines above
-  added lines, with minus and plus signs on red and green backgrounds. Show replacement
-  scope or line count beside the filename, below the path in narrow panes. Keep Stop
-  on the left and Deny and Allow once on the right.
-  For `--shell` show the exact command and working directory.
-  Only a current card can allow a single operation. Terminal messages never authorize it.
-  With `--save`, new sessions persist under Claude's native ID. Resume uses the same ID
-  for CLI and SDK histories. Use a matching display cache when available, otherwise rebuild
-  the view from SDK messages. Keep unfinished exchanges historical. Never restore old
-  grants or send old prompts, commands or queued drafts.
-- **Remote SDK experiment.** Require a dedicated `timeline-sdk-remote` worker and a local
-  machine entry. Read its state on that host, check the PID and session, and deliver
-  commands through Herdr Core. Scope approval cards and pictures to that host and session.
-  Allow explicit PNG/JPEG upload only in SDK mode. Keep non-image paths on their original
-  machine. Remote views show at most 120 recent turns. Keep older SDK pages on the host.
-  A legacy text worker cannot acquire these permissions. Treat a matching worker receipt as confirmation. Preserve the
-  selected address through a temporary disconnect and never replay uncertain sends.
-  Show incoming terminal reports as peer rows when the operator enabled peer input.
-  Reopen saved sessions on the same host with new command credentials and no pending work.
-  See [the lab](../research/timeline-sdk/#timeline-alpha) for limitations.
+- **Native Claude Code.** **New tab → Timeline** always starts one native process with a
+  per-launch Mod. Use the SDK only to list and read saved sessions. For Resume show the
+  folder, time and short ID. Require a fresh launch after closing the previous writer.
+  Never replay historical prompts, queued commands or approvals. A foreground launch opens
+  Timeline. A background launch keeps focus. A verified native clear, resume or branch
+  rotates the mailbox and drops the previous conversation's command rights. Never move
+  a draft or queued action into another conversation.
+- **Live state.** Bind the full terminal address, labels, PID, session and heartbeat.
+  The Mod projects text, tool activity, agent tasks, usage, model and permission state.
+  Show a bounded change preview only for a successful path-matched Write or Edit.
+  Keep unchanged context and original file bodies out of the event stream.
+  Keep the actual foreground identity and the user's plugin settings intact. Send through
+  the session mailbox. Check receipts before reporting success. Enter queues while busy,
+  Ctrl+Enter steers plain text. Stop holds the queue. Preserve recoverable drafts.
+- **Interaction.** Mount the original terminal in a temporary Herdr window above Timeline
+  for native approvals and questions. Defer while searching or previewing a picture.
+  Recheck the tab, terminal, process and session while open. Dismissal hides the current
+  request without authorizing it. Close on resolution, including an answer from mobile.
+  Controls offers only advertised native panels plus Live input. Preserve the composer.
+  Never infer consent or dialog state from screen text. No simulated keys or tab switch.
+  If event delivery becomes uncertain, block submissions and leave the terminal reachable.
+- **Pictures and history.** Stage explicit PNG/JPEG attachments on the Claude host. Reference
+  the copies in the same prompt for Claude's Read tool. Keep remote paths off the local
+  filesystem. Scope previews and pages to the correct session. Read older pages for search
+  and scrolling. Show an omission notice when history exceeds the display budget.
+- **Remote.** Pin the route, machine, address, PID, session and public key. Deliver commands
+  through Herdr Core. A temporary disconnect must never replay a submission. Require the
+  matching receipt. Refresh the receiver path after upgrading the host runtime.
+  See [runtime setup](../research/timeline-sdk/#timeline-alpha) and [SSH](../research/timeline-sdk/remote.md).
 
 ### Standalone conversation mods
 
 The remaining CLI behavior applies to standalone mods and layouts that embed them.
 Both use `threads/claude-session/attached.js` for attached Claude Code sessions and
 `threads/claude-usage/` for the optional status line relay. Keep the relay and its
-backup reachable while enabled. The SDK worker receives its own usage events.
+backup reachable while enabled. Dedicated Timeline tabs use native Claude Mod usage events.
 
 ### Timeline - Terminal Chat
 
@@ -1441,7 +1417,7 @@ projects. It leans on what Claude Code does itself instead of doing it again.
 - `keys.json` (`layout:threads`): Ctrl+Shift+T New tab, Ctrl+Shift+G Go to, Ctrl+Shift+M
   Mentions (`threads-header.mentions`), Ctrl+Shift+D details card, Ctrl+Shift+J side panel, Ctrl+Shift+Up/Down tabs,
   Ctrl+Shift+[ / ] panel tabs, F11 expand Files (`threads-header.expand`), Ctrl+Shift+K Timeline or
-  diagnostic terminal for an SDK worker (`threads-header.chat`).
+  the native terminal for a Timeline session (`threads-header.chat`).
 - Mods: `threads-sidebar` (list, rail, brand; owns the icons in `icons/`, lucide, ISC),
   `threads-header`, `threads-details`, `threads-panel` (strip and watch bar),
   `threads-agents`, `threads-new`, `threads-menu`, `threads-pane` (clone of `pane`),

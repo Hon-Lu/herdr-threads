@@ -1,6 +1,6 @@
 // SDK remote transport. Routes are local configuration, never taken
 // from an agent, its output, a remote snapshot or a terminal title.
-import { postSDK, readSDK } from "./sdk.js";
+import { postSDK, readSDK, isNativePanel } from "./sdk.js";
 import { picturePaths, positioned } from "./sdk-images.js";
 
 function requireTarget(ok) {
@@ -45,7 +45,7 @@ function sameWorker(a, b) {
   return a.address === b.address && a.pid === b.pid && a.session === b.session &&
     a.remoteKey === b.remoteKey && a.nativeId === b.nativeId && a.offline === b.offline &&
     a.remoteV2 === b.remoteV2 && a.harness === b.harness && a.files === b.files &&
-    a.shell === b.shell && a.develop === b.develop && a.pictures === b.pictures && a.cwd === b.cwd &&
+    a.shell === b.shell && a.develop === b.develop && a.pictures === b.pictures && a.pictureMode === b.pictureMode && a.cwd === b.cwd &&
     a.projectSettings === b.projectSettings && a.mcpEnabled === b.mcpEnabled;
 }
 
@@ -68,7 +68,7 @@ export async function readRemoteSDK(io, dir, machine, address, pid, previous) {
     requireTarget(data.turns.every(r => textOnly(r) && (!r.restored || (data.nativeId &&
       (r.status === "done" || r.status === "interrupted")))) && (data.queue ?? []).every(textOnly));
   } else if (data.harness === "cli") {
-    requireTarget(data.approval == null && !data.pictures);
+    requireTarget(data.approval == null && (!data.pictures || data.pictureMode === "reference"));
   }
   if (previous?.session === data.session) requireTarget(prior && sameWorker(data, prior));
   return data === prior ? prior : { ...data, remoteMachine: machine, remoteRoute: key };
@@ -79,7 +79,7 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 const requestFields = {
   send: ["text", "formats"], queue: ["uuid", "text", "formats"], stop: ["uuid"],
   remove: ["uuid"], resume: ["uuid"], steer: ["uuid", "text"],
-  configure: ["change"], decide: ["uuid", "approval", "toolId", "allow", "answers"],
+  panel: ["panel"], configure: ["change"], decide: ["uuid", "approval", "toolId", "allow", "answers"],
 };
 
 // Validate shape before relay and again after opening on the owning host.
@@ -95,13 +95,15 @@ export function remoteCommand(req, profile = {}) {
     Number.isSafeInteger(req.pid) && req.pid > 0 && Number.isSafeInteger(req.sequence) && req.sequence > 0 &&
     typeof req.session === "string" && uuid.test(req.session) &&
     Number.isSafeInteger(req.at) && Math.abs(Date.now() - req.at) <= 15000);
+  if (req.type === "panel") requireTarget(v2 && profile.harness === "cli" && isNativePanel(req.panel));
   if (req.type === "steer") requireTarget(v2);
   if (req.type === "send" || req.type === "queue" || req.type === "steer")
     requireTarget(typeof req.text === "string" && req.text.trim() && req.text.length <= 8192 &&
       !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(req.text));
   if (requestFields[req.type].includes("uuid")) requireTarget(typeof req.uuid === "string" && uuid.test(req.uuid));
   if (req.formats !== undefined) {
-    requireTarget(advanced && profile.pictures === true && positioned(req.text, picturePaths("", req).length));
+    const refs = v2 && profile.harness === "cli" && profile.pictureMode === "reference";
+    requireTarget((advanced || refs) && profile.pictures === true && positioned(req.text, picturePaths("", req).length));
   }
   if (req.type === "configure") {
     requireTarget(advanced && req.change && typeof req.change === "object" && Object.keys(req.change).length === 1);
@@ -132,9 +134,9 @@ export async function postRemoteSDK(io, dir, machine, address, data, req, curren
     // A single-use local handoff keeps the prompt out of command lines. The
     // relay invokes hc only for the operator-pinned machine, with encrypted stdin.
     const path = dir + "/sdk-out-" + req.id + ".json";
-    const { remoteV2, harness, pictures } = data;
+    const { remoteV2, harness, pictures, pictureMode } = data;
     await io.write(path, JSON.stringify({ machine, address, route, key: data.remoteKey,
-      profile: { remoteV2, harness, pictures }, req }), null);
+      profile: { remoteV2, harness, pictures, pictureMode }, req }), null);
     try {
       requireTarget(current());
       // A restart may have occurred while the App was writing the local file.

@@ -5,7 +5,6 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import {verifyRuntime, versions} from './launcher.mjs';
 import {pluginFiles} from './cli-worker.mjs';
@@ -38,13 +37,14 @@ async function smoke(config, release) {
   }
   const require = createRequire(path.join(config.sdkRoot,'package.json'));
   const sdk = await import(pathToFileURL(require.resolve('@anthropic-ai/claude-agent-sdk')).href);
-  if (typeof sdk.query !== 'function' || typeof sdk.getSessionMessages !== 'function' || typeof sdk.listSessions !== 'function')
-    throw Error('Missing Agent SDK entry points');
-  const worker = path.join(release,'research','timeline-sdk','alpha.mjs');
-  // --list exits before SDK startup, without an account or model request.
-  execFileSync(config.node,[worker,'--list','--app-home',config.home,'--sdk-root',config.sdkRoot],{
-    cwd:release,windowsHide:true,stdio:['ignore','ignore','pipe'],timeout:10000,
-  });
+  if (typeof sdk.getSessionMessages !== 'function' || typeof sdk.listSessions !== 'function')
+    throw Error('Missing read-only session APIs');
+  const dir = path.join(release,'research','timeline-sdk');
+  // Exercise the installed dependency graph and read-only API. No Claude
+  // process, credentials or model are needed to verify the installation.
+  for (const part of ['launcher.mjs','cli-worker.mjs','remote-inbox.mjs'])
+    await import(pathToFileURL(path.join(dir,part)).href);
+  await sdk.listSessions({dir:release,limit:1});
 }
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -82,7 +82,17 @@ async function setup() {
     dir(runtime);
     fs.mkdirSync(release,{mode:0o700});
     // Keep the original import tree. No source checkout is needed after setup.
-    copySources(source,path.join(release,'research','timeline-sdk'),/\.mjs$/);
+    const worker = path.join(release,'research','timeline-sdk');
+    // The old headless engine exists only in the disposable regression lab.
+    // A production installation runs a single, native Claude process.
+    if (config.fixture) copySources(source,worker,/\.mjs$/);
+    else {
+      dir(worker);
+      for (const part of ['channel','cli-pictures','cli-state','cli-worker','environment','launcher',
+        'native-history','pending','pictures','remote-inbox','saved','ssh-deliver','terminal']) {
+        fs.copyFileSync(path.join(source,part+'.mjs'),path.join(worker,part+'.mjs'),fs.constants.COPYFILE_EXCL);
+      }
+    }
     for (const part of pluginFiles) {
       const dest=path.join(release,'research','timeline-sdk','claude-mod',part);
       dir(path.dirname(dest));

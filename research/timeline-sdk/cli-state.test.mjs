@@ -23,6 +23,76 @@ function setup(rows) {
   return {send,posted,data,event,advance,state};
 }
 
+test('native panels do not stage a message or answer an approval, even when held open',()=>{
+  const {send,posted,event,advance,data}=setup();
+  for (const fields of [{panel:'exit'},{panel:'model',args:'change'},{panel:'model',text:'change'}])
+    assert.equal(send('panel',fields).accepted,false);
+  assert.equal(send('panel',{panel:'model'}).accepted,true);
+  assert.equal(posted.length,1);
+  assert.equal(posted[0].panel,'model');
+  assert.equal(posted[0].text,undefined);
+  assert.equal(data.nativePanel,'model');
+  assert.equal(data.turns.length,0);
+  assert.equal(send('send',{text:'race'}).accepted,false);
+  event('session.state',{status:'waiting',waitingFor:'dialog open'});
+  const first=data.nativeWaitId;
+  assert.ok(first>0);
+  event('heartbeat');
+  advance(40000);
+  assert.equal(data.nativeWaitId,first);
+  assert.equal(data.locked,false);
+  event('receipt',{id:posted[0].id,ok:true});
+  event('session.state',{status:'idle'});
+  assert.equal(data.nativePanel,undefined);
+  assert.equal(data.nativeWait,undefined);
+  event('session.state',{status:'waiting',waitingFor:'permission prompt'});
+  assert.ok(data.nativeWaitId>first);
+  const second=data.nativeWaitId;
+  assert.equal(send('panel',{panel:'permissions'}).accepted,false);
+  event('session.state',{status:'busy'});
+  event('session.state',{status:'waiting',waitingFor:'permission prompt'});
+  assert.ok(data.nativeWaitId>second);
+  event('session.state',{status:'idle'});
+  assert.equal(send('panel',{panel:'tasks'}).accepted,true);
+  event('receipt',{id:posted[1].id,ok:false,reason:'Unavailable'});
+  assert.equal(data.notice,'Unavailable');
+  assert.equal(data.nativePanel,undefined);
+  assert.equal(data.locked,false);
+  assert.equal(data.turns.length,0);
+});
+
+test('session metadata can change without discarding the original skill catalog',()=>{
+  const {data,event}=setup();
+  event('session.metadata',{model:'claude-haiku-5-5[1m]',panels:['exit','tasks','model','tasks'],commands:[
+    ...Array.from({length:200},(_,i)=>({name:'cmd'+i})),{name:'model'},{name:'mcp'},{name:'skills'}]});
+  event('session.metadata',{permissionMode:'acceptEdits',mcp:[{name:'a',status:'connected'}]});
+  assert.equal(data.controls.model,'claude-haiku-5-5[1m]');
+  assert.deepEqual(data.controls.panels,['tasks','model']);
+  assert.equal(data.controls.commands.at(-1).name,'cmd199');
+  assert.equal(data.controls.mode,'acceptEdits');
+  assert.equal(data.controls.mcp[0].status,'connected');
+});
+
+test('a completed task and a resumed run sharing an id never exchange their status',()=>{
+  const {data,event}=setup();
+  event('task.start',{id:'worker',run:'first',kind:'agent',description:'first'});
+  event('task.start',{id:'worker',run:'next',kind:'agent',description:'second'});
+  event('task.status',{id:'worker',run:'first',status:'completed'});
+  assert.equal(data.controls.tasks.length,1);
+  assert.equal(data.controls.tasks[0].status,'running');
+  event('task.status',{id:'worker',run:'next',status:'failed'});
+  event('task.status',{id:'worker',run:'next',status:'running'});
+  assert.equal(data.controls.tasks[0].status,'failed');
+  const text='<task-notification>Example</task-notification>';
+  for (const origin of ['composer','task-notification']) {
+    event('prompt.submit',{origin,text});
+    event('turn.start',{turnId:origin,text});
+    event('turn.complete',{turnId:origin,answer:'done'});
+  }
+  assert.deepEqual(data.turns.map(row=>row.text),[text,'Background task update']);
+  assert.deepEqual(data.turns.map(row=>row.role),['user','note']);
+});
+
 test('a late terminal event does not steal a matched desktop turn or delete earlier replies',()=>{
   const {data,posted,event,send}=setup();
   send('send',{text:'same'});

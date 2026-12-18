@@ -43,7 +43,8 @@ function prompt(raw) {
   const text = raw.trim();
   if (!text || /^<(?:system-reminder|local-command-caveat|artifact-content-authored-by-others|user-prompt-submit-hook)\b/.test(text) ||
       (text.startsWith('[Image: source: ') && text.split('\n').every(s => /^\[Image: source: .+\]$/.test(s.trim())))) return null;
-  if (/^\[Request interrupted by user[^\]]*\]$/.test(text)) return {interrupted:true};
+  if (/^\[Request interrupted by user[^\]]*\]$/.test(text))
+    return {interrupted:true,tool:text==='[Request interrupted by user for tool use]'};
   if (/^Base directory for this skill:/.test(text)) return {skillBody:true};
   if (text.startsWith('This session is being continued from a previous conversation that ran out of context.'))
     return {role:'note',text:'Conversation compacted'};
@@ -61,7 +62,10 @@ function prompt(raw) {
     if (['model','resume','compact','clear','context','login','logout','cost'].includes(name))
       return {role:'note',text:'Terminal · /'+name};
     const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1]?.trim();
-    return {role:'user',text:'/'+name+(args ? ' '+args : '')};
+    // The SDK can hide the skill body in interactive histories. Preserve
+    // the badge only for the paired skill envelope Claude itself emitted.
+    const skill = /^<command-message>([^<\n]+)<\/command-message>\s*<command-name>/.exec(text)?.[1];
+    return {role:'user',text:'/'+name+(args ? ' '+args : ''),skill:skill===name ? name : undefined};
   }
   return {role:'user',text:raw};
 }
@@ -123,6 +127,10 @@ export function projectHistory(messages, sessionId) {
       if (line.interrupted) {
         if (current) {
           current.status = 'interrupted';
+          // A declined tool returns an error block just before Claude's
+          // tool-specific interruption. No command output or locale text is needed.
+          const last = current.tools?.at(-1);
+          if (line.tool && last?.status === 'error' && last.offset === current.answer.length) last.status = 'denied';
           for (const op of current.tools ?? []) if (op.status === 'unknown') op.status = 'interrupted';
           current = null;
         }
@@ -133,6 +141,7 @@ export function projectHistory(messages, sessionId) {
         begin(m,'note','Conversation compacted');
       } else if (!m.isMeta && !m.isVisibleInTranscriptOnly) {
         begin(m,line.role,line.text);
+        if (line.skill) current.skill = line.skill;
       }
       continue;
     }

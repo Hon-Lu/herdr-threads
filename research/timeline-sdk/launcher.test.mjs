@@ -17,7 +17,7 @@ const key = 'a'.repeat(64);
 const session = {id:randomUUID(), at:Date.now(), title:'Shipping SDK', ready:true};
 const space = {id:'sp123'};
 const place = target('thread',space,'D:\\My workspace\\$safe & test');
-const setup = () => ({...place,runtime:env,ready:true,key,sessions:[session]});
+const setup = () => ({...place,runtime:{...env,fixture:true},ready:true,key,sessions:[session]});
 
 test('local SDK tabs require a known project and a shell-safe executable', () => {
   assert.deepEqual(place,{space:'sp123',folder:'D:\\My workspace\\$safe & test'});
@@ -34,7 +34,7 @@ test('local SDK tabs require a known project and a shell-safe executable', () =>
 
 test('probe is read-only and binds its result to this local runtime and project', async () => {
   const sdk = setup();
-  const response = {key,release:marker.release,fixture:false,sessions:[session,{id:'not-uuid'}]};
+  const response = {key,release:marker.release,fixture:true,sessions:[session,{id:'not-uuid'}]};
   const checked = await inspect(sdk,async (exe,args,options)=>{
     assert.equal(exe,node);
     assert.deepEqual(args,[env.script,'--probe']);
@@ -43,7 +43,7 @@ test('probe is read-only and binds its result to this local runtime and project'
     return {code:0,stdout:JSON.stringify(response)};
   });
   assert.deepEqual(checked,{key,sessions:[session],ready:true});
-  for (const change of [{release:randomUUID()},{fixture:true},{key:'--enable'},{sessions:null}])
+  for (const change of [{release:randomUUID()},{fixture:false},{key:'--enable'},{sessions:null}])
     await assert.rejects(()=>inspect(sdk,async()=>({code:0,stdout:JSON.stringify({...response,...change})})));
   await assert.rejects(()=>inspect(sdk,async()=>({code:1})));
   assert.deepEqual(sdkTab(sdk,place,false),{...place,name:'Claude SDK',argv:[node,env.script,'--run',key],focus:true});
@@ -95,8 +95,12 @@ test('opening a saved session clears inherited privileges and rejects stale deci
   assert.deepEqual(sdkTab(sdk,place,true).argv.slice(4),[]);
   const cfg = {fixture:false,claude:'C:/bin/claude.exe',sdkRoot:'C:/Program Files/SDK'};
   const args = {run:key,resume:session.id};
-  assert.deepEqual(workerArgs(cfg,home,args,key),['--live','--sdk-root',cfg.sdkRoot,'--claude',cfg.claude,
-    '--app-home',home,'--resume',session.id]);
+  assert.throws(()=>workerArgs(cfg,home,args,key), /Claude Code/);
+  assert.deepEqual(workerArgs({...cfg,cli:true},home,{...args,cli:true},key),[]);
+  assert.throws(()=>workerArgs({...cfg,cli:true},home,{...args,cli:true,resume:'bad-id'},key), /Invalid Claude session/);
+  assert.deepEqual(workerArgs({...cfg,fixture:true},home,args,key),['--offline','--app-home',home,'--resume',session.id]);
+  assert.equal(sdkTab({...sdk,runtime:{...env,cli:true}},place,false),null);
+  assert.ok(sdkTab({...sdk,runtime:{...env,cli:true},cli:true},place,false).argv.includes('--cli'));
   for (const change of [{run:'b'.repeat(64)},{save:true},{probe:true},{resume:'bad-id'},
     {mcp:true},{'project-settings':true},{mcp:true,develop:true}])
     assert.throws(()=>workerArgs(cfg,home,{...args,...change},key));
@@ -136,7 +140,7 @@ test('a failed upgrade preserves the installed pointer and does not run Claude',
 
 test('native launch resets SDK authority and shares no SDK opt-ins',()=>{
   const cfg={cli:true,fixture:true};
-  const sdk={...setup(),runtime:{...env,cli:true}};
+  const sdk={...setup(),runtime:{...env,cli:true,fixture:true}};
   for(const flag of ['develop','trusted','mcp','save','peers']) changeOption(sdk,flag);
   changeOption(sdk,'cli');
   assert.equal(sdk.cli,true);
@@ -181,7 +185,8 @@ test('remote preflight and launch never fall back to a local runtime or another 
   });
   assert.equal(target('thread',space,folder,'other'),null);
   assert.equal(sdkTab(sdk,place,false),null);
-  changeOption(sdk,'cli');
+  assert.equal(sdkTab(sdk,current,true),null);
+  sdk.cli = true;
   assert.deepEqual(sdkTab(sdk,current,true).argv.slice(2),['--run',key,'--remote','--cli']);
   assert.equal(await loadRuntime(home,'not-present',read),undefined);
   assert.equal(await loadRuntime(home,'../no',read),undefined);

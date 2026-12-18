@@ -97,9 +97,8 @@ export function pictures(home, session) {
   }
   // The native ID alone does not guarantee that a view references the copies.
   // Keep unsent queue entries owned until dispatch or worker exit.
-  function retain() {
-    for (const file of pending) owned.delete(file);
-    pending.clear();
+  function retain(files = pending) {
+    for (const file of files) if (pending.delete(file)) owned.delete(file);
   }
   return {receive,preserve,retain,close:()=>remove(owned)};
 }

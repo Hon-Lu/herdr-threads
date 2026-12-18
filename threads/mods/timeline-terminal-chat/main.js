@@ -3,12 +3,13 @@
 // With no target, the palette command opens a pane and closes the launcher.
 import { View, div, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Input, InputState, ScrollHandle, TextView } from "gpui-base";
-import { theme, layout, shared, setShared, props, terminals, agents, panes, machines, spaces, window, hc, exec, run, appHome, home, watchFolder, readTextFile, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
+import { theme, layout, shared, setShared, props, terminals, agents, panes, machines, spaces, window, hc, exec, run, appHome, home, watchFolder, readTextFile, openOverlay, closeOverlay, pickFiles, checking, settings, fonts } from "herdr";
 import { readdir, mkdir, unlink, readFile, writeFile } from "fs/promises";
 import { icon, programIcon, agentTitle, folderLabel, mentionText, activeTab, findNode } from "./ui.js";
 import { providerOf, FIRST } from "./providers/index.js";
 import { sdkTyped, sdkPick, sdkChoose, sdkKey, sdkEnter } from "./sdk-controls.js";
-import { sdkProcess, cliBinding, remoteSDKPicture } from "./providers/sdk.js";
+import { panelEvent, panelSpec, panelOwner, isOwner, waitKey } from "./native-panel.js";
+import { sdkProcess, cliBinding, isNativePanel, remoteSDKPicture } from "./providers/sdk.js";
 import { stepSDK, dispatchSDK } from "./sdk-controller.js";
 import { sdkApproval } from "./sdk-tools.js";
 import { menuItems, menuOf, fileItems, placeholders, modelReceipts, modelChoices, stepAt, MODE_LIST } from "./menus.js";
@@ -121,6 +122,20 @@ const drafts = new Map();
 export default class TimelineTerminalChat extends View {
   init(p, cx) {
     this.where = { ...(props() ?? {}), ...(p ?? {}) };
+    if (this.where.panel && this.where.overlay) {
+      this.liveBar = this.where.panel;
+      // Bound to the original launch even if the owner is hidden or reloaded.
+      cx.timer.every(300, () => {
+        const p = this.liveBar;
+        const k = terminals().find(t => t.address === p.address);
+        const b = k && cliBinding(k);
+        if (activeTab() !== p.tab || !b || b.session !== p.session || b.pid !== p.pid || k.state !== "live") {
+          setShared(panelEvent, { id: this.where.overlay, session: p.session, action: "stale" });
+          closeOverlay(this.where.overlay);
+        }
+      });
+      return;
+    }
     // An overlay with no agent named (the palette's): it opens the chat as a pane, then closes.
     this.launcher = !this.where.terminal && !this.where.follow;
     if (this.launcher) { if (!checking()) cx.timer.after(0, (cx) => this.launch(cx)); return; }
@@ -152,6 +167,7 @@ export default class TimelineTerminalChat extends View {
 
   /** Forget the shown session (another agent, or none). */
   reset(addr) {
+    this.closeClaudePanel();
     this.closeSearch();
     // Only resume a badge for the same machine, terminal, PID and session.
     if (this.sessionKey && (this.activity?.visible || this.activity?.retired.size)) {
@@ -209,7 +225,21 @@ export default class TimelineTerminalChat extends View {
     // Only the async context can yield between image chunks after the
     // render that requested them has returned.
     cx.spawn(async task => { this.yieldPicture = () => task.sleep(1); });
-    this.loop = cx.timer.every(500, (cx) => { this.tick(cx); });
+    this.loop = cx.timer.every(500, (cx) => {
+      const panel = this.claudePanel;
+      if (panel) {
+        const event = shared(panelEvent);
+        if (event?.id === panel.id && event.session === panel.session) {
+          this.claudePanel = null;
+          if (event.action === "stale") this.panelWait = null;
+          setShared(panelEvent, null);
+          if (event.action === "size" && isOwner(panel, panelOwner(this, activeTab())))
+            this.openClaudePanel(cx, null, !panel.large);
+          cx.notify();
+        } else if (!shownNow(this.where) || !isOwner(panel, panelOwner(this, activeTab()))) this.closeClaudePanel();
+      }
+      this.tick(cx);
+    });
     const loop = this.loop;
     cx.timer.after(0, (cx) => {
       if (loop !== this.loop || !shownNow(this.where)) return;
@@ -218,6 +248,7 @@ export default class TimelineTerminalChat extends View {
   }
 
   stop() {
+    this.closeClaudePanel();
     this.releasePictures();
     this.closeSearch();
     this.keepDraft();
@@ -2078,9 +2109,86 @@ export default class TimelineTerminalChat extends View {
 
   modeNow() { return this.line?.mode ?? this.tl?.mode ?? "default"; }
 
+  renderClaudeBar() {
+    const p = this.liveBar, id = this.where.overlay, t = theme();
+    const button = (action, glyph, label) => div().id("native-" + action).size(27).flex_none().flex()
+      .items_center().justify_center().rounded(5).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).tooltip(label)
+      .on_click(() => { setShared(panelEvent, { id, session: p.session, action }); closeOverlay(id); })
+      .child(icon(glyph, 14, t.muted));
+    return h_flex().size_full().px(10).gap(8).items_center().text_size(13).text_color(t.foreground)
+      .bg(t.canvas).border_b_1().border_color(t.border)
+      .child(icon("terminal", 15, t.accent)).child(div().font_medium().child(p.title))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(p.address + "  ·  Click inside to use the keyboard"))
+      .child(button("size", p.large ? "minimize" : "maximize", p.large ? "Restore size" : "Expand"))
+      .child(button("hide", "x", "Hide panel without answering"));
+  }
+
+  closeClaudePanel() {
+    const panel = this.claudePanel;
+    this.claudePanel = this.panelWait = null;
+    if (panel) closeOverlay(panel.id);
+  }
+
+  syncClaudePanel(data, cx) {
+    const panel = this.claudePanel, key = waitKey(data);
+    if (panel) {
+      if (!isOwner(panel, panelOwner(this, activeTab()))) return this.closeClaudePanel();
+      if (panel.wait && !key && !data.nativePanel) {
+        this.closeClaudePanel();
+        cx.notify();
+        return;
+      }
+      if (key && panel.wait !== key) {
+        // The next request may be a question immediately after an approval.
+        this.closeClaudePanel();
+        this.openClaudePanel(cx, null, panel.large);
+      } else if (!key && data.state === "working" && panel.turn !== data.turns.at(-1)?.uuid) {
+        this.closeClaudePanel();
+      }
+      return;
+    }
+    if (!key) { this.panelWait = null; return; }
+    if (this.panelWait === key || this.search || this.preview || !shownNow(this.where)) return;
+    this.openClaudePanel(cx);
+  }
+
+  openClaudePanel(cx, requested, large = false) {
+    const owner = panelOwner(this, activeTab());
+    if (!owner || !shownNow(this.where)) return;
+    const d = this.sdkData;
+    if (requested && !d.nativeWait && !d.nativePanel && !d.steering && !d.queue?.length &&
+        ["idle", "done"].includes(d.state) && !this.sending) {
+      dispatchSDK(this, cx, dataDir(), { action: "panel", item: requested });
+      return;
+    }
+    if (requested && !d.nativeWait && !d.nativePanel) {
+      this.note = "Finish this turn to open /" + requested + ". Live input is available under Controls.";
+      cx.notify();
+      return;
+    }
+    // A deliberate reopen also replaces a host-dismissed window.
+    if (this.claudePanel) this.closeClaudePanel();
+    const wait = this.panelWait = waitKey(d);
+    const id = openOverlay(panelSpec(owner, d, requested, large));
+    this.claudePanel = { ...owner, id, wait, large, turn: d.turns.at(-1)?.uuid };
+    cx.notify();
+  }
+
+  openClaudeCommand(text, cx) {
+    const match = /^\/([a-z]+)$/.exec(text.trim());
+    if (!match || !isNativePanel(match[1]) || this.images.length || this.excerpt ||
+        this.sdkData.nativeWait || this.sdkData.queue?.length || !["done", "idle"].includes(this.status)) return false;
+    if (!this.sdkData.controls?.panels?.includes(match[1]) || this.sending) return false;
+    this.openClaudePanel(cx, match[1]);
+    if (this.sending && this.text() === text) this.setText("", cx, []);
+    return true;
+  }
+
   /** To the terminal: in a pane, its terminal's pane takes the keyboard; in a block that follows
    *  a map, this tab's entry goes (the layout shows its terminals again) and its pane is focused. */
   toTerminal() {
+    this.closeClaudePanel();
     const w = this.where, addr = this.addr;
     if (w.follow) {
       const tab = activeTab(), map = { ...(shared(w.follow) ?? {}) };
@@ -2393,7 +2501,7 @@ export default class TimelineTerminalChat extends View {
   }
 
   cliAttachment(cx) {
-    if (this.sdkData?.harness !== "cli") return false;
+    if (this.sdkData?.harness !== "cli" || this.sdkData?.pictures) return false;
     this.sdkPrompt = { ...this.sdkPrompt, message: "Attach files or paste pictures in Claude Code. Your draft stays here." };
     cx.notify();
     return true;
@@ -2567,7 +2675,7 @@ export default class TimelineTerminalChat extends View {
     this.cancelAttachment();
     this.draftHover = this.pictureOffer = null;
     const drafts = this.draftPics?.keep([]);
-    this.draftPics = this.sdkUploads = null;
+    this.draftPics = this.sdkUploads = this.sdkImageDrafts = null;
     const old = this.pictureCache;
     this.pictureCache = new Map();
     const work = [drafts];
@@ -2577,7 +2685,11 @@ export default class TimelineTerminalChat extends View {
     return Promise.all(work);
   }
 
-  async close() { await this.releasePictures(); }
+  async close() {
+    if (this.liveBar) return;
+    this.closeClaudePanel();
+    await this.releasePictures();
+  }
 
   // Only generated diagrams use the client cache directly. Other images
   // in remote history are scoped to this session and read from its host.
@@ -2586,7 +2698,7 @@ export default class TimelineTerminalChat extends View {
     const cache = this.pictureCache, machine = this.machine;
     if (this.paused) return null;
     if (this.sess.sdk && (this.sdkData?.remoteMachine !== machine || this.sdkData?.session !== this.sess.id ||
-        !remoteSDKPicture(this.sdkData, path))) return null;
+        !remoteSDKPicture(this.sdkData, path, this.sdkPast))) return null;
     const old = cache.get(path);
     if (old && (!old.retry || Date.now() < old.retry)) return old;
     const pic = { rel: null, size: null };
@@ -3441,6 +3553,7 @@ export default class TimelineTerminalChat extends View {
   // ------------------------------------------------------------------ the view
 
   render(cx) {
+    if (this.liveBar) return this.renderClaudeBar();
     if (this.launcher) return this.pickList(cx);
     this.scheduleUsage(cx);
     this.fonts ??= new Set(fonts());

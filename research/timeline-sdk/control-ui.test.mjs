@@ -211,10 +211,11 @@ test('Steer now only targets an active local SDK user turn with plain text', () 
   assert.equal(sdk.sdkCanSteer(view), false);
 });
 
-test('native Claude dialogs open the original terminal only on explicit action and never submit a draft', () => {
+test('native Claude dialogs use the embedded sheet without switching views or submitting the draft', () => {
   const {view, cx, sends, calls, c} = fixture();
   let terminals = 0;
-  view.toTerminal = () => { terminals++; };
+  view.toTerminal = () => assert.fail('Unexpected switch to terminal mode');
+  view.openClaudePanel = () => { terminals++; };
   Object.assign(c, { model: 'claude-haiku-4-5-20251001', models: [], modes: [], mcp: [], limits: [] });
   Object.assign(view.sdkData, { harness:'cli', pictures:false, nativeWait:'Review permissions in Claude Code.' });
   for (view.mw of [230, 385, 910]) {
@@ -285,4 +286,27 @@ test('only a matching advanced SSH worker exposes its catalog and steer, stale c
   assert.equal(sdk.sdkCanSteer(view),false);
   view.readError = 'Cannot reach worker';
   assert.ok(render(view).buttons.get('sdk-open-terminal').click);
+});
+
+test('the native menu uses advertised panels only and drops clicks on a stale session',()=>{
+  const {view,cx,sends,c}=fixture(), opened=[];
+  Object.assign(view.sdkData,{harness:'cli'});
+  Object.assign(c,{panels:['tasks','help','model','unknown'],models:[],modes:[]});
+  view.openClaudePanel=(_,name)=>opened.push(name);
+  const original=view.text();
+  for(const name of ['tasks','model','input']){
+    render(view).buttons.get('sdk-terminal').click({},cx);
+    const {buttons}=render(view);
+    assert.ok(!buttons.has('native-unknown'));
+    const item=buttons.get('native-'+name);
+    item.click({},cx);
+    item.click({},cx);
+  }
+  render(view).buttons.get('sdk-terminal').click({},cx);
+  const item=render(view).buttons.get('native-help');
+  view.sdkData.session='different';
+  item.click({},cx);
+  assert.deepEqual(opened,['tasks','model','']);
+  assert.equal(view.text(),original);
+  assert.deepEqual(sends,[]);
 });

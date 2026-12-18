@@ -39,10 +39,10 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   Recycle Bin).
 - **Header.** The space and its tabs as Herdr's tab bar (switch, rename, drag to reorder, close,
   +), the shown tab's state and the panel toggles.
-- **Timeline** for Claude on Windows. After [runtime setup](research/timeline-sdk/#open-a-local-sdk-tab),
-  choose **New tab → Timeline** in an existing space. Pick **Claude Code** to share a
-  live terminal with Herdr Mobile or **SDK** for tool approvals inside Timeline.
-  Use the header or `Ctrl+Shift+K` to switch views. Ordinary CLI tabs stay in Herdr's terminal.
+- **Timeline** for Claude on Windows. After [runtime setup](research/timeline-sdk/#open-a-timeline-tab),
+  choose **New tab → Timeline** in an existing space. Review permissions, answer questions and
+  change settings in Claude's own panel inside Timeline. On Herdr Mobile, connect to the same
+  terminal. Use the header or `Ctrl+Shift+K` to switch views. Ordinary CLI tabs stay in Herdr's terminal.
 - **Read and work in Timeline.** Click the rail to fold a turn, press `Ctrl+F` to find text
   and use the gear to adjust reading preferences. Enable **Tools** to review commands and
   file changes. Enter queues a message while Claude works. Ctrl+Enter steers with plain text.
@@ -104,35 +104,32 @@ and listed under [Releases](https://github.com/Hon-Lu/herdr-threads/releases).
 ### Existing conversations
 
 Updating Threads leaves running CLI sessions in Herdr's terminal. The old conversation view,
-appearance and usage switches no longer select a view in this layout. The SDK uses its own
-usage events. This change leaves standalone mods, their data and any existing Claude Code
-status line configuration in place.
+appearance and usage switches no longer select a view in this layout. Timeline reads usage from
+Claude Code. Standalone mods, their data and any Claude Code status line configuration stay in place.
 
 ## Timeline - Terminal Chat
 
 ![Timeline - Terminal Chat](timeline-terminal-chat/preview.png)
 
-In Threads, [configure the Windows SDK runtime](research/timeline-sdk/#open-a-local-sdk-tab)
-and open **New tab → Timeline**. The layout alone never starts a model. Live turns use
-your Claude account. Check the project folder and choose the mode before starting.
+In Threads, [configure the Windows runtime](research/timeline-sdk/#open-a-timeline-tab)
+and open **New tab → Timeline**. Check the project folder first. Live turns use your
+Claude account, project settings, hooks and tools. Open trusted projects only.
 
-- **Claude Code** launches the native CLI with a per-session Claude Code Mod. Use the same
-  Herdr terminal on mobile for commands, permissions and questions. On desktop choose
-  **Open terminal** when Claude needs input. The CLI controls history, project settings,
-  hooks and tools. Open trusted projects only. If the Mod cannot connect, keep working in
-  the terminal. [Native mode details](research/timeline-sdk/#native-claude-code).
-- **SDK** starts a managed session with tool review and picture attachments inside Timeline.
-  Its terminal shows diagnostics. Choose **Save locally** or **Save on host** to keep a new
-  session. Temporary sessions disappear with the worker.
-- For [SSH spaces](research/timeline-sdk/remote.md), configure the host runtime and a local
-  machine entry first. Remote tool operations run on that host.
+- **Start or resume.** To resume a saved conversation, exit the previous Claude process,
+  open **New session**, check the title, time and short ID, then choose **Resume**.
+  This reads prior messages without resending them. Earlier images may have placeholders.
+- **Review here.** Permissions and questions appear over Timeline. Click inside to answer
+  using Claude's own keys. Closing the panel hides it without answering. **Review here**
+  reopens it. Use **Controls** for model, effort, permissions, tasks and **Live input**.
+  Herdr Mobile and the desktop panel operate the same live Claude terminal.
+- **Pictures.** Attach up to four PNG or JPEG files (4 MiB total). Timeline stages copies
+  on the Claude host and asks Claude to read them. This can require permission and tool usage.
+  A typed path stays text. Keep both Herdr profiles private.
+- **SSH spaces.** [Configure the host and local relay](research/timeline-sdk/remote.md).
+  Update the runtime and relay path together. Tools run on that host.
 
-To continue a Claude Code session, exit Claude in the other client, open the same project
-folder, click **New session → Resume** and select the title. Check the time and short ID,
-then click **Resume**. Claude keeps the same session ID. Opening the history never resends
-old prompts or grants permissions. Native history can show placeholders for earlier images
-and summaries of past tool use. Re-enable **Tools**, **Project settings**, **MCP servers**
-and **HC messages** as needed in SDK mode.
+The [Claude Code Mod](research/timeline-sdk/#native-claude-code) is loaded for this launch only.
+If the connection fails, inspect the original terminal before resending a message.
 
 The standalone Timeline mod still follows a running Claude Code terminal. These features
 apply to that standalone view and layouts that embed it.

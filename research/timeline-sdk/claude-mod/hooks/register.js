@@ -5,10 +5,14 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const skillName = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
 const clip = (s, max = 4000) => typeof s === 'string' ? s.slice(0, max) : '';
 let dir, session, nativeId, current, ticker;
+let generation = 0, loading;
+const bound = version => open && !invalid && version===generation;
 let seq = 0, cursor = 0, lastWrite = 0;
 let open = false, invalid = false, polling = false, writing;
 let events = [], size = 0;
 const skills = new Set();
+const panels = new Set(['model','permissions','tasks','effort','mcp','status','skills','usage','config','help']);
+let waitingFor, nativePanel = false, refresh = false;
 const seen = new Set();
 const pending = new Map();
 
@@ -21,7 +25,7 @@ function detach() {
   ticker?.cancel();
 }
 function emit(type, fields = {}) {
-  if (!open) return;
+  if (!open || (invalid && type!=='session.end' && type!=='session.load')) return;
   if (type === 'text') {
     const prev = events[events.length - 1];
     if (prev?.type === type && prev.turnId === fields.turnId && prev.agentId === fields.agentId &&
@@ -67,11 +71,47 @@ async function publish($) {
 
 // Never serialize entire tool results or model thinking. Unbounded Read output,
 // binary attachments and large nested objects stay with the native CLI.
+const sensitive = /-----BEGIN [^-]*PRIVATE KEY-----|\b(?:sk-(?:ant-|proj-)|gh[pousr]_)|(?:password|(?:access|refresh)[_-]?token|api[_-]?key|authorization)["']?\s*[:=]\s*\S/i;
+
+// The tool result may contain the entire original file. Keep only confirmed
+// changed lines, never surrounding file contents or an entire tool payload.
+function fileChange(call,receipt) {
+  if ((call.tool!=='Write' && call.tool!=='Edit') || !call.file_path ||
+      call.file_path!==receipt?.filePath || receipt.staged) return;
+  let hunks = receipt.structuredPatch;
+  if (!Array.isArray(hunks) || !hunks.length) {
+    if (call.tool !== 'Write' || receipt.type !== 'create' || !receipt.content ||
+        typeof receipt.content !== 'string' || receipt.content.length>500000 || receipt.content !== call.content) return;
+    const created = receipt.content.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n');
+    hunks = [{lines:created.map(s=>'+'+s)}];
+  }
+  const diff = {lines:[],total:0,add:0,del:0,shortened:0};
+  let left = 4096;
+  for (const hunk of hunks) {
+    if (!Array.isArray(hunk?.lines)) return;
+    for (const line of hunk.lines) {
+      if (typeof line !== 'string') return;
+      if (line[0] !== '-' && line[0] !== '+') continue;
+      if (sensitive.test(line)) return;
+      diff[line[0] === '+' ? 'add' : 'del']++;
+      diff.total++;
+      if (left <= 0 || diff.lines.length >= 96) continue;
+      const kept = line.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'').replaceAll('\t','    ').replace(/\r$/,'');
+      if (kept.length > 800) diff.shortened++;
+      const value = kept.length > 800 ? kept.slice(0,800).replace(/[\uD800-\uDBFF]$/,'')+'…' : kept;
+      left -= value.length+1;
+      if (left >= 0) diff.lines.push(value);
+    }
+  }
+  return diff.lines.length ? diff : undefined;
+}
+
 function toolInput(source) {
   const input = {};
   for (const key of ['command','description','file_path','path','pattern','query','url','skill','subagent_type']) {
     if (typeof source?.[key] === 'string') input[key] = clip(source[key], key === 'command' ? 2000 : 380);
   }
+  if (source?.tool==='AskUserQuestion') input.description=clip(source.questions?.[0]?.question,250);
   return input;
 }
 // A skill becomes a tagged user row in Claude's own history. Interpret only
@@ -108,30 +148,131 @@ async function history($) {
   return rows;
 }
 
+function servers(list) {
+  if (!Array.isArray(list)) return;
+  return list.slice(0,32).map(row=>({name:clip(row.name,160),status:clip(row.state,30)}));
+}
+
 async function metadata($) {
-  const commands = [];
-  let model;
+  const version=generation;
+  const commands = [], available = [];
+  let model,permissionMode,mcp;
+  try { model = clip(await $.session.model(),160); } catch { /* May be missing on startup. */ }
+  try { permissionMode = (await $.state.get({plugin:'engine',key:'mode'})).value; } catch {}
+  try { mcp = servers((await $.state.get({plugin:'engine',key:'servers'})).value); } catch {}
+  // Built-in skills and terminal commands both say "builtin". Intersect only
+  // this source with Claude's skill list. The local summary never calls a model.
+  const builtin = new Set();
   try {
-    model = clip(await $.session.model(),160);
+    const usage = await $.session.usage({breakdown:'summary'});
+    for (const item of usage.context?.breakdown?.skills?.skillFrontmatter ?? []) {
+      if (item.source==='built-in') builtin.add(item.name);
+    }
+  } catch { /* The visible user and plugin commands do not need /context. */ }
+  try {
     const list = await $.command.list();
+    if (!bound(version)) return;
     skills.clear();
     for (const c of list) {
-      if (commands.length >= 120) break;
-      if (!['plugin','user'].includes(c.source) || !skillName.test(c.name) || skills.has(c.name)) continue;
-      skills.add(c.name);
-      commands.push({name:c.name,description:clip(c.description,160)});
+      if (c.source==='builtin' && panels.has(c.name) && !available.includes(c.name)) available.push(c.name);
     }
-  } catch { /* No commands available. */ }
-  emit('session.metadata',{model,commands});
+    let room = 100000;
+    for (const c of list) {
+      if (commands.length >= 1024) break;
+      if (!skillName.test(c.name) || skills.has(c.name) || panels.has(c.name)) continue;
+      if (!['plugin','user','mcp'].includes(c.source) && !(c.source==='builtin' && builtin.has(c.name))) continue;
+      const row={name:c.name,description:clip(c.description,list.length>500 ? 48 : 160)};
+      if ((room -= JSON.stringify(row).length) < 0) break;
+      skills.add(c.name);
+      commands.push(row);
+    }
+  } catch {
+    if (!bound(version)) return;
+    skills.clear();
+  }
+  emit('session.metadata',{model,permissionMode,mcp,commands,panels:available});
+}
+
+// Observe task IDs issued by Claude, never output strings or terminal text.
+// A native notification may redraw many times, including after another run.
+const running = new Map();
+let nextAgents = 0;
+function track(id, kind, run, description) {
+  if (typeof id!=='string' || typeof run!=='string' || !skillName.test(id) || !skillName.test(run)) return;
+  if (running.get(id)?.run===run) return;
+  if (running.size >= 64) running.delete(running.keys().next().value);
+  const task={id,kind,run,description:clip(description,160),status:'running'};
+  running.set(id,task);
+  if (kind==='agent') nextAgents=0;
+  emit('task.start',task);
+}
+function progress(id, run, status) {
+  const task=running.get(id);
+  if (!task || task.run!==run || task.status===status ||
+      !['pending','running','paused','completed','failed','killed','stopped'].includes(status)) return;
+  task.status=status;
+  emit('task.status',{id,run,status});
+  if (!['pending','running','paused'].includes(status)) running.delete(id);
+}
+function taskResult(e,result) {
+  if (!result || typeof result!=='object') return;
+  const run=e.tool_use_id;
+  if (e.tool==='Bash' || e.tool==='PowerShell')
+    track(result.backgroundTaskId,'shell',run,e.description);
+  else if (e.tool==='Monitor') track(result.taskId,'monitor',run,e.description);
+  else if (e.tool==='McpEvents') track(result.subscription?.taskId,'monitor',run,e.description);
+  else if (e.tool==='Workflow') track(result.taskId,'workflow',run,result.workflowName);
+  else if (e.tool==='Agent' && (result.isAsync || result.status==='async_launched'))
+    track(result.agentId,'agent',run,e.description);
+  else if (e.tool==='Skill' && result.background)
+    track(result.agentId,'agent',run,result.commandName);
+  else if (e.tool==='TaskStop')
+    progress(result.task_id,running.get(result.task_id)?.run,'killed');
+}
+async function agents($) {
+  const active=[...running.values()].filter(task=>task.kind==='agent');
+  if (!active.length) return;
+  try {
+    const version=generation;
+    const list=await $.agent.list();
+    if (!bound(version)) return;
+    for (const task of active) {
+      const agent=list.find(item=>item.id===task.id);
+      if (agent) progress(task.id,task.run,agent.taskStatus);
+    }
+  } catch { /* The native task picker is still available. */ }
 }
 
 async function issue($, c) {
+  const version=generation;
   const receipt = {id:c.id,ok:false};
   let record;
   try {
     const active = await $.session.id();
-    if (invalid || !open || nativeId !== active) {
-      receipt.reason = 'Session changed. Open the terminal.';
+    if (!bound(version) || c.generation!==generation || c.nativeId!==nativeId || nativeId!==active) {
+      receipt.reason = 'This action belongs to a different Claude session.';
+      return;
+    }
+    // Open an existing official dialog. A panel request takes no command
+    // arguments, cannot answer a prompt and never generates a chat turn.
+    if (c.type === 'panel') {
+      if (!panels.has(c.panel) || c.text!==undefined || c.args!==undefined ||
+          !(await $.command.list()).some(row=>row.source==='builtin' && row.name===c.panel) ||
+          c.nativeId!==await $.session.id() || !bound(version) || current || waitingFor || nativePanel) {
+        receipt.reason='This Claude Code panel is unavailable right now.';
+        return;
+      }
+      nativePanel=true;
+      try {
+        const result=await $.command.run({command:c.panel,args:''});
+        receipt.ok=!result?.exitCode && typeof result?.drop!=='string';
+        if (!receipt.ok) receipt.reason='Claude Code declined the panel request.';
+      } finally {
+        if (bound(version)) {
+          nativePanel=false;
+          refresh=true;
+        }
+      }
       return;
     }
     if (c.type === 'stop' || c.type === 'steer') {
@@ -179,6 +320,7 @@ async function issue($, c) {
     receipt.reason = clip(error?.message || String(error),400);
     receipt.uncertain = !!record || c.type === 'stop';
   } finally {
+    if (!bound(version)) return;
     if (record && receipt.ok && !record.turnId) {
       // Skills and a steer consumed after the previous turn can start a turn
       // immediately *after* submit resolves. Match only the next short window.
@@ -197,6 +339,14 @@ async function poll($) {
   polling = true;
   try {
     for (const [id,r] of pending) if (r.expires && r.expires <= Date.now()) pending.delete(id);
+    if (running.size && Date.now() >= nextAgents) {
+      nextAgents=Date.now()+1500;
+      await agents($);
+    }
+    if (refresh && !current && !nativePanel && !waitingFor) {
+      refresh=false;
+      await metadata($);
+    }
     if (!events.length && Date.now() - lastWrite >= 1900) emit('heartbeat');
     await flush($);
     if (!open || invalid) return;
@@ -243,7 +393,7 @@ async function begin($, e) {
     if (!lock.isSet) return;
     session = binding.session;
     nativeId = await $.session.id();
-    const rows = await history($);
+    const rows = binding.hasHistory === true ? [] : await history($);
     open = true;
     emit('session.start',{nativeId,rows});
     await metadata($);
@@ -252,12 +402,52 @@ async function begin($, e) {
   } catch { detach(); }
 }
 
+// A submitted, native composer attachment belongs to the same conversation.
+// Transfer only the engine's resized PNG/JPEG. No caller-supplied paths or
+// image bytes cross the event stream. Refusal never blocks native input.
+let pictureGroup=0;
+async function stageNativePictures($, list) {
+  const group=++pictureGroup;
+  let total=0;
+  for (const [i,attachment] of list.entries()) {
+    const part=await $.prompt.media({id:attachment.id});
+    if (part?.type!=='image' || !['image/png','image/jpeg'].includes(part.mediaType) ||
+        part.next!=null || !Number.isSafeInteger(part.size) || part.size<1 ||
+        (total+=part.size)>4*1024*1024 || typeof part.base64!=='string') return;
+    const ok=await $.fs.write(dir+'/pic-'+group+'-'+i,{base64:part.base64},{ifVersion:0});
+    if (!ok.isSet) return;
+  }
+  return group;
+}
+
 export function register(on) {
   on('session.start',async ($,e,next)=>{
     await begin($, e);
     return next(e);
   });
+  on('state.set',{plugin:'engine',key:'mode'},($,e,next)=>{
+    emit('session.metadata',{permissionMode:e.value});
+    return next(e);
+  });
+  on('state.set',{plugin:'engine',key:'servers'},($,e,next)=>{
+    emit('session.metadata',{mcp:servers(e.value)});
+    refresh=true;
+    return next(e);
+  });
+  on('state.set',{plugin:'engine',key:'plugins'},($,e,next)=>{
+    refresh=true;
+    return next(e);
+  });
+  on('command.run', async ($,e,next)=>{
+    try { return await next(e); }
+    finally {
+      if (panels.has(e.command) || e.command==='reload-skills' || e.command==='reload-plugins') refresh=true;
+    }
+  });
   on('session.state',($,e,next)=>{
+    if (waitingFor==='dialog open' && e.status!=='waiting') refresh=true;
+    if (e.status==='waiting') waitingFor=e.waitingFor||'input needed';
+    else if (e.status==='idle' || e.status==='busy' || e.status==='working') waitingFor=undefined;
     emit('session.state',{status:e.status,waitingFor:e.waitingFor});
     return next(e);
   });
@@ -266,10 +456,11 @@ export function register(on) {
     return next(e);
   });
   on('session.measure',async ($,e,next)=>{
+    const version=generation;
     if (open) {
       try {
         const {context,rateLimits} = await $.session.usage();
-        emit('session.usage',{
+        if (bound(version)) emit('session.usage',{
           context:{window:context.window,tokens:context.tokens,percent:context.percent},
           rateLimits:rateLimits.slice(0,8).map(({kind,percentUsed,resetsAt})=>({kind,percentUsed,resetsAt}))
         });
@@ -277,20 +468,67 @@ export function register(on) {
     }
     return next(e);
   });
+  // /clear, /resume and /branch raise session.end inside session.load.
+  // There is no second session.start. A rewind can retain the UUID. Fence
+  // every transition until both the load result and the active session agree.
   on('session.load', async ($,e,next)=>{
-    const prior = invalid;
-    invalid = true;
-    const result = await next(e);
-    if (result?.skip || !open) {
-      invalid = prior;
-    } else {
-      emit('session.load',{nativeId:result?.id});
-      await flush($);
+    if (!open) return next(e);
+    if (loading || invalid) {
       detach();
+      return next(e);
     }
-    return result;
+    const previousId=nativeId;
+    const activeId=async()=>{try {return await $.session.id();} catch {return undefined;}};
+    const fresh=e.id===undefined && Array.isArray(e.messages);
+    const clear=fresh && !e.messages.length;
+    // A branch carries rows without an ID. Supplying both rewinds the
+    // current session. A bare ID resumes a saved conversation.
+    const named=typeof e.id==='string' && uuid.test(e.id) &&
+      (e.messages===undefined || (Array.isArray(e.messages) && e.id===previousId));
+    const swap=loading={expect:clear?'clear':fresh || named?'resume':undefined};
+    invalid=true;
+    let result;
+    try {
+      result=await next(e);
+      if (!open) return result;
+      const id=await activeId();
+      if (typeof result?.skip==='string' && result.id===undefined && !swap.ended && id===previousId) {
+        invalid=false;
+        return result;
+      }
+      const target=fresh ? id!==previousId : named && id===e.id;
+      if (loading===swap && result?.id===id && result.skip===undefined &&
+          typeof id==='string' && uuid.test(id) && target && (swap.ended || id===previousId)) {
+        const rows=clear?[]:await history($);
+        if (id!==await activeId() || !open) return result;
+        nativeId=id;
+        generation++;
+        current=waitingFor=undefined;
+        nativePanel=refresh=false;
+        pending.clear();
+        running.clear();
+        skills.clear();
+        invalid=false;
+        const resumed=e.id===id && e.messages===undefined && previousId!==id;
+        emit('session.switch',{previousId,nativeId,generation,rows,...(resumed?{resumed:true}:{})});
+        await metadata($);
+        await flush($);
+      }
+      return result;
+    } finally {
+      loading=undefined;
+      if (invalid && open) {
+        emit('session.load',{nativeId:result?.id});
+        await flush($);
+        detach();
+      }
+    }
   });
   on('session.end',async ($,e,next)=>{
+    if (loading?.expect && !loading.ended && e.reason===loading.expect && e.sessionId===nativeId) {
+      loading.ended=true;
+      return next(e);
+    }
     invalid = true;
     emit('session.end');
     await flush($);
@@ -300,8 +538,14 @@ export function register(on) {
   on('prompt.submit',($,e,next)=>{
     const own = e.origin?.kind === 'plugin' && e.origin.name === 'timeline';
     if (open && !own && !e.isMeta) {
-      const images = e.attachments?.filter(a=>a.type==='image').length || 0;
-      emit('prompt.submit',{text:clip(e.text,48000),command:e.command?.name,origin:e.origin?.kind,images});
+      const list = e.attachments?.filter(a=>a.type==='image') || [];
+      const version=generation;
+      const report = group => bound(version) && emit('prompt.submit',{text:clip(e.text,48000),command:e.command?.name,
+        origin:e.origin?.kind,images:list.length,group});
+      if (e.origin?.kind==='composer' && list.length && list.length<=4 &&
+          list.every(a=>typeof a.id==='string'))
+        return stageNativePictures($,list).catch(()=>undefined).then(group=>{report(group);return next(e);});
+      report();
     }
     return next(e);
   });
@@ -326,6 +570,7 @@ export function register(on) {
     return next(e);
   });
   on('turn.step',async function* ($,e,next) {
+    const version=generation;
     const {turnId,agentId,index,model,effort} = e;
     emit('turn.step',{turnId,agentId,index,model,effort});
     const stream = next(e);
@@ -338,14 +583,28 @@ export function register(on) {
           return item.value;
         }
         const chunk = item.value;
-        if (open && chunk.kind === 'text') emit('text',{turnId,agentId,text:clip(chunk.text,120000)});
+        if (bound(version) && chunk.kind === 'text') emit('text',{turnId,agentId,text:clip(chunk.text,120000)});
         yield chunk;
       }
     } finally {
       if (!finished) await stream.return?.();
     }
   });
+  on('agent.spawn', async ($,e,next)=>{
+    const version=generation;
+    const result=await next(e);
+    if (bound(version) && e.background && result?.agentId)
+      track(result.agentId,'agent',e.tool_use_id || result.agentId,e.description);
+    return result;
+  });
+  on('ui.render',{component:'UserMessage'},($,e,next)=>{
+    const task=e.props.task;
+    if (open && task && e.props.origin?.kind==='task-notification')
+      progress(task.id,task.toolUseId,task.status);
+    return next(e);
+  });
   on('tool.call', async ($,e,next)=>{
+    const version=generation;
     const info = {tool:clip(e.tool,180),id:e.tool_use_id,agentId:e.agentId,turnId:current};
     emit('tool.call',{...info,input:toolInput(e)});
     let result;
@@ -354,12 +613,17 @@ export function register(on) {
       return result;
     } finally {
       const ok = !!result && result.deny === undefined && !result.isError;
+      if (bound(version) && ok) taskResult(e,result.result);
       const text = clip(result?.deny || result?.text || result?.result,6000);
-      emit('tool.result',{...info,ok,text,denied:typeof result?.deny==='string'});
+      if (bound(version)) {
+        const diff=ok && !e.agentId ? fileChange(e,result.result) : undefined;
+        emit('tool.result',{...info,ok,text,diff,denied:typeof result?.deny==='string'});
+      }
     }
   });
   on('turn.complete',($,e,next)=>{
-    if (!e.agentId && e.turnId === current) current = undefined;
+    if (!e.agentId && e.turnId !== current) return next(e);
+    if (!e.agentId) current = undefined;
     emit('turn.complete',{turnId:e.turnId,agentId:e.agentId,answer:clip(e.answer,120000),reason:e.reason,usage:e.usage});
     return next(e);
   });

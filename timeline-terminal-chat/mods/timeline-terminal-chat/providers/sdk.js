@@ -47,9 +47,11 @@ const number = n => Number.isSafeInteger(n) && n >= 0;
 export function validatePages(d) {
   ensure(Array.isArray(d.pages) && d.pages.length <= 256);
   let end = d.omitted;
+  const pageIds = new Set();
   for (const page of [...d.pages].reverse()) {
     ensure(uuid.test(page?.id) && number(page.offset) && number(page.count) && page.count > 0 && page.count <= 32 &&
-      number(page.bytes) && page.bytes <= 950000 && page.offset + page.count === end);
+      number(page.bytes) && page.bytes > 0 && page.bytes <= 950000 && page.offset + page.count === end && !pageIds.has(page.id));
+    pageIds.add(page.id);
     end = page.offset;
   }
 }
@@ -62,7 +64,10 @@ export function validate(d, address, pid) {
   const remote = d.remoteText === true && d.remoteV2 === true;
   if (d.remoteV2) ensure(remote);
   if (d.remoteText && !remote) ensure(!d.controls && !d.develop && !d.steering && !cli);
-  if (cli) ensure(!d.approval && !d.pictures && (!d.nativeWait || typeof d.nativeWait === "string") &&
+  if (cli) ensure((d.starting === undefined || (d.starting === true && d.locked && d.state === "idle")) &&
+    (d.nativePanel == null || isNativePanel(d.nativePanel)) &&
+    (d.nativeWaitId == null || number(d.nativeWaitId)));
+  if (cli) ensure(!d.approval && (!d.pictures || d.pictureMode === "reference") && (!d.nativeWait || typeof d.nativeWait === "string") &&
     (!d.notice || typeof d.notice === "string"));
   if (d.controls) {
     const c = d.controls;
@@ -70,7 +75,7 @@ export function validate(d, address, pid) {
       typeof c.mode === "string" && [c.models, c.commands, c.modes, c.mcp, c.tasks].every(Array.isArray));
   }
   if (d.pages !== undefined) {
-    ensure(!d.remoteText && !d.remoteMachine);
+    ensure((!d.remoteText && !d.remoteMachine) || (remote && cli && d.nativeId));
     validatePages(d);
   }
   const ids = new Set();
@@ -143,18 +148,21 @@ export async function earlierSDK(read, dir, d, cached = new Map()) {
     if ((bytes += page.bytes) > 16000000) break;
     try {
       let entry = cached.get(page.id);
-      if (!entry || entry.owner !== owner || entry.offset !== page.offset) {
-        const src = JSON.parse(await readView(read, dir + "/sdk/" + owner + "-page-" + page.id + ".json"));
+      if (!entry || entry.owner !== owner || entry.offset !== page.offset || entry.ids.length !== page.count) {
+        if (!read) break; // Paint the live SSH window before fetching any missing archive.
+        const raw = await readView(read, dir + "/sdk/" + owner + "-page-" + page.id + ".json");
+        ensure(typeof raw === "string" && raw.length <= page.bytes);
+        const src = JSON.parse(raw);
         ensure(src.id === page.id && src.owner === owner && src.offset === page.offset && src.turns?.length === page.count);
         const turns = src.turns.map(r => ({ ...r, restored: true }));
         validate({ ...d, turns, state: "idle", approval: null, queue: [], queuePaused: false, steering: null }, d.address, d.pid);
         for (const r of turns) for (const path of r.images ?? []) ensure(path.slice(0, path.lastIndexOf("/")) === dir + "/sdk");
-        entry = { owner, offset: page.offset, ids: turns.map(r => r.uuid), ...projection({ turns }) };
+        entry = { owner, offset: page.offset, ids: turns.map(r => r.uuid), ...projection({ turns, remoteText: d.remoteText }) };
       }
       for (const id of entry.ids) { ensure(!ids.has(id)); ids.add(id); }
       loaded.set(page.id, entry);
       omitted = page.offset;
-    } catch { break; }
+    } catch { return { loaded, omitted, retry: true }; }
   }
   return { loaded, omitted };
 }
@@ -229,11 +237,19 @@ function remoteMediaRoot(d) {
   return JSON.parse(d.remoteRoute).home + "/data/timeline-terminal-chat";
 }
 
-export function remoteSDKPicture(d, path) {
+export function remoteSDKPicture(d, path, pages) {
   const root = remoteMediaRoot(d);
-  if (!root || !d.turns.some(r => r.images?.includes(path))) return false;
-  const prefix = root + "/sdk/" + (d.nativeId ?? d.session) + "-";
-  return path.startsWith(prefix) && /^[a-z0-9-]{12,100}-[0-3]\.(png|jpeg)$/.test(path.slice(prefix.length));
+  if (!root) return false;
+  const owner = d.nativeId ?? d.session;
+  const prefix = root + "/sdk/" + owner + "-";
+  if (!path.startsWith(prefix) || !/^[a-z0-9-]{12,100}-[0-3]\.(png|jpeg)$/.test(path.slice(prefix.length))) return false;
+  if (d.turns.some(r => r.images?.includes(path))) return true;
+  // Only pages already validated by earlierSDK and still referenced by this worker.
+  return !!pages && !!d.pages?.some(page => {
+    const entry = pages.get(page.id);
+    return entry?.owner === owner && entry.offset === page.offset && entry.ids.length === page.count &&
+      entry.rows.some(r => r.kind === "user" && r.images?.includes(path));
+  });
 }
 
 // Reuse only bytes read for this exact upload. Keep a bounded, transient
@@ -285,9 +301,15 @@ function envelope(d) {
   return { session, pid, address, sequence: d.sequence + 1, at, id };
 }
 
+// Names only. A desktop request opens Claude's own selector without arguments.
+export const isNativePanel = value => ["model", "effort", "permissions", "tasks", "skills", "mcp", "usage", "status", "config", "help"].includes(value);
+
 export function localCommand(d, type, value) {
   if (((d.remoteMachine || d.remoteText || d.machine) && !(d.remoteV2 === true && d.remoteText === true)) ||
       d.locked || d.configuring || d.nativeWait || !d.controls) return null;
+  if (type === "panel" && d.harness === "cli" && isNativePanel(value) && !d.nativePanel &&
+      !d.queue?.length && !d.steering && ["done", "idle"].includes(d.state))
+    return { ...envelope(d), type, panel: value };
   if (type === "configure" && d.harness !== "cli" && value && typeof value === "object" && Object.keys(value).length === 1 &&
       (value.stopTask || (["done", "idle"].includes(d.state) && !d.queue?.length)))
     return { ...envelope(d), type, change: value };
@@ -316,7 +338,7 @@ export function queueCommand(d, type, id, text) {
 export function command(d, stop, text, approval, allow) {
   const current = d.turns.at(-1);
   const busy = d.state === "working" || d.state === "blocked";
-  if (d.harness === "cli" && (approval || d.nativeWait)) return null;
+  if (d.harness === "cli" && (approval || d.nativeWait || d.nativePanel)) return null;
   if (d.locked || (stop || !!approval) !== busy || (busy && (!current || current.stop))) return null;
   if (approval && (stop || d.approval?.id !== approval.id || d.approval.turn !== current.uuid ||
       d.approval.toolId !== approval.toolId || d.approval.expires <= Date.now() || typeof allow !== "boolean")) return null;
@@ -330,8 +352,9 @@ export async function postSDK(io, dir, data, req, current) {
   const d = await readSDK(io.read, dir, req.address, req.pid, data);
   ensure(d.session === req.session && d.harness === data.harness && d.sequence + 1 === req.sequence && (!d.locked || req.type === "remove") && current());
   const busy = d.state === "working" || d.state === "blocked";
-  if (d.harness === "cli") ensure(req.type !== "decide" && (!d.nativeWait || ["queue", "remove"].includes(req.type)));
+  if (d.harness === "cli") ensure(req.type !== "decide" && (!(d.nativeWait || d.nativePanel) || ["queue", "remove"].includes(req.type)));
   if (req.type === "send") ensure(!busy && !d.queue?.length && !d.configuring);
+  else if (req.type === "panel") ensure(localCommand(d, req.type, req.panel));
   else if (req.type === "configure") ensure(localCommand(d, req.type, req.change));
   else if (req.type === "steer") ensure(localCommand(d, req.type, req.text)?.uuid === req.uuid);
   else if (["queue", "resume", "remove"].includes(req.type)) ensure(queueTarget(d, req.type, req.uuid));

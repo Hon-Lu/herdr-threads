@@ -128,7 +128,10 @@ class Handler(BaseHTTPRequestHandler):
         elif tag == 'LAB_SHELL_LIST': req = ('Bash',dict(command='ls -1',description='List project files',timeout=5000))
         elif tag == 'LAB_SHELL_PWD': req = ('Bash',dict(command='pwd',description='Check the working directory'))
         elif tag.startswith('LAB_FILE_'): req = file_request(tag, self.server.project)
-        elif tag == 'LAB_WAIT': time.sleep(5)
+        elif tag == 'LAB_WAIT':
+            gate = getattr(self.server, 'queue_gate', None)
+            if gate is None: time.sleep(5)
+            else: gate.wait(35)
         elif tag == 'LAB_HOLD': time.sleep(10)
         elif tag == 'LAB_DELAY': time.sleep(1.8)
         elif tag == 'LAB_BLOCK': req = ('Write',dict(file_path=str(self.server.project/'must-not-exist.txt'),content='never'))

@@ -70,7 +70,9 @@ export function selectSession(sdk, row) {
   sdk.save = sdk.develop = sdk.trusted = sdk.mcp = sdk.peers = false;
 }
 
+// Used by the offline SDK comparison driver only. Live tabs share one CLI.
 export function changeOption(sdk, name) {
+  if (!sdk.runtime.fixture) return;
   if (name === "cli" && sdk.runtime.cli) {
     sdk.cli = !sdk.cli;
     selectSession(sdk, sdk.resume);
@@ -104,7 +106,7 @@ export async function inspect(sdk, exec) {
 export function sdkTab(sdk, active, stay) {
   if (!sdk || !active || sdk.space !== active.space || sdk.folder !== active.folder ||
       !sdk.ready || sdk.history || !valid(key, sdk.key)) return null;
-  if (sdk.machine !== active.machine || sdk.runtime.machine !== active.machine ||
+  if ((!sdk.cli && !sdk.runtime.fixture) || sdk.machine !== active.machine || sdk.runtime.machine !== active.machine ||
       (sdk.cli && (!sdk.runtime.cli || sdk.save || sdk.develop || sdk.peers || sdk.trusted || sdk.mcp))) return null;
   const argv = [sdk.runtime.node, sdk.runtime.script, "--run", sdk.key];
   if (sdk.machine) argv.push("--remote");

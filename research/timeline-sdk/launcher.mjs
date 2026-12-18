@@ -48,14 +48,15 @@ export function workerArgs(config, home, args, key) {
   requireCondition(!args.mcp || args['project-settings'], 'Enable trusted project settings first');
   requireCondition(!args.cli || (config.cli && !args.mcp && !args['project-settings'] && !args.develop &&
     !args['allow-peers'] && !args.save),'Native Claude Code manages tools, settings and history');
-  const flags = config.fixture ? ['--offline'] : ['--live','--sdk-root',config.sdkRoot,'--claude',config.claude];
-  flags.push('--app-home',home);
-  if (args.remote) flags.push('--remote');
+  requireCondition(args.cli || config.fixture, 'Start Timeline with Claude Code');
   if (args.resume !== undefined) {
     // The worker checks native ownership in the selected folder under its lock.
     requireCondition(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(args.resume),'Invalid Claude session ID');
-    flags.push('--resume',args.resume);
   }
+  if (args.cli) return [];
+  const flags = ['--offline','--app-home',home];
+  if (args.remote) flags.push('--remote');
+  if (args.resume !== undefined) flags.push('--resume',args.resume);
   for (const flag of ['save','develop','project-settings','mcp','allow-peers']) if (args[flag]) flags.push('--'+flag);
   return flags;
 }
@@ -93,6 +94,7 @@ async function main() {
     const {runCLI}=await import('./cli-worker.mjs');
     return runCLI(config,args);
   }
+  requireCondition(config.fixture === true, 'SDK worker restricted to offline tests');
   process.argv = [process.execPath,path.join(here,'alpha.mjs'),...flags];
   await import('./alpha.mjs');
 }

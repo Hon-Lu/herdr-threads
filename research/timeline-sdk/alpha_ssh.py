@@ -189,6 +189,8 @@ def exercise_cli(c, remote_session, disconnect, reconnect, *, server):
             done = view.wait(lambda s:s['state']=='done' and s['turns'][-1]['answer']=='ACK_LAB_SKILL_NATIVE')
             assert len(done['turns'])==4
             print('PASS direct terminal input and desktop skill share one native CLI over SSH')
+            from cli_pictures_proof import remote_photo
+            remote_photo(view)
         finally:
             view.close()
 

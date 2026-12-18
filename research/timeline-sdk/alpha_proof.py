@@ -75,7 +75,15 @@ DRIVER = """
       const req = this.labRequest;
       if (ready && req && req.id !== this.labId && req.address === this.addr) {
         this.labId = req.id;
-        if (req.terminal && this.sdkData?.harness === "cli") this.toTerminal();
+        if (req.panel === "controls") openSDK(this,"nativeControls",cx);
+        else if (req.panel === "dismiss") this.closeMenu(cx);
+        else if (req.panel === "expand-change") {
+          const op = this.rows.flatMap(row=>row.items ?? []).filter(item=>item.tool?.diff).at(-1)?.tool;
+          if (op) { this.open.add(op.id); cx.notify(); }
+        }
+        else if (req.draft) this.setText(req.text, cx, []);
+        else if (req.panel && this.sdkData?.harness === "cli") this.openClaudePanel(cx, req.panel);
+        else if (req.terminal && this.sdkData?.harness === "cli") this.toTerminal();
         else if (req.find != null) {
           this.keyDown({ keystroke: req.find ? "ctrl-f" : "escape" }, cx);
           if (req.find) { this.searchInput.set_value(req.find); this.updateSearch(cx); }
@@ -93,7 +101,7 @@ DRIVER = """
           if (req.escape) this.keyDown({ keystroke: "escape" }, cx);
         }
       }
-      const state = { instance, painted: this.labFrame, hits: this.search?.hits?.length, older: this.sdkPast?.size, approval: this.sdkData?.approval?.id, shown, ready, address: this.addr, status: this.status, issue: this.sourceIssue,
+      const state = { instance, panel: this.claudePanel?.id, painted: this.labFrame, hits: this.search?.hits?.length, older: this.sdkPast?.size, approval: this.sdkData?.approval?.id, shown, ready, address: this.addr, status: this.status, issue: this.sourceIssue,
         queue: this.queue().map(q => q.uuid), paused: this.sdkData?.queuePaused, sending: this.sending,
         imageCount: this.images.length, note: this.note, action: this.labId, draft: this.text(), rows: this.rows.map(r => r.kind),
         files: [...this.fileIndex.values()].flatMap(hit => hit.files.map(f => f.path)) };
@@ -144,6 +152,7 @@ def prepare(home, archive=False):
     return tree;
   }
   labRender(cx) {""")
+    js = 'import { openSDK } from "./sdk-controls.js";\n' + js
     path.write_text(js.replace(visible, '').replace(init, init + DRIVER), encoding='utf8', newline='\r\n')
 
 
@@ -234,11 +243,11 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
             return view().get('ready') and view().get('address') == t
         wait(selected, 'selected SDK session')
 
-    def act(message=None, escape=False, *, approval=None, allow=False, remove=None, resume=False, drop=None, inline=None, recall=False, steer=False, answers=None, find=None, terminal=False):
+    def act(message=None, escape=False, *, approval=None, allow=False, remove=None, resume=False, drop=None, inline=None, recall=False, steer=False, answers=None, find=None, terminal=False, panel=None, draft=False):
         request = home / 'lab-input.json'
         key = str(time.monotonic_ns())
         stop = message is None and not approval and remove is None and not resume
-        save(request, dict(id=key, address=t, text=message, find=find, terminal=terminal, stop=stop, remove=remove, resume=resume,
+        save(request, dict(id=key, address=t, text=message, find=find, terminal=terminal, panel=panel, draft=draft, stop=stop, remove=remove, resume=resume,
                            escape=escape, approval=approval, allow=allow, answers=answers, steer=steer, drop=drop, inline=inline, recall=recall))
         wait(lambda: view().get('action') == key, 'Timeline composer action')
         request.unlink()
@@ -663,6 +672,7 @@ def exercise(c, server, out, files=False, queue=False, shell=False, machine=None
                 pid = wait(lambda:c.get(t).get('labels',{}).get('timeline.pid'),'CLI worker label')
                 snapshot = worker_home / 'data' / 'timeline-terminal-chat' / 'sdk' / f"{t.split('/')[-1]}-{pid}.json"
                 select()
+                wait(lambda:read(snapshot).get('locked') is False and view().get('ready') and not view().get('panel'), 'native ready',24)
             except Exception:
                 print('CLI',c.read(t)[-460:],view(),run('status').get('errors'))
                 snap('cli-error')
