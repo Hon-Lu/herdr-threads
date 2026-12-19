@@ -816,6 +816,14 @@ test("Losing the terminal, session registration or transcript clears history and
   }
 });
 
+test("Timeline accepts a terminal named 2.1.351 with argv[0] claude", async () => {
+  const f = await fixture(), v = f.view;
+  f.term.foreground = { name: "2.1.351", argv: ["claude", "--resume"], cwd, pid: 19 };
+  await f.step(); await f.finish();
+  assert.equal(v.sourceReady(), true);
+  assert.equal(v.sourceIssue, null);
+});
+
 test("Switching sessions in one process isolates drafts, queue, selection, pending and history", async () => {
   const f = await fixture(), v = f.view;
   f.status = "working"; await f.step();
