@@ -566,7 +566,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
       if (e.kind === "bash") { rows.push({ kind: "bash", recordIndex, key: key("b", rec), command: e.command, output: null, error: false, at }); remember(`!${e.command}`, recordIndex); open(rec); continue; }
       if (e.kind === "hc") { rows.push({ ...e, key: key("h", rec), at }); lastUser = null; open(rec); continue; }
       // Keep the same receipt key if the skill body arrives in a later read.
-      lastUser = { kind: "user", recordIndex, key: key(e.invocation ? "c" : "u", rec), text: e.text, images: Array.from({ length: e.images }, () => null), at };
+      lastUser = { kind: "user", recordIndex, key: key(e.invocation ? "c" : "u", rec), text: e.text, images: Array.from({ length: e.images }, (_, i) => rec.attachment?.inlinedImagePaths?.[i] ?? null), at };
       if (e.invocation) lastUser.invocation = e.invocation;
       rows.push(lastUser);
       if (e.text) remember(e.text, recordIndex);

@@ -496,7 +496,7 @@ export function buildTimeline(records, { live = false, cwd = null } = {}) {
       lastCommand = null;
       if (e.kind === "bash") { rows.push({ kind: "bash", recordIndex, key: key("b", rec), command: e.command, output: null, error: false, at }); history.push(`!${e.command}`); open(rec); continue; }
       if (e.kind === "hc") { rows.push({ kind: "hc", key: key("h", rec), from: e.from, text: e.text, raw: e.raw, at }); lastUser = null; open(rec); continue; }
-      lastUser = { kind: "user", recordIndex, key: key("u", rec), text: e.text, images: Array.from({ length: e.images }, () => null), at };
+      lastUser = { kind: "user", recordIndex, key: key("u", rec), text: e.text, images: Array.from({ length: e.images }, (_, i) => rec.attachment?.inlinedImagePaths?.[i] ?? null), at };
       rows.push(lastUser);
       if (e.text) history.push(e.text);
       open(rec, lastUser);

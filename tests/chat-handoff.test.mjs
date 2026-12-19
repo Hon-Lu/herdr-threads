@@ -53,6 +53,12 @@ test("ordinary prompts discussing sub-agents, pasted samples and genuine steers 
   assert.equal(userEntry(user([{ type: "text", text: sample }, { type: "image" }])).kind, "user");
 });
 
+test("a picture sent as a queued message shows its pasted file in the row", () => {
+  const prompt = [{ type: "text", text: "[Image #4] little image too" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "x" } }];
+  const tl = buildTimeline([queued(prompt, { imagePasteIds: [4], inlinedImagePaths: ["/x/p.png"] })]);
+  assert.deepEqual(tl.rows.map((r) => r.images), [["/x/p.png"]]);
+});
+
 test("legacy task reports keep the summary and result together but incomplete notices stay hidden", () => {
   const task = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Review finished</summary>\n<result>Two notes</result>\n</task-notification>";
   const tl = buildTimeline([queued(task, { commandMode: "task-notification" })]);
