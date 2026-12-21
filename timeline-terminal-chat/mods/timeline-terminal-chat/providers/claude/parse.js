@@ -39,10 +39,14 @@ export function modelLabel(id) {
 // Herdr names the program by how the terminal started, so after Claude exits, a shell started as
 // "powershell -Command claude" is still "claude" there: a shell in front means Claude is gone.
 const SHELL = /(^|[\\/])(powershell|pwsh|cmd|bash|sh|zsh|fish|nu)(\.exe)?$/i;
-/** Whether a terminal runs Claude Code: what it reports to Herdr, else its program. */
+const CLAUDE = /(^|[\\/])claude(\.exe)?$/i;
+const otherApp = (k) => [k?.app, k?.status?.app, k?.report?.app].some((app) => app && app !== "claude-code");
+/** Whether a terminal runs Claude Code: what it reports to Herdr, else its program. Native Claude
+ *  Code names its process after its version (2.1.351), so then its argv[0] has to say claude. */
 export const isClaude = (k) => k?.app === "claude-code" || k?.status?.app === "claude-code" ||
   (k?.program?.key === "claude" && !SHELL.test(k?.foreground?.name ?? "")) ||
-  /(^|[\\/])claude(\.exe)?$/i.test(k?.foreground?.name ?? "");
+  CLAUDE.test(k?.foreground?.name ?? "") ||
+  (!otherApp(k) && !SHELL.test(k?.foreground?.name ?? "") && CLAUDE.test(k?.foreground?.argv?.[0] ?? ""));
 
 /** Lines of JSONL into records; a line that isn't JSON (cut short, or not ours) is skipped. */
 export function parseLines(text) {
