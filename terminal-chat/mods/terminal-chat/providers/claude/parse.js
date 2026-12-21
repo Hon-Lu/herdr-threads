@@ -2,7 +2,7 @@
 // lays one out (design and numbers only; no code from it): a finished turn folds into one
 // "Worked for 1m 12s" row with its final answer outside; each tool is one line with its own icon,
 // and runs of reading or searching group into one; a tool still waiting for an answer is the
-// pending approval, question or plan. No imports but text.js, so `node tests/chat.test.mjs` can load it.
+// pending approval, question or plan. Keep imports independent of the native host.
 import { shortPath, baseName, duration, splitMarkdown, colorLine } from "../../text.js";
 
 // ---------------------------------------------------------------------------------------------
@@ -35,13 +35,7 @@ export function modelLabel(id) {
   return `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}${m[3] ? "." + m[3] : ""}`;
 }
 
-// Herdr names the program by how the terminal started, so after Claude exits, a shell started as
-// "powershell -Command claude" is still "claude" there: a shell in front means Claude is gone.
-const SHELL = /(^|[\\/])(powershell|pwsh|cmd|bash|sh|zsh|fish|nu)(\.exe)?$/i;
-/** Whether a terminal runs Claude Code: what it reports to Herdr, else its program. */
-export const isClaude = (k) => k?.app === "claude-code" || k?.status?.app === "claude-code" ||
-  (k?.program?.key === "claude" && !SHELL.test(k?.foreground?.name ?? "")) ||
-  /(^|[\\/])claude(\.exe)?$/i.test(k?.foreground?.name ?? "");
+export { isClaude } from "./claude-process.js";
 
 /** Lines of JSONL into records; a line that isn't JSON (cut short, or not ours) is skipped. */
 export function parseLines(text) {

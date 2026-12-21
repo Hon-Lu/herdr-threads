@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { LOOK } from "../threads/mods/timeline-terminal-chat/look.js";
+import { allowsClaude } from "../threads/shared/claude-process.js";
 
 const source = (p) => readFileSync(new URL("../threads/" + p, import.meta.url), "utf8");
 const actions = source("shared/actions.js").replace(/^import .*$/gm, "").replace(/^export /gm, "");
@@ -16,7 +17,7 @@ function fixture() {
   const panes = agents.map((a) => ({ terminal: a.address, pane: a.pane, tab: a.tab }));
   const terminals = agents.map((a) => ({ address: a.address, state: "live" }));
   const host = {
-    layout: () => tree, layoutOptions: () => options, spaces: () => spaces, machines: () => machines,
+    allowsClaude, layout: () => tree, layoutOptions: () => options, spaces: () => spaces, machines: () => machines,
     agents: () => agents, panes: () => panes, terminals: () => terminals,
     shared: (k) => state[k], setShared: (k, v) => { state[k] = v; },
     run: (name, args) => {
@@ -109,6 +110,9 @@ test("a stale address, conflicting Claude identity or mismatched pane cannot ent
     (a, k) => { k.machine = "other"; },
     (a, k) => { k.state = "exited"; },
     (a, k) => { k.foreground = { name: "/bin/bash" }; },
+    (a, k) => { k.foreground = { name: "zsh", argv: ["claude"] }; },
+    (a, k) => { k.foreground = { argv: ["/bin/bash"] }; },
+    (a, k) => { k.foreground = { name: "2.1.351", argv: ["node"] }; },
     (a, k, p) => { a.pane = p.pane = "pane-t2"; },
     (a, k, p) => { p.tab = "a"; },
     (a, k, p) => { p.terminal = "t2"; },
@@ -173,6 +177,19 @@ test("the shortcut opens Timeline for the focused Claude and returns to the same
   w.toggleChat();
   assert.equal(w.view.active, "main");
   assert.deepEqual(w.calls.at(-1), ["pane.focus", { pane: "pane-t2" }]);
+  assert.equal(w.chatOf("a"), null);
+});
+
+test("a terminal named 2.1.351 with argv[0] claude opens in Timeline; one with argv[0] bash does not", () => {
+  const w = fixture();
+  w.terminals.find((k) => k.address === "t2").foreground = { name: "2.1.351", argv: ["claude", "--resume"] };
+  w.toggleChat();
+  assert.equal(w.view.active, "timeline");
+  assert.equal(w.chatOf("a"), "t2");
+  w.toggleChat();
+  w.terminals.find((k) => k.address === "t2").foreground = { name: "2.1.351", argv: ["bash"] };
+  w.toggleChat();
+  assert.equal(w.view.active, "main");
   assert.equal(w.chatOf("a"), null);
 });
 
@@ -340,18 +357,20 @@ test("the SSH header and picker use current focus and ignore stale actions acros
   assert.equal(w.view.active, "main");
 });
 
-test("a kept CLI whose foreground is now a shell releases its choice for the next agent", () => {
-  const w = fixture();
-  w.showChat("t2");
-  w.agents.splice(1, 1);
-  w.terminals[1].foreground = { name: "pwsh.exe" };
-  w.terminals[1].program = { key: "claude" };
-  w.guardChat();
-  assert.equal(w.view.active, "main");
-  assert.equal(w.chatOf("a"), null);
-  w.toggleChat();
-  assert.equal(w.chatOf("a"), "t1");
-});
+for (const foreground of [{ name: "pwsh.exe" }, { name: "zsh", argv: ["claude"] }]) {
+  test(`returning to ${foreground.name} releases the choice for the next agent`, () => {
+    const w = fixture();
+    w.showChat("t2");
+    w.agents.splice(1, 1);
+    w.terminals[1].foreground = foreground;
+    w.terminals[1].program = { key: "claude" };
+    w.guardChat();
+    assert.equal(w.view.active, "main");
+    assert.equal(w.chatOf("a"), null);
+    w.toggleChat();
+    assert.equal(w.chatOf("a"), "t1");
+  });
+}
 
 test("a focused Claude program without an OSC app is eligible until a different agent reports", () => {
   const w = fixture();

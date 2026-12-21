@@ -6,15 +6,19 @@
 // None of this is a public format: on any surprise it returns "" and Mentions uses the screen.
 import { hc, exec, home, readTextFile, window } from "herdr";
 import * as fs from "fs/promises";
+import { claudeProcess } from "./claude-process.js";
 
 const TAIL = 400_000;
 const sessions = new Map(); // address -> { pid, file }
 
 async function sessionFile(address) {
+  // A remote terminal (machine/t7): its PID is another host's, so a local session file would be the
+  // wrong one. Mentions reads its screen instead.
+  if (address.includes("/")) return null;
   const r = await hc(["get", address, "--json"]);
   const info = JSON.parse(r?.stdout || "null");
   const pid = info?.foreground?.pid;
-  if (!pid || !/claude/i.test(info.foreground.name ?? "")) return null;
+  if (!pid || !claudeProcess(info.foreground)) return null;
   const known = sessions.get(address);
   if (known?.pid === pid) return known.file;
   const root = home().replace(/\\/g, "/") + "/.claude";

@@ -816,6 +816,35 @@ test("Losing the terminal, session registration or transcript clears history and
   }
 });
 
+test("Timeline accepts a terminal named 2.1.351 with argv[0] claude", async () => {
+  const f = await fixture(), v = f.view;
+  f.term.foreground = { name: "2.1.351", argv: ["claude", "--resume"], cwd, pid: 19 };
+  await f.step(); await f.finish();
+  assert.equal(v.sourceReady(), true);
+  assert.equal(v.sourceIssue, null);
+});
+
+test("a stale Claude report cannot keep Timeline attached after returning to a shell", async () => {
+  const f = await fixture(), v = f.view;
+  f.term.report = { app: "claude-code" };
+  f.term.foreground = { name: "zsh", argv: ["claude"], cwd, pid: 19 };
+  await f.step(); await f.finish();
+  assert.equal(v.sourceReady(), false);
+  assert.deepEqual(v.rows, []);
+  f.submit("keep this draft"); await f.finish();
+  assert.deepEqual(f.writes, []);
+  assert.equal(v.text(), "keep this draft");
+});
+
+test("Timeline still accepts a Node foreground identified by a Claude report", async () => {
+  const f = await fixture();
+  delete f.term.program;
+  f.term.report = { app: "claude-code" };
+  f.term.foreground = { name: "node", argv: ["/usr/bin/node", "cli.js"], cwd, pid: 19 };
+  await f.step(); await f.finish();
+  assert.equal(f.view.sourceReady(), true);
+});
+
 test("Switching sessions in one process isolates drafts, queue, selection, pending and history", async () => {
   const f = await fixture(), v = f.view;
   f.status = "working"; await f.step();
