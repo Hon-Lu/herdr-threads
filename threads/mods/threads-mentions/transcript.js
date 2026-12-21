@@ -11,10 +11,14 @@ const TAIL = 400_000;
 const sessions = new Map(); // address -> { pid, file }
 
 async function sessionFile(address) {
+  // A remote terminal (machine/t7): its PID is another host's, so a local session file would be the
+  // wrong one. Mentions reads its screen instead.
+  if (address.includes("/")) return null;
   const r = await hc(["get", address, "--json"]);
   const info = JSON.parse(r?.stdout || "null");
   const pid = info?.foreground?.pid;
-  if (!pid || ![info.foreground.name, info.foreground.argv?.[0]].some(n => /claude/i.test(n ?? ""))) return null;
+  // Native Claude Code names its process after its version (2.1.351); its argv[0] still says claude.
+  if (!pid || !(/claude/i.test(info.foreground.name ?? "") || /(^|[\\/])claude(\.exe)?$/i.test(info.foreground.argv?.[0] ?? ""))) return null;
   const known = sessions.get(address);
   if (known?.pid === pid) return known.file;
   const root = home().replace(/\\/g, "/") + "/.claude";
