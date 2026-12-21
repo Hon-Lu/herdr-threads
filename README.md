@@ -41,7 +41,9 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   +), the shown tab's state and the panel toggles.
 - **Conversation view** (`Ctrl+Shift+K`). Choose **Timeline** (default) or **Agent Chat** in
   **Settings > Look**. The header button and shortcut alternate between that view and the
-  running terminal. Switching views keeps the same agent. A tab left in Terminal stays there.
+  running terminal. Both views recognize native Claude Code even when its process name is a
+  version number. When Claude exits to a shell, the tab returns to Terminal.
+  Switching views keeps the same agent. A tab left in Terminal stays there.
   After `/resume`, both views follow the session open in the terminal, including a background
   session. If they cannot identify it or see its prompt, queued messages wait. Check the
   terminal before retrying. Unsupported agents stay in Terminal with the switch hidden.
@@ -97,9 +99,10 @@ Made for Windows. macOS and Linux should mostly work but are untested.
   space already uses. New sub-agent starts one under the tab's main agent
   (`hc run --parent`). Every field is optional.
 - **Clickable agent output.** Ctrl+click a file path in a terminal and it opens beside the
-  terminals at its line. The **Mentions** tab lists everything the tab's agents printed that
-  points somewhere (files with their line, even `src\db\schema.sql:10`, sub-agents by name or
-  address, links, PRs and issues).
+  terminals at its line. The **Mentions** tab lists files with their line (even
+  `src\db\schema.sql:10`), sub-agents by name or address, links, PRs and issues from the tab's
+  terminals. It reads the screen and scrollback over SSH. For local Claude Code sessions it
+  also checks the transcript.
 - **Files beside the terminals.** The tab's folder as a tree (search, Git marks, live refresh) and
   a preview next to it: code with syntax colors at its line, Markdown rendered, images with zoom.
   Edit and save in place. `F11` lets Files take the whole work area while the terminals keep running.

@@ -30,8 +30,9 @@ function Assert-ThreadsFolder($Root, $Path) {
 $users = 'threads-sidebar', 'threads-header', 'threads-details', 'threads-panel', 'threads-agents', 'threads-new', 'threads-menu', 'threads-files', 'threads-mentions', 'threads-goto', 'threads-peek', 'threads-update', 'threads-strays'
 $shared = Get-ChildItem (Join-Path $repo 'shared') -Filter *.js
 foreach ($m in $users) { foreach ($f in $shared) { Copy-Item -Force $f.FullName (Join-Path $repo "mods\$m\$($f.Name)") } }
-# Each standalone package resolves the same Claude attachment and status line protocols.
+# Standalone providers use the same Claude process, attachment and status line rules as Threads.
 foreach ($m in 'terminal-chat', 'timeline-terminal-chat') {
+  Copy-Item -LiteralPath (Join-Path $repo 'shared\claude-process.js') -Force -Destination (Join-Path $repo "mods\$m\providers\claude\claude-process.js")
   Copy-Item -LiteralPath (Join-Path $repo 'claude-session\attached.js') -Force -Destination (Join-Path $repo "mods\$m\providers\claude\attached.js")
   Get-ChildItem -LiteralPath (Join-Path $repo 'claude-usage') -Filter *.js | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Force -Destination (Join-Path $repo "mods\$m\providers\claude\$($_.Name)")

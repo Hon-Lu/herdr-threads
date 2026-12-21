@@ -435,8 +435,9 @@ same thing on an Agents card, a details-card row, a Mentions row and a Go to res
   Ctrl+click on a live address peeks at it (Herdr's own).
 - Mentions reads `hc read <terminal> --lines 500` for the tab's agents, sub-agents and shells
   every 4 s while it shows (once per tab while the window is hidden). Claude Code redraws in
-  place and keeps almost no scrollback, so for a Claude agent it also reads the last 400 KB of
-  its session transcript (`hc get` pid -> `~/.claude/sessions/<pid>.json` -> the `.jsonl` under
+  place and keeps almost no scrollback. For SSH terminals, use only the screen and scrollback.
+  Never look up a remote PID on this computer. For local Claude agents, also read the last 400 KB
+  of the session transcript (`hc get` pid -> `~/.claude/sessions/<pid>.json` -> the `.jsonl` under
   `~/.claude/projects`): its replies, and the exact paths its Read/Edit/Write calls used. That is
   read again only when the agent's turn or state changes (the screen shows the turn under way).
   A source whose text is the same as last time isn't searched again.
@@ -474,7 +475,10 @@ view starts a new agent. Peek and the panel keep showing the terminal.
   With several eligible agents, a chevron next to the active conversation opens the picker.
 - **Target.** Follow a verified Claude Code address on the active tab. Timeline supports local
   and SSH terminals. Agent Chat supports local terminals only. An unsupported agent or connection
-  shows Terminal without a switch. Recheck the target on picker clicks. While SSH reconnects,
+  shows Terminal without a switch. Native Claude Code may report a version as its process name.
+  Check the executable name in `argv[0]` for `claude` or `claude.exe`. A foreground shell or a
+  conflicting app report invalidates the target even if the launch program still says Claude.
+  Recheck the target on picker clicks. While SSH reconnects,
   wait for the same machine, tab and terminal. A deliberate return to Terminal clears the choice.
 - **Attached sessions.** Claude Code can keep the original terminal process alive while
   `/resume` attaches it to a background session. Match the visible job ID or a unique

@@ -6,6 +6,7 @@
 // None of this is a public format: on any surprise it returns "" and Mentions uses the screen.
 import { hc, exec, home, readTextFile, window } from "herdr";
 import * as fs from "fs/promises";
+import { claudeProcess } from "./claude-process.js";
 
 const TAIL = 400_000;
 const sessions = new Map(); // address -> { pid, file }
@@ -17,8 +18,7 @@ async function sessionFile(address) {
   const r = await hc(["get", address, "--json"]);
   const info = JSON.parse(r?.stdout || "null");
   const pid = info?.foreground?.pid;
-  // Native Claude Code names its process after its version (2.1.351); its argv[0] still says claude.
-  if (!pid || !(/claude/i.test(info.foreground.name ?? "") || /(^|[\\/])claude(\.exe)?$/i.test(info.foreground.argv?.[0] ?? ""))) return null;
+  if (!pid || !claudeProcess(info.foreground)) return null;
   const known = sessions.get(address);
   if (known?.pid === pid) return known.file;
   const root = home().replace(/\\/g, "/") + "/.claude";

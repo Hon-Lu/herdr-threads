@@ -226,11 +226,8 @@ export default class TimelineTerminalChat extends View {
   terminalProvider(k) {
     if (!k || k.address !== this.addr || !validAddress(k.address) || k.state !== "live") return null;
     if (k.machine != null && k.machine !== this.machine) return null;
-    const app = k.report?.app ?? k.status?.app ?? k.app;
-    if (app && app !== "claude-code") return null;
-    // Native Claude Code names its process after its version (2.1.351); argv[0] is still claude.
-    if (k.foreground?.name && ![k.foreground.name, k.foreground.argv?.[0]].some(n => /(^|[\\/])(?:claude|node)(?:\.exe)?$/i.test(n ?? ""))) return null;
-    return providerOf(k, k.report);
+    // Check the report together with its terminal. A stale report alone can outlive the process.
+    return providerOf(k);
   }
 
   terminalPid(k, confirmed = null) {
@@ -353,7 +350,7 @@ export default class TimelineTerminalChat extends View {
         if (!pane.name) run("pane.rename", { pane: pane.pane, name: title });
       }
     }
-    this.p = providerOf(k, k.report);
+    this.p = providerOf(k);
     // /clear and /resume may change sessions without changing the terminal or even the PID.
     const cwd = k.foreground?.cwd ?? k.cwd;
     const machine = this.machine;

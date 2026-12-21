@@ -1,9 +1,9 @@
 // What the threads mods do to the window: jump to an agent, watch one in the side panel, open a
-// file in the Files tab, put text in an agent's prompt. Only "herdr" imports (and strays.js, which
-// has none), so a link handler (link.js, which runs without a view) can use it too. Synced into
-// each mod by install.ps1.
+// file in the Files tab, put text in an agent's prompt. Imports only "herdr" and pure helpers so
+// a link handler (link.js, which runs without a view) can use it too. Synced by install.ps1.
 import { spaces, panes, terminals, agents, machines, layout, layoutOptions, run, shared, setShared, exec, window, notify, openOverlay } from "herdr";
 import { STRAYS } from "./strays.js";
+import { allowsClaude } from "./claude-process.js";
 
 export function find(node, id) {
   if (node?.id === id) return node;
@@ -329,10 +329,7 @@ function chatRoute(tab) {
 
   const terms = new Map(terminals().filter(k => addressOnMachine(k.address)).map(k => [k.address, k]));
   const claude = app => !app || app === "claude-code";
-  const live = k => k?.state === "live" && (k.machine == null || k.machine === machine) &&
-    claude(k.report?.app) && claude(k.status?.app) && claude(k.app) &&
-    // Native Claude Code names its process after its version (2.1.351); argv[0] is still claude.
-    (!k.foreground?.name || [k.foreground.name, k.foreground.argv?.[0]].some(n => /(^|[\\/])(claude|node)(\.exe)?$/i.test(n ?? "")));
+  const live = k => k?.state === "live" && (k.machine == null || k.machine === machine) && allowsClaude(k);
   const all = agents(), ps = panes();
   const choices = [];
   for (const a of all) {
